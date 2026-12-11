@@ -1,0 +1,272 @@
+//! Pure layout math. No Windows types in here, so it is unit-testable anywhere.
+//!
+//! Everything is computed along the panel's *main axis* (x for a horizontal
+//! bar, y for a vertical one). The caller turns offset/length into rectangles.
+//!
+//! Rules:
+//! * Three regions: start, center, end. Items inside a region are packed in
+//!   order, separated by `spacing`.
+//! * An item is either `Fixed(px)` or `Fill`. Fill items share whatever space
+//!   is left in their region's span.
+//! * If the center region contains a Fill item, it takes all the space between
+//!   the start and end regions (the usual "task manager in the middle" setup).
+//! * Otherwise the center region is centered on the panel, nudged only as far
+//!   as needed to avoid overlapping start/end.
+//! * Fill items in start/end expand toward the center region.
+//!   Known limitation: if the center region is empty, put Fill in start or
+//!   center, not end.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Size {
+    Fixed(i32),
+    Fill,
+}
+
+impl Size {
+    /// Scale a logical (96 dpi) size to device pixels.
+    pub fn scaled(self, dpi: i32) -> Size {
+        match self {
+            Size::Fixed(v) => Size::Fixed(v * dpi / 96),
+            Size::Fill => Size::Fill,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Item {
+    pub name: String,
+    pub size: Size,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Regions {
+    pub start: Vec<Item>,
+    pub center: Vec<Item>,
+    pub end: Vec<Item>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Metrics {
+    /// Panel length along the main axis, in px.
+    pub length: i32,
+    /// Padding at both ends of the panel, in px.
+    pub padding: i32,
+    /// Gap between items and between non-empty regions, in px.
+    pub spacing: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Placed {
+    pub name: String,
+    pub offset: i32,
+    pub length: i32,
+}
+
+#[derive(Clone, Copy)]
+enum Align {
+    Start,
+    End,
+}
+
+fn fixed_total(items: &[Item], spacing: i32) -> i32 {
+    if items.is_empty() {
+        return 0;
+    }
+    let sizes: i32 = items
+        .iter()
+        .map(|i| match i.size {
+            Size::Fixed(v) => v.max(0),
+            Size::Fill => 0,
+        })
+        .sum();
+    sizes + spacing * (items.len() as i32 - 1)
+}
+
+fn has_fill(items: &[Item]) -> bool {
+    items.iter().any(|i| i.size == Size::Fill)
+}
+
+fn place_region(
+    items: &[Item],
+    span: (i32, i32),
+    align: Align,
+    spacing: i32,
+    out: &mut Vec<Placed>,
+) {
+    if items.is_empty() {
+        return;
+    }
+    let span_len = (span.1 - span.0).max(0);
+    let fixed = fixed_total(items, spacing);
+    let fills = items.iter().filter(|i| i.size == Size::Fill).count() as i32;
+    let leftover = (span_len - fixed).max(0);
+    let (fill_each, mut fill_rem) = if fills > 0 {
+        (leftover / fills, leftover % fills)
+    } else {
+        (0, 0)
+    };
+    let total = if fills > 0 { fixed + leftover } else { fixed };
+    let mut pos = match align {
+        Align::Start => span.0,
+        Align::End => (span.1 - total).max(span.0),
+    };
+    for item in items {
+        let len = match item.size {
+            Size::Fixed(v) => v.max(0),
+            Size::Fill => {
+                let extra = if fill_rem > 0 {
+                    fill_rem -= 1;
+                    1
+                } else {
+                    0
+                };
+                fill_each + extra
+            }
+        };
+        out.push(Placed {
+            name: item.name.clone(),
+            offset: pos,
+            length: len,
+        });
+        pos += len + spacing;
+    }
+}
+
+pub fn compute(r: &Regions, m: Metrics) -> Vec<Placed> {
+    let lo = m.padding;
+    let hi = (m.length - m.padding).max(lo);
+    let gap = |items: &[Item]| if items.is_empty() { 0 } else { m.spacing };
+
+    let s_w = fixed_total(&r.start, m.spacing);
+    let e_w = fixed_total(&r.end, m.spacing);
+    let c_w = fixed_total(&r.center, m.spacing);
+    let (gs, ge) = (gap(&r.start), gap(&r.end));
+
+    let (s_span, c_span, e_span) = if has_fill(&r.center) {
+        let s = (lo, lo + s_w);
+        let e = (hi - e_w, hi);
+        let c = (s.1 + gs, (e.0 - ge).max(s.1 + gs));
+        (s, c, e)
+    } else if !r.center.is_empty() {
+        let min_left = lo + s_w + gs;
+        let max_left = hi - e_w - ge - c_w;
+        let ideal = (m.length - c_w) / 2;
+        let left = if max_left < min_left {
+            min_left
+        } else {
+            ideal.clamp(min_left, max_left)
+        };
+        ((lo, left - gs), (left, left + c_w), (left + c_w + ge, hi))
+    } else {
+        let e = (hi - e_w, hi);
+        ((lo, (e.0 - ge).max(lo)), (lo, lo), e)
+    };
+
+    let mut out = Vec::new();
+    place_region(&r.start, s_span, Align::Start, m.spacing, &mut out);
+    place_region(&r.center, c_span, Align::Start, m.spacing, &mut out);
+    place_region(&r.end, e_span, Align::End, m.spacing, &mut out);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(name: &str, size: Size) -> Item {
+        Item {
+            name: name.into(),
+            size,
+        }
+    }
+
+    fn get<'a>(p: &'a [Placed], name: &str) -> &'a Placed {
+        p.iter().find(|x| x.name == name).unwrap()
+    }
+
+    const M: Metrics = Metrics {
+        length: 1000,
+        padding: 8,
+        spacing: 6,
+    };
+
+    #[test]
+    fn center_fill_takes_the_gap() {
+        let r = Regions {
+            start: vec![item("launcher", Size::Fixed(48))],
+            center: vec![item("tasks", Size::Fill)],
+            end: vec![
+                item("tray", Size::Fixed(100)),
+                item("clock", Size::Fixed(90)),
+            ],
+        };
+        let p = compute(&r, M);
+        assert_eq!(
+            get(&p, "launcher"),
+            &Placed {
+                name: "launcher".into(),
+                offset: 8,
+                length: 48
+            }
+        );
+        assert_eq!(get(&p, "tray").offset, 796);
+        assert_eq!(get(&p, "clock").offset, 902);
+        assert_eq!(get(&p, "clock").offset + get(&p, "clock").length, 992);
+        let t = get(&p, "tasks");
+        assert_eq!((t.offset, t.length), (62, 728)); // 62 .. 790
+    }
+
+    #[test]
+    fn fixed_center_is_truly_centered() {
+        let r = Regions {
+            start: vec![item("a", Size::Fixed(48))],
+            center: vec![item("clock", Size::Fixed(100))],
+            end: vec![item("b", Size::Fixed(48))],
+        };
+        let p = compute(&r, M);
+        assert_eq!(get(&p, "clock").offset, 450);
+        assert_eq!(get(&p, "b").offset, 944);
+    }
+
+    #[test]
+    fn fixed_center_is_pushed_by_wide_start() {
+        let r = Regions {
+            start: vec![item("wide", Size::Fixed(600))],
+            center: vec![item("clock", Size::Fixed(100))],
+            end: vec![],
+        };
+        let p = compute(&r, M);
+        assert_eq!(get(&p, "clock").offset, 614);
+    }
+
+    #[test]
+    fn two_fills_split_evenly_with_remainder() {
+        let r = Regions {
+            start: vec![],
+            center: vec![item("a", Size::Fill), item("b", Size::Fill)],
+            end: vec![],
+        };
+        let p = compute(
+            &r,
+            Metrics {
+                length: 109,
+                padding: 0,
+                spacing: 0,
+            },
+        );
+        assert_eq!(get(&p, "a").length + get(&p, "b").length, 109);
+        assert_eq!(get(&p, "b").offset, get(&p, "a").length);
+    }
+
+    #[test]
+    fn overflow_does_not_panic() {
+        let r = Regions {
+            start: vec![item("x", Size::Fixed(900))],
+            center: vec![item("y", Size::Fill)],
+            end: vec![item("z", Size::Fixed(900))],
+        };
+        let p = compute(&r, M);
+        assert_eq!(p.len(), 3);
+        assert!(get(&p, "y").length >= 0);
+    }
+}

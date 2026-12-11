@@ -1,0 +1,397 @@
+//! The right-click menu, shared by task buttons and launcher icons.
+//!
+//! It uses the launcher popup window as a menu (see `popup::show_menu`), so a
+//! menu needs no extra window. The rows are built here, and the action behind
+//! each row is run here, so both modules show the same menu.
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+
+use windows::core::{w, HSTRING};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::HiDpi::GetDpiForSystem;
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SW_SHOWNORMAL, WM_CLOSE};
+
+use crate::apps;
+use crate::config::{self, Config};
+use crate::jumplist;
+use crate::ui::MenuEntry;
+
+/// How many jump list entries the menu shows per list.
+const JUMP_ROWS: usize = 6;
+/// Row height and menu width, logical pixels. Match `MenuEntry` rows in
+/// panel.slint.
+const ROW_LOGICAL: i32 = 30;
+const WIDTH_LOGICAL: i32 = 260;
+const PAD_LOGICAL: i32 = 8;
+
+/// What one menu row does.
+#[derive(Clone)]
+enum Action {
+    Launch(PathBuf),
+    /// Open a jump list entry: a file, a folder, or a task (program + args).
+    Open {
+        path: PathBuf,
+        args: String,
+    },
+    Close(isize),
+    PinTasks(String),
+    UnpinTasks(String),
+    PinLauncher(String),
+    UnpinLauncher(String),
+    /// Open the list of categories, to move an app into one.
+    MoveMenu(String),
+    /// Put an app in the category the user picked.
+    MoveTo {
+        app: String,
+        category: String,
+    },
+    /// Forget where the user put an app: it goes back to its guessed category.
+    ResetMove(String),
+    /// Delete a category of the user's own. Its apps go back to their guesses.
+    DeleteCategory(String),
+}
+
+/// The button the menu belongs to.
+pub struct Target {
+    /// Shown as the menu title.
+    title: String,
+    /// The program or shortcut. Used for "Open" and for the pin commands.
+    path: Option<PathBuf>,
+    /// What the jump lists are keyed by, when that is not `path` itself (a
+    /// shortcut starts a program; the lists belong to the program).
+    probe: Option<PathBuf>,
+    /// The AppUserModelID behind the button, when it has one. A shortcut
+    /// carries it, and some shortcuts (Explorer's) have nothing else.
+    id: Option<String>,
+    /// The window behind the button, when it is a running window.
+    hwnd: Option<isize>,
+    /// The app is in the all-apps list, so it can be moved to a category.
+    in_list: bool,
+}
+
+impl Target {
+    /// A menu for a running window.
+    pub fn window(title: String, path: Option<PathBuf>, hwnd: isize) -> Target {
+        Target {
+            title,
+            probe: None,
+            id: None,
+            path,
+            hwnd: Some(hwnd),
+            in_list: false,
+        }
+    }
+
+    /// A menu for an app that is not running: "Open" starts `path`.
+    pub fn app(title: String, path: PathBuf) -> Target {
+        let probe = apps::target(&path);
+        let id = jumplist::link_id(&path);
+        Target {
+            title,
+            path: Some(path),
+            probe,
+            id,
+            hwnd: None,
+            in_list: true,
+        }
+    }
+}
+
+thread_local! {
+    /// The action behind each row of the open menu.
+    static ACTIONS: RefCell<Vec<Option<Action>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Connect the menu window's callback. Call it from a module's `start()`.
+pub fn wire() {
+    crate::popup::with_menu(|menu| {
+        menu.on_menu_action(move |index| {
+            let action = ACTIONS.with(|a| a.borrow().get(index as usize).cloned().flatten());
+            crate::popup::hide_menu();
+            if let Some(action) = action {
+                run(action);
+            }
+        });
+    });
+}
+
+/// Build the menu for `target` and show it at the cursor.
+pub fn show(target: Target, cfg: &Config) {
+    let (entries, actions) = build(&target, cfg);
+    let scale = dpi() as f32 / 96.0;
+    let width = (WIDTH_LOGICAL as f32 * scale) as i32;
+    let height = ((entries.len() as i32 * ROW_LOGICAL + PAD_LOGICAL) as f32 * scale) as i32;
+
+    ACTIONS.with(|a| *a.borrow_mut() = actions);
+    crate::popup::show_menu(entries, width, height);
+}
+
+fn dpi() -> i32 {
+    (unsafe { GetDpiForSystem() } as i32).max(96)
+}
+
+fn build(target: &Target, cfg: &Config) -> (Vec<MenuEntry>, Vec<Option<Action>>) {
+    let mut entries: Vec<MenuEntry> = Vec::new();
+    let mut actions: Vec<Option<Action>> = Vec::new();
+    let mut row = |label: &str, kind: i32, action: Option<Action>| {
+        entries.push(MenuEntry {
+            label: label.into(),
+            kind,
+        });
+        actions.push(action);
+    };
+
+    row(&target.title, 1, None);
+    row("", 2, None);
+
+    // The app's own jump list: recent entries, then its tasks. The shell keeps
+    // both in one file per app; see `jumplist`.
+    let handle = target.hwnd.unwrap_or(0);
+    let program = target.probe.as_deref().or(target.path.as_deref());
+    let mut recent = jumplist::recent(handle, program, JUMP_ROWS);
+    let mut tasks = jumplist::tasks(handle, program, JUMP_ROWS);
+    // Some shortcuts start no file program (Explorer's): their app id is the
+    // only way to find the jump list.
+    if recent.is_empty() && tasks.is_empty() {
+        if let Some(id) = target.id.as_deref() {
+            recent = jumplist::recent_for(id, JUMP_ROWS);
+            tasks = jumplist::tasks_for(id, JUMP_ROWS);
+        }
+    }
+    for list in [recent, tasks] {
+        if list.is_empty() {
+            continue;
+        }
+        for item in list {
+            row(
+                &item.title,
+                0,
+                Some(Action::Open {
+                    path: item.path,
+                    args: item.args,
+                }),
+            );
+        }
+        row("", 2, None);
+    }
+
+    match (target.hwnd, &target.path) {
+        (Some(hwnd), _) => row("Close window", 0, Some(Action::Close(hwnd))),
+        (None, Some(path)) => row("Open", 0, Some(Action::Launch(path.clone()))),
+        (None, None) => {}
+    }
+
+    if let Some(path) = &target.path {
+        row("", 2, None);
+        let command = path.to_string_lossy().into_owned();
+
+        let pinned = apps::listed(&cfg.tasks.pinned, path);
+        row(
+            if pinned {
+                "Unpin from task list"
+            } else {
+                "Pin to task list"
+            },
+            0,
+            Some(if pinned {
+                Action::UnpinTasks(command.clone())
+            } else {
+                Action::PinTasks(command.clone())
+            }),
+        );
+
+        let pinned = apps::listed(&cfg.launcher.pinned, path);
+        row(
+            if pinned {
+                "Unpin from launcher"
+            } else {
+                "Pin to launcher"
+            },
+            0,
+            Some(if pinned {
+                Action::UnpinLauncher(command.clone())
+            } else {
+                Action::PinLauncher(command)
+            }),
+        );
+
+        if target.in_list {
+            row("", 2, None);
+            row(
+                "Move to...",
+                0,
+                Some(Action::MoveMenu(target.title.clone())),
+            );
+        }
+    }
+
+    (entries, actions)
+}
+
+fn run(action: Action) {
+    match action {
+        Action::Launch(path) => apps::launch(&path),
+        Action::Open { path, args } => {
+            let file = HSTRING::from(path.to_string_lossy().as_ref());
+            let params = HSTRING::from(args.as_str());
+            unsafe {
+                ShellExecuteW(None, w!("open"), &file, &params, None, SW_SHOWNORMAL);
+            }
+        }
+        Action::Close(hwnd) => unsafe {
+            let _ = PostMessageW(HWND(hwnd as *mut _), WM_CLOSE, WPARAM(0), LPARAM(0));
+        },
+        Action::PinTasks(cmd) => set_pinned("tasks", &cmd, true),
+        Action::UnpinTasks(cmd) => set_pinned("tasks", &cmd, false),
+        Action::PinLauncher(cmd) => set_pinned("launcher", &cmd, true),
+        Action::UnpinLauncher(cmd) => set_pinned("launcher", &cmd, false),
+        Action::MoveMenu(app) => show_move_menu(&app),
+        Action::MoveTo { app, category } => set_category(&app, &category),
+        Action::ResetMove(app) => reset_move(&app),
+        Action::DeleteCategory(name) => delete_category(&name),
+    }
+}
+
+/// Show the menu of one category of the user's own, with the row that deletes
+/// it. It opens at the cursor, like the other menus.
+pub fn show_category(name: String) {
+    let entries = vec![
+        MenuEntry {
+            label: name.as_str().into(),
+            kind: 1,
+        },
+        MenuEntry {
+            label: "".into(),
+            kind: 2,
+        },
+        MenuEntry {
+            label: "Delete category".into(),
+            kind: 0,
+        },
+    ];
+    let actions = vec![None, None, Some(Action::DeleteCategory(name))];
+
+    let scale = dpi() as f32 / 96.0;
+    let width = (WIDTH_LOGICAL as f32 * scale) as i32;
+    let height = ((entries.len() as i32 * ROW_LOGICAL + PAD_LOGICAL) as f32 * scale) as i32;
+    ACTIONS.with(|a| *a.borrow_mut() = actions);
+    crate::popup::show_menu(entries, width, height);
+}
+
+/// Show the list of categories, as a menu at the cursor. It replaces the menu
+/// the user clicked, so it looks like a submenu that opened in place.
+fn show_move_menu(app: &str) {
+    let cfg = crate::current_config();
+    let mut entries = vec![MenuEntry {
+        label: app.into(),
+        kind: 1,
+    }];
+    let mut actions: Vec<Option<Action>> = vec![None];
+    entries.push(MenuEntry {
+        label: "".into(),
+        kind: 2,
+    });
+    actions.push(None);
+    for name in apps::move_names(&cfg.launcher.categories) {
+        entries.push(MenuEntry {
+            label: name.as_str().into(),
+            kind: 0,
+        });
+        actions.push(Some(Action::MoveTo {
+            app: app.to_string(),
+            category: name,
+        }));
+    }
+    entries.push(MenuEntry {
+        label: "".into(),
+        kind: 2,
+    });
+    actions.push(None);
+    entries.push(MenuEntry {
+        label: "Reset to automatic".into(),
+        kind: 0,
+    });
+    actions.push(Some(Action::ResetMove(app.to_string())));
+
+    let scale = dpi() as f32 / 96.0;
+    let width = (WIDTH_LOGICAL as f32 * scale) as i32;
+    let height = ((entries.len() as i32 * ROW_LOGICAL + PAD_LOGICAL) as f32 * scale) as i32;
+    ACTIONS.with(|a| *a.borrow_mut() = actions);
+    crate::popup::show_menu(entries, width, height);
+}
+
+/// Write where the user put an app. The panel reloads the config on its own.
+fn set_category(app: &str, category: &str) {
+    let cfg = crate::current_config();
+    let mut moves: Vec<String> = cfg.launcher.moves.clone();
+    moves.retain(|entry| match apps::parse_move(entry) {
+        Some((name, _)) => !name.eq_ignore_ascii_case(app),
+        None => true,
+    });
+    moves.push(format!("{app} = {category}"));
+    if let Err(e) = config::set_list(&config::config_path(), "launcher", "moves", &moves) {
+        eprintln!("could not save the app category: {e}");
+    }
+}
+
+/// Forget where the user put an app. The app goes back to its guessed
+/// category, and the panel reloads the config on its own.
+fn reset_move(app: &str) {
+    let cfg = crate::current_config();
+    let mut moves: Vec<String> = cfg.launcher.moves.clone();
+    moves.retain(|entry| match apps::parse_move(entry) {
+        Some((name, _)) => !name.eq_ignore_ascii_case(app),
+        None => true,
+    });
+    if let Err(e) = config::set_list(&config::config_path(), "launcher", "moves", &moves) {
+        eprintln!("could not undo the app category: {e}");
+    }
+}
+
+/// Delete a category of the user's own. The apps you put in it go back to
+/// their guessed category, so the list loses nothing.
+fn delete_category(name: &str) {
+    let cfg = crate::current_config();
+    let path = config::config_path();
+
+    let mut categories: Vec<String> = cfg.launcher.categories.clone();
+    categories.retain(|c| !c.eq_ignore_ascii_case(name));
+    if let Err(e) = config::set_list(&path, "launcher", "categories", &categories) {
+        eprintln!("could not delete the category: {e}");
+    }
+
+    let mut moves: Vec<String> = cfg.launcher.moves.clone();
+    moves.retain(|entry| match apps::parse_move(entry) {
+        Some((_, category)) => !category.eq_ignore_ascii_case(name),
+        None => true,
+    });
+    if let Err(e) = config::set_list(&path, "launcher", "moves", &moves) {
+        eprintln!("could not reset the apps of the category: {e}");
+    }
+}
+
+/// Write the new list to the config file. The running panel reloads it on its
+/// own: the config watcher sees the change.
+fn set_pinned(section: &str, command: &str, pin: bool) {
+    let cfg = crate::current_config();
+    let mut list = if section == "tasks" {
+        cfg.tasks.pinned
+    } else {
+        cfg.launcher.pinned
+    };
+    let path = PathBuf::from(command);
+
+    if pin {
+        if !apps::listed(&list, &path) {
+            list.push(command.to_string());
+        }
+    } else {
+        list.retain(|entry| !apps::entry_matches(entry, &path));
+    }
+
+    if let Err(e) = config::set_pinned(&config::config_path(), section, &list) {
+        eprintln!("could not save pinned apps: {e}");
+    }
+}
