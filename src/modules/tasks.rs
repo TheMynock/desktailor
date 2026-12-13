@@ -1054,11 +1054,19 @@ fn drag_end(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
     let order: Vec<String> = commands.into_iter().flatten().collect();
 
     state.borrow_mut().order = order.clone();
+    // The order belongs to the program, not to this bar: every task list reads
+    // the same list, so a drag here moves the button on the other bars too.
     let path = config::config_path();
-    if let Err(e) = config::set_list(&path, crate::active_bar(), "tasks", "order", &order) {
+    if let Err(e) = config::set_task_order(&path, &order) {
         eprintln!("could not save the task order: {e}");
+        refresh(state, ui);
+        return;
     }
     refresh(state, ui);
+    // Do not wait for the config watcher: every task list must show the new
+    // order now, not only the one that was dragged. The comment in menu.rs says
+    // the same for the pins.
+    crate::request_reload();
 }
 
 /// Use one button: focus its window, or start a pinned app that has none.

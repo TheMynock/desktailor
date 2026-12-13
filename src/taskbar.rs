@@ -262,35 +262,40 @@ unsafe extern "system" fn find_fullscreen(hwnd: HWND, lparam: LPARAM) -> BOOL {
     if !GetMonitorInfoW(mon, &mut info).as_bool() {
         return TRUE;
     }
-    // Only the monitor with the bars counts.
-    if info.dwFlags & MONITORINFOF_PRIMARY == 0 {
-        return TRUE;
-    }
+    // Any screen counts: the bars on the screen the app fills hide, and the
+    // bars on the other screens stay.
     let m = info.rcMonitor;
     if rc.left <= m.left && rc.top <= m.top && rc.right >= m.right && rc.bottom >= m.bottom {
-        *(lparam.0 as *mut Option<String>) = Some(format!("{class}: {title}"));
+        *(lparam.0 as *mut Option<(String, RECT)>) = Some((format!("{class}: {title}"), m));
         return FALSE;
     }
     TRUE
 }
 
-/// The window that covers all of the main monitor, as class and title, if there
-/// is one: a game or another app in fullscreen. The panel leaves the desktop
+/// The window that covers a whole screen, as class and title, if there is one:
+/// a game or another app in fullscreen. The panel leaves the desktop
 /// alone then: hiding the taskbar or reserving space changes the work area
 /// under that window, and Windows can move the window in answer.
 ///
 /// This looks at every window, not at the one in front. A game keeps its
 /// fullscreen window when the user clicks another screen, and the panel must
 /// stay out of the way then too.
-pub fn fullscreen_app_details() -> Option<String> {
-    let mut found: Option<String> = None;
+///
+/// The screen the window fills comes with the name, so the panel hides only
+/// the bars on that screen.
+pub fn fullscreen_app_full() -> Option<(String, RECT)> {
+    let mut found: Option<(String, RECT)> = None;
     unsafe {
         let _ = EnumWindows(
             Some(find_fullscreen),
-            LPARAM(&mut found as *mut Option<String> as isize),
+            LPARAM(&mut found as *mut Option<(String, RECT)> as isize),
         );
     }
     found
+}
+
+pub fn fullscreen_app_details() -> Option<String> {
+    fullscreen_app_full().map(|(details, _)| details)
 }
 
 pub fn fullscreen_app_present() -> bool {

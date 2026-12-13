@@ -15,8 +15,9 @@ pub const THICKNESS_MAX: i32 = 120;
 pub const DEFAULT_CONFIG: &str = r##"# Officiumsera Panel configuration. Saved changes apply live.
 #
 # Each bar is one [[bar]] table: its own options in [bar.panel], its own
-# modules and the settings of those modules. Two bars that sit on the same edge
-# stack there.
+# modules and the settings of those modules. Each screen has its own four
+# edges, so a screen can hold one top bar and one bottom bar, and the next
+# screen can as well.
 
 # The launcher's own lists belong to the program, not to one bar: every
 # launcher, on every bar, shows the same pins, categories and app moves.
@@ -36,6 +37,9 @@ moves = []
 # "Friendly name|command" works as in [launcher].
 [task_pins]
 pinned = []
+# The order of the task buttons, shared in the same way: dragging a button on
+# one bar moves it on every bar. Written by the program.
+order = []
 
 # The system tray. There is one tray for the whole program, so these lists are
 # shared too: they follow the tray to another bar. `order` and `hidden` are
@@ -51,6 +55,8 @@ hidden = []
 [bar.panel]
 name = "Bar 1"              # the name the settings window shows for this bar
 edge = "bottom"            # "top" | "bottom" | "left" | "right"
+monitor = 1                # the screen the bar sits on: 1 is the main screen,
+                           # 2 the next one, left to right
 mode = "full"              # "full" (whole edge) | "dock" (shorter, floating)
 autohide = false           # true = the bar leaves its edge, and comes back when
                            # the mouse touches that edge
@@ -95,11 +101,9 @@ size = 90
 module = "system"
 size = 36
 
-# The task list. Its pinned apps are in [task_pins] at the top of this file,
-# and every bar's task list shows them. `order` is written when you drag
-# buttons and is best left alone.
+# The task list. Its pinned apps and its button order are in [task_pins] at the
+# top of this file, and every bar's task list shows them.
 [bar.tasks]
-order = []
 # "running" shows the title of an open window beside its icon. "never"
 # shows icons only.
 text = "running"
@@ -193,12 +197,27 @@ pub enum TaskbarMode {
     Full,
 }
 
+impl TaskbarMode {
+    /// The word the config file uses for this mode.
+    pub fn word(self) -> &'static str {
+        match self {
+            TaskbarMode::Off => "off",
+            TaskbarMode::Autohide => "autohide",
+            TaskbarMode::Full => "full",
+        }
+    }
+}
+
 #[derive(Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct PanelCfg {
     /// What the settings window calls this bar.
     pub name: String,
     pub edge: Edge,
+    /// The screen the bar sits on: 1 is the main screen, 2 the next one, in the
+    /// order the settings window lists them. A number that is not there means
+    /// the main screen.
+    pub monitor: i32,
     pub mode: Mode,
     /// True: the bar waits past its edge, and comes back when the pointer
     /// touches that edge.
@@ -226,6 +245,7 @@ impl Default for PanelCfg {
         PanelCfg {
             name: "Bar 1".into(),
             edge: Edge::Bottom,
+            monitor: 1,
             mode: Mode::Full,
             autohide: false,
             thickness: 48,
@@ -236,7 +256,10 @@ impl Default for PanelCfg {
             background: "#252A30".into(),
             text_color: "#FFFFFF".into(),
             font: "Segoe UI".into(),
-            hide_native_taskbar: TaskbarMode::Autohide,
+            // The same as the default file: the bar takes the taskbar's place.
+            // A file that says nothing about it gets a hidden taskbar, not a
+            // taskbar that only slides away.
+            hide_native_taskbar: TaskbarMode::Full,
         }
     }
 }
@@ -355,6 +378,9 @@ impl Default for LauncherCfg {
 #[serde(default)]
 pub struct TaskPinsCfg {
     pub pinned: Vec<String>,
+    /// Display order of the task buttons, written when a button is dragged.
+    /// Shared like the pins: every bar's task list shows the same order.
+    pub order: Vec<String>,
 }
 
 /// Clock face: a 12-hour clock with am/pm, or a 24-hour clock.
@@ -398,6 +424,7 @@ impl BarCfg {
             if p.name.trim().is_empty() {
                 p.name = PanelCfg::default().name;
             }
+            p.monitor = p.monitor.max(1);
             p.thickness = p.thickness.clamp(THICKNESS_MIN, THICKNESS_MAX);
             p.dock_max_length = p.dock_max_length.clamp(0, 10_000);
             p.dock_margin = p.dock_margin.clamp(0, 200);
@@ -507,7 +534,7 @@ impl Config {
         // One set of launcher and task lists for the whole program, even when
         // the text still keeps them in its bar tables.
         let shared = upgrade_shared_lists(text);
-        parse_toml(&shared.as_deref().unwrap_or(text))
+        parse_toml(shared.as_deref().unwrap_or(text))
     }
 
     pub fn load(path: &Path) -> Result<Config, String> {
@@ -563,11 +590,25 @@ impl Config {
         Ok(cfg)
     }
 
-    /// An edge that no bar uses yet, in the order a new bar tries them.
-    pub fn free_edge(&self) -> Option<Edge> {
+    /// An edge of one screen that no bar uses yet, in the order a new bar tries
+    /// them.
+    pub fn free_edge(&self, monitor: i32) -> Option<Edge> {
+        let monitor = monitor.max(1);
         [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right]
             .into_iter()
-            .find(|e| !self.bars.iter().any(|b| b.panel.edge == *e))
+            .find(|e| {
+                !self
+                    .bars
+                    .iter()
+                    .any(|b| b.panel.monitor.max(1) == monitor && b.panel.edge == *e)
+            })
+    }
+
+    /// The first screen that still has a free edge, with that edge. A screen
+    /// takes a new bar before the next screen does. `screens` is how many
+    /// screens the panel knows.
+    pub fn free_spot(&self, screens: i32) -> Option<(i32, Edge)> {
+        (1..=screens.max(1)).find_map(|n| self.free_edge(n).map(|e| (n, e)))
     }
 
     fn validate(&mut self) {
@@ -575,21 +616,24 @@ impl Config {
         if self.bars.is_empty() {
             self.bars.push(BarCfg::default());
         }
-        // One bar per edge: two bars on one edge would sit on top of each
-        // other. The first bar keeps its edge; a later one moves to a free
-        // edge.
-        let mut taken: Vec<Edge> = Vec::new();
+        // One bar per edge of each screen: two bars on one edge of one screen
+        // would sit on top of each other. Each screen has its own four edges,
+        // so the same edge on another screen is free. The first bar keeps its
+        // edge; a later one moves to a free edge of its own screen.
+        let mut taken: Vec<(i32, Edge)> = Vec::new();
         for bar in &mut self.bars {
-            if taken.contains(&bar.panel.edge) {
+            let screen = bar.panel.monitor.max(1);
+            if taken.contains(&(screen, bar.panel.edge)) {
                 if let Some(free) = [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right]
                     .into_iter()
-                    .find(|e| !taken.contains(e))
+                    .find(|e| !taken.contains(&(screen, *e)))
                 {
                     bar.panel.edge = free;
                 }
             }
-            if !taken.contains(&bar.panel.edge) {
-                taken.push(bar.panel.edge);
+            let key = (screen, bar.panel.edge);
+            if !taken.contains(&key) {
+                taken.push(key);
             }
         }
         for bar in &mut self.bars {
@@ -604,6 +648,7 @@ impl Config {
             bar.launcher.categories = self.launcher.categories.clone();
             bar.launcher.moves = self.launcher.moves.clone();
             bar.tasks.pinned = self.task_pins.pinned.clone();
+            bar.tasks.order = self.task_pins.order.clone();
             bar.tray.order = self.tray.order.clone();
             bar.tray.hidden = self.tray.hidden.clone();
         }
@@ -654,7 +699,13 @@ fn toml_string(s: &str) -> String {
 }
 
 /// The line range of one bar in the file: from its `[[bar]]` header to the line
-/// before the next bar's header, or the end of the file.
+/// before the next bar's header, the next table of the whole file, or the end
+/// of the file.
+///
+/// The shared tables (`[launcher]`, `[task_pins]`, `[tray]`) can sit between
+/// two bars, or after the last one. They belong to the program, not to the bar
+/// before them: without this, removing a bar took them with it, and the pinned
+/// apps and hidden tray icons were gone.
 fn bar_block(lines: &[String], index: usize) -> Option<(usize, usize)> {
     let headers: Vec<usize> = lines
         .iter()
@@ -663,7 +714,20 @@ fn bar_block(lines: &[String], index: usize) -> Option<(usize, usize)> {
         .map(|(i, _)| i)
         .collect();
     let start = *headers.get(index)?;
-    let end = headers.get(index + 1).copied().unwrap_or(lines.len());
+    let mut end = lines.len();
+    for (at, line) in lines.iter().enumerate().skip(start + 1) {
+        let line = line.trim();
+        if !line.starts_with('[') {
+            continue;
+        }
+        // `[[bar]]` for the next bar, `[bar.panel]` and `[[bar.layout.end]]`
+        // for this one; any other table is no part of a bar.
+        let name = line.trim_start_matches('[').trim_end_matches(']');
+        if name == "bar" || !name.starts_with("bar.") {
+            end = at;
+            break;
+        }
+    }
     Some((start, end))
 }
 
@@ -815,6 +879,30 @@ pub fn set_task_pins(path: &Path, entries: &[String]) -> Result<(), String> {
     write_config(path, &old, new)
 }
 
+/// Replace the display order of the task buttons in the top-level `[task_pins]`
+/// table. Every bar's task list reads it, so a drag on one bar shows on all.
+pub fn set_task_order(path: &Path, entries: &[String]) -> Result<(), String> {
+    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let new = set_table_key(&old, "task_pins", "order", &list_literal(entries))?;
+    write_config(path, &old, new)
+}
+
+/// True when the `[header]` table of the text holds `key`.
+fn table_has_key(text: &str, header: &str, key: &str) -> bool {
+    let mut inside = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            inside = line == header;
+            continue;
+        }
+        if inside && line.split('=').next().unwrap_or("").trim() == key {
+            return true;
+        }
+    }
+    false
+}
+
 /// Replace several lists inside the top-level `[table]` with one write. The
 /// config watcher reloads the file after every write, so two writes would let a
 /// reload come between them and put the first list back (the tray's order and
@@ -897,6 +985,8 @@ fn set_table_key(text: &str, table: &str, key: &str, value: &str) -> Result<Stri
 }
 
 /// Replace one string list inside `[section]`, keeping the rest of the file.
+/// The bar lists are shared now, so only the tests still write one bar's list.
+#[cfg(test)]
 pub fn set_list(
     path: &Path,
     bar: usize,
@@ -930,8 +1020,14 @@ pub fn set_layout(
 
 /// Append a new bar at the end of the file: a launcher, a clock and a gear, so
 /// it is useful and the settings window can always be reached. The caller picks
-/// an edge that no other bar uses.
-pub fn add_bar(path: &Path, name: &str, edge: Edge) -> Result<(), String> {
+/// a screen and an edge that no bar on that screen uses.
+pub fn add_bar(
+    path: &Path,
+    name: &str,
+    edge: Edge,
+    monitor: i32,
+    taskbar: TaskbarMode,
+) -> Result<(), String> {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let old = text.clone();
     let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
@@ -946,6 +1042,10 @@ pub fn add_bar(path: &Path, name: &str, edge: Edge) -> Result<(), String> {
         "[bar.panel]".to_string(),
         format!("name = {}", toml_string(name)),
         format!("edge = {}", toml_string(edge.word())),
+        format!("monitor = {}", monitor.max(1)),
+        // The new bar does what the program does now; a bar without this line
+        // would set the taskbar back to what the built-in default says.
+        format!("hide_native_taskbar = {}", toml_string(taskbar.word())),
         String::new(),
         "[[bar.layout.start]]".to_string(),
         "module = \"launcher\"".to_string(),
@@ -1109,11 +1209,9 @@ pub fn copy_bar(path: &Path, from: usize, to: usize) -> Result<bool, String> {
         Mode::Full => "full",
         Mode::Dock => "dock",
     };
-    let taskbar = match p.hide_native_taskbar {
-        TaskbarMode::Off => "off",
-        TaskbarMode::Autohide => "autohide",
-        TaskbarMode::Full => "full",
-    };
+    let taskbar = p.hide_native_taskbar.word();
+    // The screen and the edge belong to the bar, not to the copy: a bar keeps
+    // its place, so a bar on the second screen stays there.
     let values = [
         ("mode", toml_string(mode)),
         ("autohide", p.autohide.to_string()),
@@ -1146,7 +1244,6 @@ pub fn copy_bar(path: &Path, from: usize, to: usize) -> Result<bool, String> {
         ("clock", "format", toml_string(clock)),
         ("tasks", "text", toml_string(text_mode)),
         ("tasks", "spacing", src.tasks.spacing.to_string()),
-        ("tasks", "order", list_literal(&src.tasks.order)),
         ("launcher", "max_rows", src.launcher.max_rows.to_string()),
     ];
     for (table, key, value) in modules {
@@ -1266,7 +1363,10 @@ fn upgrade_shared_lists(text: &str) -> Option<String> {
     let has = |header: &str| text.lines().any(|l| l.trim() == header);
     let has_tray = has("[tray]");
     let (has_launcher, has_pins) = (has("[launcher]"), has("[task_pins]"));
-    if has_launcher && has_pins && has_tray {
+    // The task order became shared after the pins did, so a file can hold the
+    // table without the key.
+    let has_order = table_has_key(text, "[task_pins]", "order");
+    if has_launcher && has_pins && has_tray && has_order {
         return None;
     }
     // The plain reader: this runs before the shared lists exist.
@@ -1276,6 +1376,7 @@ fn upgrade_shared_lists(text: &str) -> Option<String> {
     let mut categories: Vec<String> = Vec::new();
     let mut moves: Vec<String> = Vec::new();
     let mut task_pins: Vec<String> = Vec::new();
+    let mut task_order: Vec<String> = Vec::new();
     if has_launcher {
         // The table is there already: the bars read it, so it says what is
         // shared.
@@ -1296,6 +1397,14 @@ fn upgrade_shared_lists(text: &str) -> Option<String> {
             add_unique(&mut task_pins, &bar.tasks.pinned);
         }
     }
+    // Every bar's task list may hold the same order; the first one wins.
+    if has_order {
+        task_order = cfg.task_pins.order.clone();
+    } else {
+        for bar in &cfg.bars {
+            add_unique(&mut task_order, &bar.tasks.order);
+        }
+    }
     let mut tray_order: Vec<String> = Vec::new();
     let mut tray_hidden: Vec<String> = Vec::new();
     if has_tray {
@@ -1311,6 +1420,7 @@ fn upgrade_shared_lists(text: &str) -> Option<String> {
     let tray_empty = tray_order.is_empty() && tray_hidden.is_empty();
     if (has_launcher || launcher_empty)
         && (has_pins || task_pins.is_empty())
+        && (has_order || task_order.is_empty())
         && (has_tray || tray_empty)
     {
         return None;
@@ -1334,9 +1444,11 @@ fn upgrade_shared_lists(text: &str) -> Option<String> {
     }
     if !has_pins {
         lines.push(String::new());
-        lines.push("# The task list's pins, shared by every bar's task list.".to_string());
+        lines.push("# The task list's pins and button order, shared by every".to_string());
+        lines.push("# bar's task list.".to_string());
         lines.push("[task_pins]".to_string());
         lines.push(format!("pinned = {}", list_literal(&task_pins)));
+        lines.push(format!("order = {}", list_literal(&task_order)));
     }
     if !has_tray {
         lines.push(String::new());
@@ -1348,6 +1460,10 @@ fn upgrade_shared_lists(text: &str) -> Option<String> {
     for line in lines {
         out.push_str(&line);
         out.push_str(newline);
+    }
+    // The table is there but the order is not: put it in.
+    if has_pins && !has_order {
+        out = set_table_key(&out, "task_pins", "order", &list_literal(&task_order)).ok()?;
     }
     // The old lists would come back if an older build read this file.
     for (i, bar) in cfg.bars.iter().enumerate() {
@@ -1365,6 +1481,9 @@ fn upgrade_shared_lists(text: &str) -> Option<String> {
         }
         if !has_pins && !bar.tasks.pinned.is_empty() {
             out = set_bar_key_in(&out, i, "tasks", "pinned", "[]").ok()?;
+        }
+        if !has_order && !bar.tasks.order.is_empty() {
+            out = set_bar_key_in(&out, i, "tasks", "order", "[]").ok()?;
         }
         if !has_tray {
             for (key, empty) in [
@@ -1667,6 +1786,18 @@ mod tests {
     }
 
     #[test]
+    fn a_bar_can_choose_its_screen() {
+        let c = Config::parse("[[bar]]\n\n[bar.panel]\nmonitor = 2\n").unwrap();
+        assert_eq!(c.bars[0].panel.monitor, 2);
+        // The main screen is the one a bar sits on until it says otherwise,
+        // and no bar may ask for screen 0.
+        let c = Config::parse("[[bar]]\n\n[bar.panel]\nmonitor = 0\n").unwrap();
+        assert_eq!(c.bars[0].panel.monitor, 1);
+        let c = Config::parse("[[bar]]\n\n[bar.panel]\n").unwrap();
+        assert_eq!(c.bars[0].panel.monitor, 1);
+    }
+
+    #[test]
     fn dock_max_length_is_a_limit_or_zero() {
         let c = Config::parse("[panel]\ndock_max_length = 1800\n").unwrap();
         assert_eq!(c.panel.dock_max_length, 1800);
@@ -1872,14 +2003,15 @@ moves = [\"Steam = Games\"]
     fn a_copy_brings_the_bar_over_but_keeps_its_edge() {
         let path = temp_config(
             "officiumsera_test_copy_layout.toml",
-            "[[bar]]\n\n[bar.panel]\nname = \"One\"\nedge = \"bottom\"\nmode = \"dock\"\nthickness = 80\ndock_max_length = 600\ndock_margin = 20\npadding = 14\nspacing = 10\nbackground = \"#112233\"\ntext_color = \"#FFCC00\"\nfont = \"Arial\"\nhide_native_taskbar = \"autohide\"\n\n[bar.clock]\nformat = \"24h\"\n\n[bar.tasks]\ntext = \"never\"\nspacing = 7\norder = [\"a.exe\"]\n\n[bar.launcher]\nmax_rows = 9\n\n[[bar.layout.start]]\nmodule = \"launcher\"\nsize = 48\n\n[[bar.layout.center]]\nmodule = \"tasks\"\nsize = \"fill\"\n\n[[bar.layout.end]]\nmodule = \"tray\"\nsize = 120\n\n[[bar]]\n\n[bar.panel]\nname = \"Two\"\nedge = \"top\"\nthickness = 48\n",
+            "[[bar]]\n\n[bar.panel]\nname = \"One\"\nedge = \"bottom\"\nmonitor = 1\nmode = \"dock\"\nthickness = 80\ndock_max_length = 600\ndock_margin = 20\npadding = 14\nspacing = 10\nbackground = \"#112233\"\ntext_color = \"#FFCC00\"\nfont = \"Arial\"\nhide_native_taskbar = \"autohide\"\n\n[bar.clock]\nformat = \"24h\"\n\n[bar.tasks]\ntext = \"never\"\nspacing = 7\norder = [\"a.exe\"]\n\n[bar.launcher]\nmax_rows = 9\n\n[[bar.layout.start]]\nmodule = \"launcher\"\nsize = 48\n\n[[bar.layout.center]]\nmodule = \"tasks\"\nsize = \"fill\"\n\n[[bar.layout.end]]\nmodule = \"tray\"\nsize = 120\n\n[[bar]]\n\n[bar.panel]\nname = \"Two\"\nedge = \"top\"\nmonitor = 2\nthickness = 48\n",
         );
         // The tray works on one bar only, so it stays out of the copy.
         assert!(copy_bar(&path, 0, 1).unwrap());
         let c = Config::load(&path).unwrap();
-        // The edge and the name stay with bar 2.
+        // The edge, the name and the screen stay with bar 2.
         assert_eq!(c.bars[1].panel.edge, Edge::Top);
         assert_eq!(c.bars[1].panel.name, "Two");
+        assert_eq!(c.bars[1].panel.monitor, 2);
         // Everything else comes over.
         let p = &c.bars[1].panel;
         assert_eq!(p.mode, Mode::Dock);
@@ -2047,7 +2179,7 @@ moves = [\"Steam = Games\"]
     #[test]
     fn a_bar_can_be_added_and_removed() {
         let path = temp_config("officiumsera_test_bars2.toml", DEFAULT_CONFIG);
-        add_bar(&path, "Bar 2", Edge::Top).unwrap();
+        add_bar(&path, "Bar 2", Edge::Top, 1, TaskbarMode::Full).unwrap();
         let c = Config::load(&path).unwrap();
         assert_eq!(c.bars.len(), 2);
         assert_eq!(c.bars[0].panel.name, "Bar 1");
@@ -2114,12 +2246,84 @@ moves = [\"Steam = Games\"]
             "[[bar]]\n\n[bar.panel]\nname = \"One\"\nedge = \"bottom\"\n",
         );
         let c = Config::load(&path).unwrap();
-        assert_eq!(c.free_edge(), Some(Edge::Top));
-        add_bar(&path, "Bar 2", Edge::Top).unwrap();
+        assert_eq!(c.free_edge(1), Some(Edge::Top));
+        add_bar(&path, "Bar 2", Edge::Top, 1, TaskbarMode::Full).unwrap();
         let c = Config::load(&path).unwrap();
         assert_eq!(c.bars[1].panel.edge, Edge::Top);
-        assert_eq!(c.free_edge(), Some(Edge::Left));
+        assert_eq!(c.bars[1].panel.monitor, 1);
+        assert_eq!(c.free_edge(1), Some(Edge::Left));
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn removing_a_bar_keeps_the_shared_tables() {
+        // The shared tables belong to the program, wherever the file has them.
+        let path = temp_config(
+            "officiumsera_test_remove_shared.toml",
+            "[[bar]]\n\n[bar.panel]\nname = \"One\"\nedge = \"bottom\"\n\n[[bar]]\n\n[bar.panel]\nname = \"Two\"\nedge = \"top\"\n\n[launcher]\npinned = [\"notepad\"]\n\n[tray]\nhidden = [\"x\"]\n",
+        );
+        remove_bar(&path, 1).unwrap();
+        let c = Config::load(&path).unwrap();
+        assert_eq!(c.bars.len(), 1);
+        assert_eq!(c.bars[0].panel.name, "One");
+        assert_eq!(c.launcher.pinned, vec!["notepad".to_string()]);
+        assert_eq!(c.tray.hidden, vec!["x".to_string()]);
+        let _ = std::fs::remove_file(&path);
+
+        // The same when the table sits between two bars.
+        let path = temp_config(
+            "officiumsera_test_remove_between.toml",
+            "[[bar]]\n\n[bar.panel]\nname = \"One\"\nedge = \"bottom\"\n\n[launcher]\npinned = [\"notepad\"]\n\n[[bar]]\n\n[bar.panel]\nname = \"Two\"\nedge = \"top\"\n",
+        );
+        remove_bar(&path, 0).unwrap();
+        let c = Config::load(&path).unwrap();
+        assert_eq!(c.bars.len(), 1);
+        assert_eq!(c.bars[0].panel.name, "Two");
+        assert_eq!(c.launcher.pinned, vec!["notepad".to_string()]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_task_order_is_shared_by_every_bar() {
+        let path = temp_config(
+            "officiumsera_test_shared_order.toml",
+            "[[bar]]\n\n[bar.panel]\nname = \"One\"\nedge = \"bottom\"\n\n[[bar]]\n\n[bar.panel]\nname = \"Two\"\nedge = \"top\"\n",
+        );
+        let c = Config::load(&path).unwrap();
+        assert!(c.bars[0].tasks.order.is_empty());
+        // A drag on one bar writes the order once, for every bar.
+        set_task_order(&path, &["b.exe".to_string(), "a.exe".to_string()]).unwrap();
+        let c = Config::load(&path).unwrap();
+        for bar in &c.bars {
+            assert_eq!(
+                bar.tasks.order,
+                vec!["b.exe".to_string(), "a.exe".to_string()]
+            );
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("[task_pins]"), "{text}");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn every_screen_has_its_own_edges() {
+        // The same edge on another screen is free: a top bar on each screen is
+        // two bars, and neither moves.
+        let c = Config::parse(
+            "[[bar]]\n\n[bar.panel]\nedge = \"top\"\n\n[[bar]]\n\n[bar.panel]\nedge = \"top\"\nmonitor = 2\n",
+        )
+        .unwrap();
+        assert_eq!(c.bars[0].panel.edge, Edge::Top);
+        assert_eq!(c.bars[1].panel.edge, Edge::Top);
+        assert_eq!(c.free_edge(2), Some(Edge::Bottom));
+        // A new bar goes to the first screen with a free edge.
+        assert_eq!(c.free_spot(2), Some((1, Edge::Bottom)));
+        // Two bars on one edge of one screen still may not stay there.
+        let c = Config::parse(
+            "[[bar]]\n\n[bar.panel]\nedge = \"top\"\n\n[[bar]]\n\n[bar.panel]\nedge = \"top\"\n",
+        )
+        .unwrap();
+        assert_ne!(c.bars[1].panel.edge, Edge::Top);
     }
 
     #[test]

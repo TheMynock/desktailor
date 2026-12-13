@@ -816,6 +816,11 @@ export global SettingsState {
     in property <bool> dock: false;
     // true = the bar waits past its edge until the mouse touches that edge
     in property <bool> autohide: false;
+    // The screen the bar sits on: 0 is the main screen. The config file
+    // numbers the screens from 1.
+    in property <int> monitor: 0;
+    // The screens, in the order the config file numbers them.
+    in property <[string]> monitors: [];
     in property <int> thickness: 48;
 
     // 0 is shown as "no limit"
@@ -940,6 +945,10 @@ export global SettingsState {
     callback restore();
     // Copy the bar at that place in "copy-bars" onto this one.
     callback copy-bar(int);
+    // Scroll a settings page by that many lines: +1 up, -1 down. The arrows of
+    // the page's scroll bar use it, because the page itself only scrolls with
+    // the wheel and with a drag.
+    callback scroll-page(int);
 }
 
 // A number with a minus and a plus button.
@@ -1013,27 +1022,108 @@ component Pick inherits Rectangle {
     height: 26px;
     border-radius: 4px;
     background: PopupTheme.faint;
+    // A long option (a bar with a long name) must not draw past the row and
+    // outside the window.
+    clip: true;
 
     HorizontalLayout {
+        width: parent.width;
+        height: parent.height;
         padding: 0px;
         spacing: 0px;
 
         for option[i] in root.options : Rectangle {
             horizontal-stretch: 1;
-            height: 26px;
+            // A segment may grow narrower than its text: the text elides
+            // instead of pushing the row past the window.
+            min-width: 0px;
+            height: parent.height;
             border-radius: 4px;
             background: i == root.selected ? #3daee9 : (pick-ta.has-hover ? PopupTheme.hover : transparent);
             Text {
                 text: option;
-                width: 100%;
+                x: 2px;
+                width: parent.width - 4px;
                 height: 100%;
                 horizontal-alignment: center;
                 vertical-alignment: center;
+                overflow: elide;
                 color: i == root.selected ? #ffffff : PopupTheme.dim;
                 font-size: 12px;
             }
             pick-ta := TouchArea { clicked => { root.picked(i); } }
         }
+    }
+}
+
+// The scroll bar of a settings page. The page scrolls with the wheel and with
+// a drag, but nothing showed that more options wait below: the page just
+// stopped. This bar shows how much is left, with an arrow at each end.
+component PageScroll inherits Rectangle {
+    in property <length> content-height: 0px;
+    in property <length> page-height: 0px;
+    in property <length> viewport-y: 0px;
+    callback scroll-lines(int);
+
+    width: 12px;
+    background: transparent;
+
+    property <length> arrow: 14px;
+    property <length> track: Math.max(root.height - 2 * root.arrow, 1px);
+    property <length> spare: Math.max(root.content-height - root.page-height, 1px);
+    property <length> thumb-h: Math.max(18px, root.track * root.page-height / Math.max(root.content-height, 1px));
+    property <length> thumb-y: root.arrow + Math.max(0px, root.track - root.thumb-h) * (-root.viewport-y) / root.spare;
+
+    up := Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.arrow;
+        border-radius: 3px;
+        background: up-ta.has-hover ? PopupTheme.hover : PopupTheme.faint;
+
+        Text {
+            text: "▲";
+            width: 100%;
+            height: 100%;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            color: PopupTheme.text;
+            font-size: 8px;
+        }
+
+        up-ta := TouchArea { clicked => { root.scroll-lines(3); } }
+    }
+
+    down := Rectangle {
+        x: 0px;
+        y: root.height - root.arrow;
+        width: root.width;
+        height: root.arrow;
+        border-radius: 3px;
+        background: down-ta.has-hover ? PopupTheme.hover : PopupTheme.faint;
+
+        Text {
+            text: "▼";
+            width: 100%;
+            height: 100%;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            color: PopupTheme.text;
+            font-size: 8px;
+        }
+
+        down-ta := TouchArea { clicked => { root.scroll-lines(-3); } }
+    }
+
+    // How much of the page is on screen, and where it is.
+    Rectangle {
+        x: 3px;
+        y: root.thumb-y;
+        width: root.width - 6px;
+        height: root.thumb-h;
+        border-radius: 3px;
+        background: PopupTheme.dim;
     }
 }
 
@@ -1488,7 +1578,9 @@ export component SettingsWindow inherits Window {
                     SettingsState.refresh-lists();
                 }
             }
-            // One row of small buttons: add a bar, and remove the chosen one.
+            // One button across the sidebar. Removing a bar is on the bar's
+            // own page: a Remove button here took whichever bar was chosen,
+            // and the chosen bar is easy to lose track of.
             Rectangle {
                 height: 24px;
                 width: 100%;
@@ -1496,7 +1588,7 @@ export component SettingsWindow inherits Window {
                 Rectangle {
                     x: 0px;
                     y: 1px;
-                    width: 62px;
+                    width: parent.width;
                     height: 22px;
                     border-radius: 4px;
                     background: add-bar.has-hover ? PopupTheme.hover : PopupTheme.faint;
@@ -1512,28 +1604,6 @@ export component SettingsWindow inherits Window {
                     }
 
                     add-bar := TouchArea { clicked => { SettingsState.add-bar(); } }
-                }
-
-                // The last bar cannot be removed.
-                if SettingsState.bar-names.length > 1 : Rectangle {
-                    x: 66px;
-                    y: 1px;
-                    width: 64px;
-                    height: 22px;
-                    border-radius: 4px;
-                    background: remove-bar.has-hover ? PopupTheme.hover : PopupTheme.faint;
-
-                    Text {
-                        width: 100%;
-                        height: 100%;
-                        text: "Remove";
-                        color: PopupTheme.text;
-                        font-size: 10px;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-
-                    remove-bar := TouchArea { clicked => { SettingsState.remove-bar(); } }
                 }
             }
             if SettingsState.bar-note != "" : Text {
@@ -1560,11 +1630,20 @@ export component SettingsWindow inherits Window {
     }
 
     // The program's own options. They belong to no bar.
-    if SettingsState.page == 0 : Flickable {
+    if SettingsState.page == 0 : Rectangle {
         x: 150px;
         y: 0px;
         width: parent.width - 150px;
         height: parent.height;
+        background: transparent;
+
+    program-view := Flickable {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        // The wheel and the scroll bar move the page; a drag does not.
+        interactive: false;
         content-width: self.width;
         content-height: program-page.preferred-height + 16px;
 
@@ -1619,16 +1698,37 @@ export component SettingsWindow inherits Window {
     }
     }
 
+    // A long page says so with a bar and two arrows.
+    if program-view.content-height > program-view.height : PageScroll {
+        x: parent.width - 12px;
+        y: 0px;
+        width: 12px;
+        height: parent.height;
+        content-height: program-view.content-height;
+        page-height: program-view.height;
+        viewport-y: program-view.content-y;
+        scroll-lines(lines) => { SettingsState.scroll-page(lines); }
+    }
+    }
+
     // The page scrolls inside the window, so a long list of options does not
     // make the window taller than the screen.
-    if SettingsState.page == 1 : Flickable {
+    if SettingsState.page == 1 : Rectangle {
         x: 150px;
         y: 0px;
         width: parent.width - 150px;
         height: parent.height;
-        // No page scroll while a module is dragged, so the page does not move
-        // under the module and the release stays with it.
-        interactive: SettingsState.drag-kind == "";
+        background: transparent;
+
+    bar-view := Flickable {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        // The page moves with the wheel and with its scroll bar only. A drag
+        // on the page would scroll it while a module is dragged onto the mini
+        // bar, and the module would land somewhere else.
+        interactive: false;
         content-width: self.width;
         content-height: page-start.preferred-height + 16px;
 
@@ -1637,8 +1737,40 @@ export component SettingsWindow inherits Window {
         spacing: 2px;
         alignment: start;
 
-        PageTitle {
-            text: SettingsState.bar-name;
+        // The bar's name, with the one way to remove this bar beside it: the
+        // page shows which bar the button removes.
+        Rectangle {
+            height: 26px;
+            width: 100%;
+
+            PageTitle {
+                x: 0px;
+                width: parent.width - 120px;
+                text: SettingsState.bar-name;
+                overflow: elide;
+            }
+
+            // The last bar stays: the program always shows one.
+            if SettingsState.bar-names.length > 1 : Rectangle {
+                x: parent.width - 112px;
+                y: 1px;
+                width: 112px;
+                height: 24px;
+                border-radius: 4px;
+                background: rm-bar.has-hover ? #9c3a3a : PopupTheme.faint;
+
+                Text {
+                    width: 100%;
+                    height: 100%;
+                    text: "Remove this bar";
+                    color: PopupTheme.text;
+                    font-size: 10px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                rm-bar := TouchArea { clicked => { SettingsState.remove-bar(); } }
+            }
         }
 
         SettingRow {
@@ -1852,15 +1984,19 @@ export component SettingsWindow inherits Window {
         }
 
         // The same modules as another bar, for identical bars on two screens.
-        if SettingsState.copy-bars.length > 0 : SettingRow {
-            label: "Copy bar from";
-            Pick {
-                x: 150px;
-                width: 250px;
-                y: 1px;
-                options: SettingsState.copy-bars;
-                selected: -1;
-                picked(v) => { SettingsState.copy-bar(v); }
+        // One row per bar with the whole name: buttons side by side made two
+        // long names look the same, and gave no room for many bars.
+        if SettingsState.copy-bars.length > 0 : VerticalLayout {
+            height: SettingsState.copy-bars.length * 24px + 20px;
+            alignment: start;
+            spacing: 0px;
+
+            SubTitle { text: "Copy layout from"; }
+
+            for name[i] in SettingsState.copy-bars : ListRow {
+                label: name;
+                action: "Copy";
+                hit() => { SettingsState.copy-bar(i); }
             }
         }
 
@@ -1885,6 +2021,18 @@ export component SettingsWindow inherits Window {
                 options: ["Whole edge", "Dock"];
                 selected: SettingsState.dock ? 1 : 0;
                 picked(v) => { SettingsState.choose("mode", v); }
+            }
+        }
+
+        SettingRow {
+            label: "Screen";
+            Pick {
+                x: 150px;
+                width: 250px;
+                y: 1px;
+                options: SettingsState.monitors;
+                selected: SettingsState.monitor;
+                picked(v) => { SettingsState.choose("monitor", v); }
             }
         }
 
@@ -2038,16 +2186,37 @@ export component SettingsWindow inherits Window {
     }
     }
 
+    // A long page says so with a bar and two arrows.
+    if bar-view.content-height > bar-view.height : PageScroll {
+        x: parent.width - 12px;
+        y: 0px;
+        width: 12px;
+        height: parent.height;
+        content-height: bar-view.content-height;
+        page-height: bar-view.height;
+        viewport-y: bar-view.content-y;
+        scroll-lines(lines) => { SettingsState.scroll-page(lines); }
+    }
+    }
+
     // ------------------------------------------------------- module pages ----
     // One page per module in use. The sidebar picks the page; the module's own
     // options are the ones the config file holds now.
-    if SettingsState.page > 1 && SettingsState.page <= SettingsState.module-kinds.length + 1 : Flickable {
+    if SettingsState.page > 1 && SettingsState.page <= SettingsState.module-kinds.length + 1 : Rectangle {
         x: 150px;
         y: 0px;
         width: parent.width - 150px;
         height: parent.height;
-        // No page scroll while a module is dragged, as on the bar page.
-        interactive: SettingsState.drag-kind == "";
+        background: transparent;
+
+    module-view := Flickable {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        // The page moves with the wheel and with its scroll bar only, as on
+        // the bar page.
+        interactive: false;
         content-width: self.width;
         content-height: module-page.preferred-height + 16px;
 
@@ -2396,6 +2565,19 @@ export component SettingsWindow inherits Window {
                 wrap: word-wrap;
             }
         }
+    }
+
+    // A long page says so with a bar and two arrows.
+    if module-view.content-height > module-view.height : PageScroll {
+        x: parent.width - 12px;
+        y: 0px;
+        width: 12px;
+        height: parent.height;
+        content-height: module-view.content-height;
+        page-height: module-view.height;
+        viewport-y: module-view.content-y;
+        scroll-lines(lines) => { SettingsState.scroll-page(lines); }
+    }
     }
 
     // The module being dragged follows the pointer, so it is clear what will

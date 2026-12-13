@@ -153,6 +153,9 @@ struct TrayOverflow {
 /// The system panel under the gear.
 struct SystemPanel {
     surface: Surface,
+    /// The bar whose gear opened the panel. The settings window opens beside
+    /// that bar, not beside the first one.
+    bar: Cell<usize>,
     /// Kept alive: the window draws this component. The bar's settings window
     /// will wire its own callbacks through it.
     _ui: SystemPopup,
@@ -473,7 +476,8 @@ pub fn init() {
         3 => power(crate::power::Power::Sleep),
         4 => power(crate::power::Power::Restart),
         5 => power(crate::power::Power::ShutDown),
-        6 => show_settings(),
+        // The settings window opens beside the bar whose gear this is.
+        6 => crate::with_bar(system_bar(), show_settings),
         7 => open_page("ms-settings:printers"),
         8 => open_page("ms-settings:"),
         // The bar's own window closes, and its cleanup puts the taskbar back.
@@ -491,6 +495,7 @@ pub fn init() {
     SYSTEM.with(|slot| {
         *slot.borrow_mut() = Some(Rc::new(SystemPanel {
             surface,
+            bar: Cell::new(0),
             _ui: ui,
             outside: Cell::new(0),
             keep: Cell::new(RECT::default()),
@@ -591,6 +596,7 @@ pub fn init() {
     values.on_unpin_task(unpin_task);
     values.on_refresh_lists(refresh_lists);
     values.on_copy_bar(copy_bar_from);
+    values.on_scroll_page(scroll_page);
     let _ = ui.show();
     let Some(surface) = Surface::new(hwnd, TIMER_SETTINGS) else {
         eprintln!("settings: Slint did not create a window");
@@ -894,9 +900,12 @@ fn settings_place(w: i32, h: i32) -> (i32, i32) {
         Edge::Left => (bar.right + gap, bar.bottom - h),
         Edge::Right => (bar.left - w - gap, bar.bottom - h),
     };
+    // A bar on the left or the right edge keeps space too. The window must
+    // stay clear of every bar on the screen, or a bar draws over it.
+    let free = crate::free_rect(mon);
     (
-        x.clamp(mon.left, (mon.right - w).max(mon.left)),
-        y.clamp(mon.top, (mon.bottom - h).max(mon.top)),
+        x.clamp(free.left, (free.right - w).max(free.left)),
+        y.clamp(free.top, (free.bottom - h).max(free.top)),
     )
 }
 
@@ -935,6 +944,11 @@ fn push_values() {
     g.set_edge(p.edge.choice());
     g.set_dock(p.mode == Mode::Dock);
     g.set_autohide(p.autohide);
+    // The screens, and the one this bar sits on. The list counts from 0, the
+    // config file from 1.
+    let screens = crate::monitor_count().max(1);
+    g.set_monitors(strings(crate::monitor_names().into_iter()));
+    g.set_monitor((p.monitor.max(1) - 1).min(screens - 1));
     g.set_thickness(p.thickness);
     g.set_dock_max_length(p.dock_max_length);
     g.set_dock_margin(p.dock_margin);
@@ -1193,6 +1207,20 @@ fn layout_drop(kind: &str, zone: i32, at: i32, from_zone: i32, from_index: i32) 
         from_index,
     );
     save_layout(&start, &center, &end);
+}
+
+/// Scroll a settings page by a few lines. The arrows of the page's scroll bar
+/// call this: the page moves with the wheel and with a drag, and Slint offers
+/// no other way to move it. The point is inside the page, right of the sidebar.
+fn scroll_page(lines: i32) {
+    let Some(s) = current_settings() else {
+        return;
+    };
+    let scale = s.surface.dpi().max(96) as f32 / 96.0;
+    let x = ((150.0 + SETTINGS_W as f32) / 2.0 * scale) as i32;
+    let y = (SETTINGS_H as f32 / 2.0 * scale) as i32;
+    // A positive count scrolls up, as the wheel does.
+    s.surface.pointer_scrolled(x, y, lines);
 }
 
 /// Copy another bar onto the one the page shows: its modules, and every setting
@@ -1734,17 +1762,34 @@ fn select_bar(index: i32) {
     push_values();
 }
 
-/// Add a bar after the last one, on an edge no bar uses: a launcher, a clock
-/// and a gear.
+/// Add a bar after the last one, on a screen edge no bar uses: a launcher, a
+/// clock and a gear. Each screen has four edges, so four bars fit on a screen.
 fn add_bar() {
     let all = file_config();
-    let Some(edge) = all.free_edge() else {
-        note("Every screen edge has a bar. Remove one to add another.");
+    let Some((screen, edge)) = all.free_spot(crate::monitor_count()) else {
+        note("Every edge of every screen has a bar. Remove one to add another.");
         return;
     };
-    let name = format!("Bar {}", all.bars.len() + 1);
+    // The first number no bar uses: a bar that was removed leaves its number
+    // free, and two bars must never have the same name.
+    let mut number = 1;
+    while all
+        .bars
+        .iter()
+        .any(|b| b.panel.name.trim() == format!("Bar {number}"))
+    {
+        number += 1;
+    }
+    let name = format!("Bar {number}");
     let path = config_path();
-    if let Err(e) = crate::config::add_bar(&path, &name, edge) {
+    // The taskbar choice belongs to the program: the new bar takes the one the
+    // bars use now, so adding a bar never changes how the taskbar behaves.
+    let taskbar = all
+        .bars
+        .iter()
+        .map(|b| b.panel.hide_native_taskbar)
+        .fold(TaskbarMode::Off, crate::strictest);
+    if let Err(e) = crate::config::add_bar(&path, &name, edge, screen, taskbar) {
         eprintln!("settings: could not add a bar: {e}");
         return;
     }
@@ -1754,7 +1799,12 @@ fn add_bar() {
             .set_bar(all.bars.len() as i32);
     }
     push_values();
-    note(&format!("{} is on the {}.", name, edge.title()));
+    let where_ = if screen == 1 {
+        format!("{name} is on the {}.", edge.title())
+    } else {
+        format!("{name} is on the {} of screen {screen}.", edge.title())
+    };
+    note(&where_);
 }
 
 /// Remove the bar the page shows. The last bar stays, and so does the bar that
@@ -1777,6 +1827,7 @@ fn remove_bar() {
         .any(|item| item.module == "system");
     if gear_here && system_modules(&all) <= 1 {
         eprintln!("settings: the last System module stays; it opens this window");
+        note("This bar keeps its gear: it is the only one. Put a System module on another bar first.");
         return;
     }
     let path = config_path();
@@ -1793,13 +1844,32 @@ fn remove_bar() {
 
 /// The bar's new name, from the name field. An empty name is not allowed.
 fn rename_bar(name: &str) {
-    let name = name.trim();
-    let name = if name.is_empty() { "Bar 1" } else { name };
-    write_option("panel", "name", &quoted(name));
+    // The name is saved as typed. Trimming it here would take the space away
+    // as soon as it is typed at the end of the name, because the window is
+    // filled from the file after every save.
+    if name.trim().is_empty() {
+        // A name of only spaces is no name: put the file's name back.
+        push_values();
+        return;
+    }
+    let path = config_path();
+    if let Err(e) = crate::config::set_value(&path, settings_bar(), "panel", "name", &quoted(name))
+    {
+        eprintln!("settings: could not save the name: {e}");
+        return;
+    }
+    // Only the list of names in the sidebar changes. The name field keeps the
+    // text as typed, spaces and all.
+    if let Some(s) = current_settings() {
+        let all = file_config();
+        s.ui.global::<SettingsState>()
+            .set_bar_names(strings(all.bars.iter().map(|b| b.panel.name.clone())));
+    }
 }
 
-/// Pick the screen edge of the bar the page shows. Two bars may not share an
-/// edge, so a bar that holds it moves to the edge this one leaves.
+/// Pick the screen edge of the bar the page shows. Two bars on one screen may
+/// not share an edge, so a bar on that screen that holds it moves to the edge
+/// this one leaves. A bar on another screen keeps its edge.
 fn choose_edge(value: i32) {
     let all = file_config();
     let index = settings_bar();
@@ -1816,7 +1886,9 @@ fn choose_edge(value: i32) {
         .bars
         .iter()
         .enumerate()
-        .find(|(i, b)| *i != index && b.panel.edge == new)
+        .find(|(i, b)| {
+            *i != index && b.panel.edge == new && b.panel.monitor.max(1) == bar.panel.monitor.max(1)
+        })
         .map(|(i, b)| (i, b.panel.name.clone()));
     if let Some((other, _)) = &other {
         if let Err(e) =
@@ -1957,6 +2029,11 @@ fn choose_option(key: &str, value: i32) {
         choose_taskbar(value);
         return;
     }
+    // The screen the bar sits on: the list counts from 0, the file from 1.
+    if key == "monitor" {
+        write_panel_option("monitor", &(value.max(0) + 1).to_string());
+        return;
+    }
     let (name, text) = match (key, value) {
         ("mode", 0) => ("mode", "\"full\""),
         ("mode", 1) => ("mode", "\"dock\""),
@@ -1981,8 +2058,9 @@ fn restore_defaults() {
         Mode::Full => "\"full\"",
         Mode::Dock => "\"dock\"",
     };
-    let writes: [(&str, String); 11] = [
+    let writes: [(&str, String); 12] = [
         ("name", quoted(&d.name)),
+        ("monitor", d.monitor.to_string()),
         ("mode", mode.to_string()),
         ("autohide", d.autohide.to_string()),
         ("thickness", d.thickness.to_string()),
@@ -2214,6 +2292,7 @@ pub fn show_system(anchor: i32, length: i32, dpi: i32) {
     let w = (SYSTEM_W as f32 * scale).round() as i32;
     let h = ((SYSTEM_PAD * 2 + SYSTEM_ROWS * SYSTEM_ROW) as f32 * scale).round() as i32;
     s.surface.resize(w, h, s.surface.dpi());
+    s.bar.set(crate::active_bar());
     s.outside.set(0);
     s.keep.set(keep_rect(anchor, length, dpi));
     let (x, y) = place(anchor, w, h);
@@ -2221,6 +2300,11 @@ pub fn show_system(anchor: i32, length: i32, dpi: i32) {
     unsafe {
         SetTimer(s.surface.hwnd, TIMER_SYSTEM_POLL, MENU_POLL_MS, None);
     }
+}
+
+/// The bar whose gear opened the system panel.
+fn system_bar() -> usize {
+    current_system().map(|s| s.bar.get()).unwrap_or(0)
 }
 
 pub fn hide_system() {

@@ -58,6 +58,8 @@ const TIMER_REAPPLY: usize = 2;
 const TIMER_FULLSCREEN: usize = 5;
 /// Pulls the auto-hide bars out and puts them away.
 const TIMER_AUTOHIDE: usize = 6;
+/// Sets the shell up again once, after the last bar of a batch is placed.
+const TIMER_SHELL: usize = 7;
 /// How close the pointer must come to an edge to pull a hidden bar out.
 const AUTOHIDE_BAND: i32 = 3;
 /// The pointer may wobble this far outside the bar before it goes away.
@@ -66,11 +68,6 @@ const AUTOHIDE_FRINGE: i32 = 2;
 /// True when at least one bar uses auto-hide, so the pointer timer can return
 /// at once when none does.
 static AUTOHIDE_IN_USE: AtomicBool = AtomicBool::new(false);
-
-thread_local! {
-    /// Counts the auto-hide ticks, for the report line.
-    static REPORT_TICKS: Cell<u32> = const { Cell::new(0) };
-}
 
 static CONFIG: Mutex<Option<Config>> = Mutex::new(None);
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
@@ -90,6 +87,11 @@ struct BarWindow {
     /// True while the shell knows this bar as an appbar, so it keeps room for
     /// it. An auto-hide bar is not registered: it keeps no room.
     registered: bool,
+    /// The screen the bar was last placed on.
+    monitor: Option<RECT>,
+    /// The rectangle the shell keeps for the bar. When it changes, the shell
+    /// must work the space out again, or a window stays over the bar.
+    reserved: Option<RECT>,
 }
 
 // Slint objects aren't Send, so the bars live on the UI thread only.
@@ -106,6 +108,12 @@ thread_local! {
     /// True while a fullscreen app is in front. The bars hide then, and the
     /// panel touches neither the taskbar nor the work area.
     static FULLSCREEN: Cell<bool> = const { Cell::new(false) };
+    /// The screen the fullscreen app fills, while one is in front. Only the
+    /// bars on that screen hide: a game on one screen leaves the rest alone.
+    static FULLSCREEN_MON: Cell<Option<RECT>> = const { Cell::new(None) };
+    /// True when the shell must be set up again. It waits for the timer, so
+    /// the work area is taken and given back once, not once for every bar.
+    static SHELL_DIRTY: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The bar whose modules run now.
@@ -183,6 +191,32 @@ fn set_bar_rect(index: usize, rect: RECT) {
     });
 }
 
+/// The screen the bar was placed on, so a move to another screen can be seen.
+fn bar_monitor(index: usize) -> Option<RECT> {
+    WINDOWS.with(|w| w.borrow().get(index).and_then(|b| b.monitor))
+}
+
+/// The rectangle the shell last kept for the bar.
+fn bar_reserved(index: usize) -> Option<RECT> {
+    WINDOWS.with(|w| w.borrow().get(index).and_then(|b| b.reserved))
+}
+
+fn set_bar_reserved(index: usize, rect: RECT) {
+    WINDOWS.with(|w| {
+        if let Some(b) = w.borrow_mut().get_mut(index) {
+            b.reserved = Some(rect);
+        }
+    });
+}
+
+fn set_bar_monitor(index: usize, rect: RECT) {
+    WINDOWS.with(|w| {
+        if let Some(b) = w.borrow_mut().get_mut(index) {
+            b.monitor = Some(rect);
+        }
+    });
+}
+
 /// Ask for a dock `px` device pixels long, on the active bar. The host adds up
 /// what the modules need, so the request never depends on the bar's current
 /// length: a value that did would make the bar resize for ever.
@@ -234,9 +268,9 @@ pub fn shut_down() {
     }
 }
 
-/// The primary monitor's rectangle, to keep the popup on screen.
+/// The screen of the active bar, to keep the popup on it.
 pub fn monitor_rect() -> RECT {
-    primary_monitor_rect()
+    monitor_of_bar(&current_config(), active_bar())
 }
 
 /// Which screen edge the active bar sits on, so the popup opens the right way.
@@ -312,12 +346,35 @@ unsafe extern "system" fn ctrl_handler(_ctrl_type: u32) -> BOOL {
 
 // ------------------------------------------------------------ fullscreen ----
 
-/// Hide every bar: a fullscreen app owns the screen.
-fn hide_all_bars() {
-    for hwnd in bar_windows() {
-        if !hwnd.0.is_null() {
+/// Hide the bars on one screen: a fullscreen app owns that screen. The bars on
+/// the other screens stay where they are, and nothing moves them: the app finds
+/// the desktop as it left it.
+fn hide_bars_on(covered: RECT) {
+    let cfg = current_config();
+    let count = WINDOWS.with(|w| w.borrow().len()).min(cfg.bars.len());
+    for index in 0..count {
+        let hwnd = bar_hwnd(index);
+        if hwnd.0.is_null() || monitor_of_bar(&cfg, index) != covered {
+            continue;
+        }
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+}
+
+/// Give back the bars that another screen's fullscreen app did not hide.
+fn show_bars_not_on(covered: RECT) {
+    let cfg = current_config();
+    let count = WINDOWS.with(|w| w.borrow().len()).min(cfg.bars.len());
+    for index in 0..count {
+        let hwnd = bar_hwnd(index);
+        if hwnd.0.is_null() || monitor_of_bar(&cfg, index) == covered {
+            continue;
+        }
+        if !unsafe { IsWindowVisible(hwnd).as_bool() } {
             unsafe {
-                let _ = ShowWindow(hwnd, SW_HIDE);
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             }
         }
     }
@@ -340,17 +397,26 @@ fn show_all_bars() {
 /// the work area: that changes the space under the app, and Windows can move
 /// the app in answer (it came back on another monitor for one user).
 fn fullscreen_tick() {
-    let details = taskbar::fullscreen_app_details();
-    let full = details.is_some();
-    if full == FULLSCREEN.with(|f| f.get()) {
-        return;
-    }
+    let found = taskbar::fullscreen_app_full();
+    let full = found.is_some();
+    let mon = found.as_ref().map(|(_, m)| *m);
+    let was = FULLSCREEN.with(|f| f.get());
+    let was_mon = FULLSCREEN_MON.with(|m| m.get());
     FULLSCREEN.with(|f| f.set(full));
-    if full {
-        let what = details.as_deref().unwrap_or("?");
-        eprintln!("fullscreen app in front ({what}): bars hidden");
-        hide_all_bars();
+    FULLSCREEN_MON.with(|m| m.set(mon));
+    if let Some(covered) = mon {
+        if !was || was_mon != mon {
+            let what = found.as_ref().map(|(d, _)| d.as_str()).unwrap_or("?");
+            eprintln!("fullscreen app in front ({what}): bars on that screen hidden");
+        }
+        // A bar that is already away stays away, and a bar that a display
+        // change brought back goes away again.
+        hide_bars_on(covered);
+        show_bars_not_on(covered);
     } else {
+        if !was {
+            return;
+        }
         eprintln!("fullscreen app gone: bars back");
         // The repairs that waited for the app now have a free desktop.
         taskbar::recover_stale_state();
@@ -377,42 +443,10 @@ fn autohide_tick() {
         return;
     }
     let cfg = current_config();
-    let mon = primary_monitor_rect();
     let count = WINDOWS.with(|w| w.borrow().len()).min(cfg.bars.len());
     // A menu or the settings window keeps the bar out: the pointer leaves the
     // bar to use it.
     let blocked = popup::any_open();
-    // One line every two seconds: this is the only place that moves a bar, so
-    // its numbers say why a bar stays where it is.
-    REPORT_TICKS.with(|n| {
-        let v = n.get().wrapping_add(1);
-        n.set(v);
-        if v % 20 != 0 {
-            return;
-        }
-        for index in 0..count {
-            if !cfg.bars[index].panel.autohide {
-                continue;
-            }
-            let full = WINDOWS.with(|w| w.borrow().get(index).and_then(|b| b.full));
-            let place = match full {
-                Some(r) => format!(
-                    "{},{} {}x{}",
-                    r.left,
-                    r.top,
-                    r.right - r.left,
-                    r.bottom - r.top
-                ),
-                None => "not placed yet".into(),
-            };
-            eprintln!(
-                "auto-hide: bar {index} {}, pointer {},{} on bar {place}, popup {blocked}",
-                if bar_shown(index) { "out" } else { "away" },
-                pt.x,
-                pt.y
-            );
-        }
-    });
     if blocked {
         return;
     }
@@ -425,6 +459,8 @@ fn autohide_tick() {
             continue;
         };
         let shown = bar_shown(index);
+        // Each bar comes out of, and goes back to, its own screen's edge.
+        let mon = monitor_of_bar(&cfg, index);
         let near_edge = match p.edge {
             Edge::Top => pt.y <= mon.top + AUTOHIDE_BAND,
             Edge::Bottom => pt.y >= mon.bottom - AUTOHIDE_BAND,
@@ -478,6 +514,147 @@ fn primary_monitor_rect() -> RECT {
         let _ = GetMonitorInfoW(mon, &mut mi);
         mi.rcMonitor
     }
+}
+
+/// One screen, as Windows lists it.
+#[derive(Clone)]
+struct Monitor {
+    rc: RECT,
+    /// The main screen comes first in the list.
+    primary: bool,
+}
+
+thread_local! {
+    /// The screens, main one first. Read at startup and on a display change.
+    static MONITORS: RefCell<Vec<Monitor>> = const { RefCell::new(Vec::new()) };
+}
+
+unsafe extern "system" fn collect_monitor(
+    hmon: HMONITOR,
+    _hdc: HDC,
+    _clip: *mut RECT,
+    data: LPARAM,
+) -> BOOL {
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if GetMonitorInfoW(hmon, &mut info).as_bool() {
+        let list = &mut *(data.0 as *mut Vec<Monitor>);
+        list.push(Monitor {
+            rc: info.rcMonitor,
+            primary: info.dwFlags & MONITORINFOF_PRIMARY != 0,
+        });
+    }
+    TRUE
+}
+
+/// Read the screens again: one was added, removed or moved.
+fn refresh_monitors() {
+    let mut found: Vec<Monitor> = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(
+            None,
+            None,
+            Some(collect_monitor),
+            LPARAM(&mut found as *mut Vec<Monitor> as isize),
+        );
+    }
+    if found.is_empty() {
+        found.push(Monitor {
+            rc: primary_monitor_rect(),
+            primary: true,
+        });
+    }
+    // The main screen first, then the others from left to right. The settings
+    // window numbers the screens in this order, and so does the config file.
+    found.sort_by_key(|m| (!m.primary, m.rc.left, m.rc.top));
+    MONITORS.with(|m| *m.borrow_mut() = found);
+}
+
+fn monitors() -> Vec<Monitor> {
+    let known = MONITORS.with(|m| m.borrow().clone());
+    if !known.is_empty() {
+        return known;
+    }
+    refresh_monitors();
+    MONITORS.with(|m| m.borrow().clone())
+}
+
+/// How many screens the panel knows.
+pub fn monitor_count() -> i32 {
+    monitors().len().max(1) as i32
+}
+
+/// The screens as the settings window lists them, in the order the config
+/// file numbers them.
+pub fn monitor_names() -> Vec<String> {
+    monitors()
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            if m.primary {
+                format!("Screen {} (main)", i + 1)
+            } else {
+                format!("Screen {}", i + 1)
+            }
+        })
+        .collect()
+}
+
+/// The part of a screen that no bar keeps. A window placed here stays clear of
+/// every bar on that screen, so no bar draws over it.
+pub fn free_rect(mon: RECT) -> RECT {
+    let cfg = current_config();
+    let hwnd = bar_hwnd(active_bar());
+    let dpi = if hwnd.0.is_null() {
+        96
+    } else {
+        panel_dpi(hwnd)
+    };
+    let s = |v: i32| v * dpi / 96;
+    let mut rc = mon;
+    for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
+        let depth = cfg
+            .bars
+            .iter()
+            .enumerate()
+            .filter(|(i, b)| {
+                b.panel.edge == edge && !b.panel.autohide && monitor_of_bar(&cfg, *i) == mon
+            })
+            .map(|(_, b)| {
+                let margin = if b.panel.mode == Mode::Dock {
+                    s(b.panel.dock_margin)
+                } else {
+                    0
+                };
+                s(b.panel.thickness) + margin
+            })
+            .max()
+            .unwrap_or(0);
+        match edge {
+            Edge::Top => rc.top += depth,
+            Edge::Bottom => rc.bottom -= depth,
+            Edge::Left => rc.left += depth,
+            Edge::Right => rc.right -= depth,
+        }
+    }
+    rc
+}
+
+/// The screen a bar sits on. A number the config asks for that is not there
+/// means the main screen.
+pub fn monitor_of_bar(cfg: &Config, index: usize) -> RECT {
+    let n = cfg
+        .bars
+        .get(index)
+        .map(|b| b.panel.monitor.max(1) as usize)
+        .unwrap_or(1);
+    let all = monitors();
+    all.get(n - 1)
+        .or_else(|| all.first())
+        .map(|m| m.rc)
+        .unwrap_or_else(primary_monitor_rect)
 }
 
 fn register_appbar(hwnd: HWND) {
@@ -555,16 +732,6 @@ fn rebuild_shell(cfg: &Config) {
         .map(|b| b.panel.hide_native_taskbar)
         .fold(TaskbarMode::Off, strictest);
     taskbar::apply(mode);
-    apply_work_area(cfg);
-    let mut wa = RECT::default();
-    unsafe {
-        let _ = SystemParametersInfoW(
-            SPI_GETWORKAREA,
-            0,
-            Some(&mut wa as *mut RECT as *mut _),
-            Default::default(),
-        );
-    }
     let mut bars = String::new();
     for b in &cfg.bars {
         bars.push_str(&format!(
@@ -574,78 +741,18 @@ fn rebuild_shell(cfg: &Config) {
             b.panel.autohide
         ));
     }
-    eprintln!(
-        "shell rebuilt: work area {},{} {}x{};{bars}",
-        wa.left,
-        wa.top,
-        wa.right - wa.left,
-        wa.bottom - wa.top
-    );
-}
-
-/// The space the bars that do not auto-hide keep. Everything else gets it.
-fn work_area_for(cfg: &Config, dpi: i32) -> RECT {
-    let mut rc = primary_monitor_rect();
-    let depth = |edge: Edge| {
-        let s = |v: i32| v * dpi / 96;
-        cfg.bars
-            .iter()
-            .filter(|b| b.panel.edge == edge && !b.panel.autohide)
-            .map(|b| {
-                let margin = if b.panel.mode == Mode::Dock {
-                    s(b.panel.dock_margin)
-                } else {
-                    0
-                };
-                s(b.panel.thickness) + margin
-            })
-            .max()
-            .unwrap_or(0)
-    };
-    rc.top += depth(Edge::Top);
-    rc.bottom -= depth(Edge::Bottom);
-    rc.left += depth(Edge::Left);
-    rc.right -= depth(Edge::Right);
-    rc
-}
-
-/// Set the work area ourselves. The shell answers SETPOS but keeps the old
-/// work area when a bar registers again, so a maximized window would stay over
-/// the bar. SPIF_SENDCHANGE makes Windows resize those windows at once.
-fn apply_work_area(cfg: &Config) {
-    let hwnd = bar_hwnd(0);
-    let dpi = if hwnd.0.is_null() {
-        96
-    } else {
-        panel_dpi(hwnd)
-    };
-    let wa = work_area_for(cfg, dpi);
-    let ok = unsafe {
-        SystemParametersInfoW(
-            SPI_SETWORKAREA,
-            0,
-            Some(&wa as *const RECT as *mut _),
-            SPIF_SENDCHANGE,
-        )
-    };
-    eprintln!(
-        "work area asked {},{} {}x{}: {}",
-        wa.left,
-        wa.top,
-        wa.right - wa.left,
-        wa.bottom - wa.top,
-        if ok.is_ok() { "taken" } else { "refused" }
-    );
+    eprintln!("shell rebuilt:{bars}");
 }
 
 /// How much of the screen the bars on one edge keep, in device pixels at `dpi`.
 /// 0 when no bar sits there.
-fn edge_reserved(cfg: &Config, edge: Edge, dpi: i32) -> i32 {
+fn edge_reserved(cfg: &Config, edge: Edge, dpi: i32, mon: RECT) -> i32 {
     let s = |v: i32| v * dpi / 96;
     cfg.bars
         .iter()
-        .filter(|b| b.panel.edge == edge)
-        .map(|b| {
+        .enumerate()
+        .filter(|(i, b)| b.panel.edge == edge && monitor_of_bar(cfg, *i) == mon)
+        .map(|(_, b)| {
             let margin = if b.panel.mode == Mode::Dock {
                 s(b.panel.dock_margin)
             } else {
@@ -670,7 +777,10 @@ fn bar_strip(cfg: &Config, index: usize, dpi: i32) -> Option<(PanelCfg, RECT)> {
     };
     let reserved = s(p.thickness) + margin;
 
-    let mut rc = primary_monitor_rect();
+    // The bar lies on its own screen, and keeps the whole of that screen's
+    // edge: a bar on another screen takes nothing from it.
+    let mon = monitor_of_bar(cfg, index);
+    let mut rc = mon;
     match p.edge {
         Edge::Left => rc.right = rc.left + reserved,
         Edge::Right => rc.left = rc.right - reserved,
@@ -681,8 +791,8 @@ fn bar_strip(cfg: &Config, index: usize, dpi: i32) -> Option<(PanelCfg, RECT)> {
     // the left or the right stops where one of them begins. No two bars
     // overlap.
     if !p.edge.is_horizontal() {
-        let top = edge_reserved(cfg, Edge::Top, dpi);
-        let bottom = edge_reserved(cfg, Edge::Bottom, dpi);
+        let top = edge_reserved(cfg, Edge::Top, dpi, mon);
+        let bottom = edge_reserved(cfg, Edge::Bottom, dpi, mon);
         rc.top = (rc.top + top).min(rc.bottom);
         rc.bottom = (rc.bottom - bottom).max(rc.top);
     }
@@ -786,9 +896,9 @@ fn position_appbar(hwnd: HWND, index: usize, show: bool) {
         }
     }
 
-    // A bar never leaves the screen, whatever the shell or a module asked
+    // A bar never leaves its screen, whatever the shell or a module asked
     // for.
-    let mon = primary_monitor_rect();
+    let mon = monitor_of_bar(&cfg, index);
     win.left = win.left.max(mon.left);
     win.top = win.top.max(mon.top);
     win.right = win.right.min(mon.right).max(win.left);
@@ -808,17 +918,27 @@ fn position_appbar(hwnd: HWND, index: usize, show: bool) {
         set_bar_shown(index, true);
     }
 
-    // An auto-hide bar is no appbar: the shell keeps no room for it at all,
-    // which is how a maximized window gets the whole edge. The shell ignores a
-    // reserved rectangle of no depth, so dropping the registration is the way
-    // to give the space back. Turning auto-hide off registers it again.
+    // An auto-hide bar is no appbar: the shell keeps no room for it, which is
+    // how a maximized window gets the whole edge. Dropping the registration is
+    // the way to give the space back, and turning auto-hide off registers the
+    // bar again.
     //
-    // Registering one bar again is not enough: the shell answers the new
-    // rectangle but keeps the old work area. Making every bar again gives the
-    // same state as a fresh start, and there the work area is right.
-    let shell_changed = !p.autohide != bar_registered(index);
+    // A registration or a new rectangle is not enough on its own: the shell
+    // answers SETPOS but keeps the old work area. Every bar is registered
+    // again instead, which is the state a fresh start has (see
+    // `rebuild_shell`). A bar that moved to another screen must give its old
+    // screen's space back too; the first placement is no move, because the bar
+    // has no old screen yet.
+    let new_screen = matches!(bar_monitor(index), Some(prev) if prev != mon);
+    set_bar_monitor(index, mon);
+    // The shell keeps space for one exact rectangle. When it changes (another
+    // edge, a new thickness, another screen), the shell must work the space out
+    // again, or a window stays over the bar.
+    let new_space = !p.autohide && bar_reserved(index) != Some(rc);
+    set_bar_reserved(index, rc);
+    let shell_changed = !p.autohide != bar_registered(index) || new_screen || new_space;
     if shell_changed {
-        rebuild_shell(&cfg);
+        shell_needs_rebuild();
     }
 
     // Nothing moved: do not ask the shell again. A second SETPOS for the same
@@ -857,18 +977,7 @@ fn position_appbar(hwnd: HWND, index: usize, show: bool) {
         }
     }
 
-    let changed = WINDOWS.with(|w| w.borrow().get(index).map(|b| b.rect) != Some(Some(win)));
     set_bar_rect(index, win);
-    if changed {
-        eprintln!(
-            "bar {index} {}: {},{} {}x{}",
-            p.edge.word(),
-            win.left,
-            win.top,
-            win.right - win.left,
-            win.bottom - win.top
-        );
-    }
     unsafe {
         // Already there: a second call would only make the whole UI lay out
         // and repaint for nothing.
@@ -895,17 +1004,6 @@ fn position_appbar(hwnd: HWND, index: usize, show: bool) {
             win.bottom - win.top,
             flags,
         );
-        // What Windows really did, not only what we asked for.
-        let mut real = RECT::default();
-        if GetWindowRect(hwnd, &mut real).is_ok() {
-            eprintln!(
-                "bar {index} window: {},{} {}x{}",
-                real.left,
-                real.top,
-                real.right - real.left,
-                real.bottom - real.top
-            );
-        }
     }
 }
 
@@ -942,7 +1040,6 @@ fn reload_config() {
                     apply_bar(i, &cfg);
                 }
             }
-            eprintln!("config reloaded");
         }
         // Keep the previous good config running.
         Err(e) => eprintln!("config error (keeping previous config): {e}"),
@@ -1047,6 +1144,8 @@ unsafe fn open_bar(index: usize) -> bool {
             full: None,
             shown: true,
             registered: false,
+            monitor: None,
+            reserved: None,
         })
     });
     HOSTS.with(|h| h.borrow_mut().push(None));
@@ -1123,6 +1222,33 @@ unsafe fn sync_windows(cfg: &Config) {
     if active_bar() >= cfg.bars.len() {
         set_active_bar(0);
     }
+    if extra > 0 {
+        // The space the bars that went kept must come back, and the bars that
+        // stay may have moved to another edge or grown into that space.
+        shell_needs_rebuild();
+    }
+}
+
+/// Ask for one shell setup instead of one per bar. Every bar that is placed
+/// asks before it is made; the setup then runs 30 ms later, after the last
+/// one. Doing it for each bar makes the work area go away and come back the
+/// same number of times, and every window on the screen moves with it.
+fn shell_needs_rebuild() {
+    SHELL_DIRTY.with(|d| d.set(true));
+    let hwnd = bar_hwnd(0);
+    if !hwnd.0.is_null() {
+        unsafe {
+            SetTimer(hwnd, TIMER_SHELL, 30, None);
+        }
+    }
+}
+
+fn shell_rebuild_tick() {
+    if !SHELL_DIRTY.with(|d| d.replace(false)) {
+        return;
+    }
+    let cfg = current_config();
+    rebuild_shell(&cfg);
 }
 
 /// Which bar a window belongs to.
@@ -1180,7 +1306,14 @@ unsafe fn handle_message(
             }
             LRESULT(0)
         }
-        WM_DISPLAYCHANGE | WM_DPICHANGED => {
+        WM_DISPLAYCHANGE => {
+            // A screen was added, removed or moved: read them again, then place
+            // the bar on the screen it belongs to now.
+            refresh_monitors();
+            position_appbar(hwnd, index, true);
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
             position_appbar(hwnd, index, true);
             LRESULT(0)
         }
@@ -1198,6 +1331,10 @@ unsafe fn handle_message(
                 TIMER_RELOAD => {
                     let _ = KillTimer(hwnd, TIMER_RELOAD);
                     reload_config();
+                }
+                TIMER_SHELL => {
+                    let _ = KillTimer(hwnd, TIMER_SHELL);
+                    shell_rebuild_tick();
                 }
                 TIMER_FULLSCREEN => fullscreen_tick(),
                 TIMER_AUTOHIDE => autohide_tick(),
@@ -1356,9 +1493,10 @@ fn main() -> windows::core::Result<()> {
     // desktop until it ends. Every repair of the taskbar waits for that, because
     // it changes the work area under the app, and Windows can move the app in
     // answer (it came back on another monitor for one user).
-    let behind_game = taskbar::fullscreen_app_details();
+    let behind_game = taskbar::fullscreen_app_full();
     FULLSCREEN.with(|f| f.set(behind_game.is_some()));
-    if let Some(what) = &behind_game {
+    FULLSCREEN_MON.with(|m| m.set(behind_game.as_ref().map(|(_, r)| *r)));
+    if let Some((what, _)) = &behind_game {
         eprintln!("a fullscreen app is in front ({what}): the bars and the taskbar wait");
     } else {
         // A previous run may have died with the taskbar hidden.
@@ -1391,6 +1529,8 @@ fn main() -> windows::core::Result<()> {
         );
 
         register_panel_class()?;
+        // The screens, before any bar asks which one it sits on.
+        refresh_monitors();
 
         // One window and one host per bar, all still hidden.
         for i in 0..cfg.bars.len() {
