@@ -11,6 +11,46 @@ use crate::layout::{Item, Regions, Size};
 /// settings window use the same two numbers.
 pub const THICKNESS_MIN: i32 = 24;
 pub const THICKNESS_MAX: i32 = 120;
+/// The most a bar corner may be rounded, logical pixels.
+pub const RADIUS_MAX: i32 = 40;
+
+/// What the desktop behind the bar shows through. The bar keeps a per-pixel
+/// alpha, so `opacity` decides how solid it is.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Transparency {
+    /// Solid bar: the desktop never shows through.
+    #[default]
+    Off,
+    /// See-through, showing the desktop as it is.
+    Clear,
+    /// See-through, keeping most of the bar's colour: the glass look.
+    Glass,
+    /// See-through, keeping little of the bar's colour: almost clear.
+    Frosted,
+}
+
+impl Transparency {
+    /// 0 off, 1 clear, 2 glass, 3 frosted: the number ui/panel.slint reads.
+    pub fn code(self) -> i32 {
+        match self {
+            Transparency::Off => 0,
+            Transparency::Clear => 1,
+            Transparency::Glass => 2,
+            Transparency::Frosted => 3,
+        }
+    }
+
+    /// The word the config file uses for this choice.
+    pub fn word(self) -> &'static str {
+        match self {
+            Transparency::Off => "off",
+            Transparency::Clear => "clear",
+            Transparency::Glass => "glass",
+            Transparency::Frosted => "frosted",
+        }
+    }
+}
 
 pub const DEFAULT_CONFIG: &str = r##"# Officiumsera Panel configuration. Saved changes apply live.
 #
@@ -70,6 +110,13 @@ spacing = 6                # gap between items
 background = "#252A30"
 text_color = "#FFFFFF"     # colour of the clock and the window titles
 font = "Segoe UI"          # font of the text on the bar
+radius = 0                 # round the bar's corners, 0 ... 40 pixels
+opacity = 100              # how solid the bar is, percent
+                           # "off" | "clear" | "glass" | "frosted": what the
+                           # desktop behind the bar does. "off" is solid;
+                           # "clear" shows it as it is; "glass" keeps more of
+                           # the bar's colour, "frosted" keeps less.
+transparency = "off"
 
 # What to do with the native Windows taskbar:
 #   "off"      - leave it alone
@@ -123,9 +170,15 @@ max_rows = 14
 # "Hidden" is always the last choice there: an app in it shows in no list.
 moves = []
 
-# Clock face: "12h" (with am/pm) or "24h".
+# Clock face: "12h" (with am/pm) or "24h". The date goes "below" the time,
+# "beside" it on one line, or not at all ("off").
 [bar.clock]
 format = "12h"
+date = "below"
+# Every module can have a colour of its own. An empty word means the bar's
+# colour: background = "#2E8BE0". The launcher, tasks, tray, clock, system
+# and title tables all take this key.
+#
 "##;
 
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -237,6 +290,16 @@ pub struct PanelCfg {
     pub text_color: String,
     /// Font of the text on the bar, as Windows names it.
     pub font: String,
+    /// Round the bar's corners by this many logical pixels. 0 is square.
+    pub radius: i32,
+    /// How solid the bar is, percent. Only a `transparency` other than "off"
+    /// shows the desktop through it.
+    pub opacity: i32,
+    /// What the desktop behind the bar does: nothing, plain, glass, frosted.
+    pub transparency: Transparency,
+    /// True: every module shows on a raised, square cell, the way the Windows
+    /// 95 taskbar looked.
+    pub classic: bool,
     pub hide_native_taskbar: TaskbarMode,
 }
 
@@ -256,6 +319,10 @@ impl Default for PanelCfg {
             background: "#252A30".into(),
             text_color: "#FFFFFF".into(),
             font: "Segoe UI".into(),
+            radius: 0,
+            opacity: 100,
+            transparency: Transparency::Off,
+            classic: false,
             // The same as the default file: the bar takes the taskbar's place.
             // A file that says nothing about it gets a hidden taskbar, not a
             // taskbar that only slides away.
@@ -306,6 +373,29 @@ pub struct LayoutCfg {
     pub end: Vec<ItemCfg>,
 }
 
+/// The frame under a module: the edge drawn on the bar around its content.
+/// Every module can have one, so any look can be rebuilt without a theme.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum FrameStyle {
+    #[default]
+    Flat,
+    Raised,
+    /// Pressed in, as the Windows 95 clock box was.
+    Sunken,
+}
+
+impl FrameStyle {
+    /// 0 flat, 1 raised, 2 sunken: the number ui/panel.slint draws.
+    pub fn code(self) -> i32 {
+        match self {
+            FrameStyle::Flat => 0,
+            FrameStyle::Raised => 1,
+            FrameStyle::Sunken => 2,
+        }
+    }
+}
+
 /// Whether an open window shows its title beside the icon.
 #[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -313,6 +403,16 @@ pub enum TasksText {
     #[default]
     Running,
     Never,
+}
+
+/// How a task button looks: a flat shape in the bar, or the raised grey box
+/// of the Windows 95 look.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum TaskStyle {
+    #[default]
+    Flat,
+    Raised,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -324,8 +424,12 @@ pub struct TasksCfg {
     pub order: Vec<String>,
     /// Text beside the icon of an open window, or icons only.
     pub text: TasksText,
+    /// Raised buttons without the rest of the classic look.
+    pub style: TaskStyle,
     /// Space between two task buttons, logical pixels.
     pub spacing: i32,
+    /// Colour behind the buttons, empty for the bar's own colour.
+    pub background: String,
 }
 
 impl Default for TasksCfg {
@@ -334,7 +438,9 @@ impl Default for TasksCfg {
             pinned: Vec::new(),
             order: Vec::new(),
             text: TasksText::Running,
+            style: TaskStyle::Flat,
             spacing: 4,
+            background: String::new(),
         }
     }
 }
@@ -346,6 +452,49 @@ pub struct TrayCfg {
     pub order: Vec<String>,
     /// Icons that live in the popup instead of the bar.
     pub hidden: Vec<String>,
+    /// The frame under the tray icons.
+    pub style: FrameStyle,
+    /// Colour of the tray cell, empty for the bar's own colour.
+    pub background: String,
+}
+
+/// The gear button that opens the system panel.
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct SystemCfg {
+    /// The frame under the gear.
+    pub style: FrameStyle,
+    /// Colour of the gear cell, empty for the bar's own colour.
+    pub background: String,
+}
+
+/// The picture on the launcher button: nine dots, or four panes in the shape
+/// of a waving flag.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum LauncherIcon {
+    #[default]
+    Grid,
+    Flag,
+    /// A rainbow apple, in the shape of the old System 7 mark.
+    Apple,
+    /// A magnifying glass, for an "Applications" button.
+    Search,
+    /// The four panes in one shade of blue.
+    Blue,
+}
+
+impl LauncherIcon {
+    /// The number ui/panel.slint draws.
+    pub fn code(self) -> i32 {
+        match self {
+            LauncherIcon::Grid => 0,
+            LauncherIcon::Flag => 1,
+            LauncherIcon::Apple => 2,
+            LauncherIcon::Search => 3,
+            LauncherIcon::Blue => 4,
+        }
+    }
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -353,6 +502,16 @@ pub struct TrayCfg {
 pub struct LauncherCfg {
     /// Programs pinned to the bar: paths, or names found in PATH.
     pub pinned: Vec<String>,
+    /// A word beside the icon, as on a Start button. Empty for a bare button.
+    pub label: String,
+    /// The picture on the button.
+    pub icon: LauncherIcon,
+    /// A raised button around the icon and the word.
+    pub raised: bool,
+    /// A circle behind the picture, so a flag becomes an orb.
+    pub orb: bool,
+    /// Colour of the button, empty for the bar's own colour.
+    pub background: String,
     /// Rows in the open app list before it scrolls.
     pub max_rows: i32,
     /// Category names of your own, after the built-in ones.
@@ -365,6 +524,11 @@ impl Default for LauncherCfg {
     fn default() -> Self {
         LauncherCfg {
             pinned: Vec::new(),
+            label: String::new(),
+            icon: LauncherIcon::Grid,
+            raised: false,
+            orb: false,
+            background: String::new(),
             max_rows: 14,
             categories: Vec::new(),
             moves: Vec::new(),
@@ -399,10 +563,48 @@ impl ClockFormat {
     }
 }
 
+/// Where the date goes beside the time.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum DateMode {
+    /// No date, only the time.
+    Off,
+    /// The date on a second line under the time.
+    #[default]
+    Below,
+    /// The date beside the time, on one line.
+    Beside,
+}
+
+impl DateMode {
+    /// 0 off, 1 below, 2 beside: the number ui/panel.slint reads.
+    pub fn code(self) -> i32 {
+        match self {
+            DateMode::Off => 0,
+            DateMode::Below => 1,
+            DateMode::Beside => 2,
+        }
+    }
+}
+
 #[derive(Deserialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct ClockCfg {
     pub format: ClockFormat,
+    /// A pressed-in box behind the time, as the Windows 95 clock had.
+    pub sunken: bool,
+    /// Where the date goes, if it shows at all.
+    pub date: DateMode,
+    /// Colour of the clock cell, empty for the bar's own colour.
+    pub background: String,
+}
+
+/// The window title module: the name of the focused window.
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct TitleCfg {
+    /// Colour of the title cell, empty for the bar's own colour.
+    pub background: String,
 }
 
 /// One bar: its options, its own modules, and the settings of those modules.
@@ -415,9 +617,57 @@ pub struct BarCfg {
     pub tasks: TasksCfg,
     pub clock: ClockCfg,
     pub tray: TrayCfg,
+    pub system: SystemCfg,
+    pub title: TitleCfg,
 }
 
 impl BarCfg {
+    /// The frame a module shows, from its own `[bar.<module>]` settings. The
+    /// launcher and the task list draw their own buttons, so they are flat. A
+    /// new module with a frame adds a `style` field and a line here.
+    pub fn frame(&self, kind: &str) -> FrameStyle {
+        match kind {
+            "tray" => self.tray.style,
+            "system" => self.system.style,
+            "clock" if self.clock.sunken => FrameStyle::Sunken,
+            _ => FrameStyle::Flat,
+        }
+    }
+
+    /// The colour behind a module, when the module's own setting gives one.
+    /// An empty setting means the bar's colour shows through.
+    pub fn tint(&self, kind: &str) -> Option<(u8, u8, u8)> {
+        let text = match kind {
+            "launcher" => &self.launcher.background,
+            "tasks" => &self.tasks.background,
+            "tray" => &self.tray.background,
+            "clock" => &self.clock.background,
+            "system" => &self.system.background,
+            "title" => &self.title.background,
+            _ => return None,
+        };
+        if text.trim().is_empty() {
+            None
+        } else {
+            parse_color(text)
+        }
+    }
+
+    /// The alpha of the bar itself: 255 when the desktop must not show through,
+    /// 0 for a clear bar, which uses no colour at all. A glass bar keeps most of
+    /// its colour, so the desktop shows softly through it; a frosted bar keeps
+    /// less, so it looks almost clear.
+    pub fn alpha(&self) -> u8 {
+        let solid = self.panel.opacity.clamp(0, 100) as u32;
+        let percent = match self.panel.transparency {
+            Transparency::Off => 100,
+            Transparency::Clear => 0,
+            Transparency::Glass => solid * 7 / 10,
+            Transparency::Frosted => solid * 4 / 10,
+        };
+        (percent * 255 / 100) as u8
+    }
+
     fn validate(&mut self) {
         {
             let p = &mut self.panel;
@@ -430,6 +680,8 @@ impl BarCfg {
             p.dock_margin = p.dock_margin.clamp(0, 200);
             p.padding = p.padding.clamp(0, 200);
             p.spacing = p.spacing.clamp(0, 200);
+            p.radius = p.radius.clamp(0, RADIUS_MAX);
+            p.opacity = p.opacity.clamp(20, 100);
         }
         let p = &mut self.panel;
         self.launcher.max_rows = self.launcher.max_rows.clamp(3, 40);
@@ -1223,6 +1475,9 @@ pub fn copy_bar(path: &Path, from: usize, to: usize) -> Result<bool, String> {
         ("background", toml_string(&p.background)),
         ("text_color", toml_string(&p.text_color)),
         ("font", toml_string(&p.font)),
+        ("radius", p.radius.to_string()),
+        ("opacity", p.opacity.to_string()),
+        ("transparency", toml_string(p.transparency.word())),
         ("hide_native_taskbar", toml_string(taskbar)),
     ];
     for (key, value) in values {
@@ -1240,11 +1495,24 @@ pub fn copy_bar(path: &Path, from: usize, to: usize) -> Result<bool, String> {
         TasksText::Running => "running",
         TasksText::Never => "never",
     };
+    let date = match src.clock.date {
+        crate::config::DateMode::Off => "off",
+        crate::config::DateMode::Below => "below",
+        crate::config::DateMode::Beside => "beside",
+    };
     let modules = [
         ("clock", "format", toml_string(clock)),
+        ("clock", "date", toml_string(date)),
+        ("clock", "background", toml_string(&src.clock.background)),
         ("tasks", "text", toml_string(text_mode)),
         ("tasks", "spacing", src.tasks.spacing.to_string()),
+        ("tasks", "background", toml_string(&src.tasks.background)),
         ("launcher", "max_rows", src.launcher.max_rows.to_string()),
+        ("launcher", "orb", src.launcher.orb.to_string()),
+        ("launcher", "background", toml_string(&src.launcher.background)),
+        ("tray", "background", toml_string(&src.tray.background)),
+        ("system", "background", toml_string(&src.system.background)),
+        ("title", "background", toml_string(&src.title.background)),
     ];
     for (table, key, value) in modules {
         text = set_bar_key_in(&text, to, table, key, &value)?;
@@ -1707,22 +1975,900 @@ pub fn config_path() -> PathBuf {
     config_dir().join("config.toml")
 }
 
-/// Create the config file with defaults if it doesn't exist yet.
-pub fn ensure_default_config(path: &Path) {
+/// Create the config file with defaults if it doesn't exist yet. Returns true
+/// when the file was made, so the first start can add what Windows has.
+pub fn ensure_default_config(path: &Path) -> bool {
     if path.exists() {
-        return;
+        return false;
     }
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    if let Err(e) = std::fs::write(path, DEFAULT_CONFIG) {
-        eprintln!("could not write default config to {}: {e}", path.display());
+    match std::fs::write(path, DEFAULT_CONFIG) {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("could not write default config to {}: {e}", path.display());
+            false
+        }
     }
 }
+
+// ---------------------------------------------------------------- layouts ---
+
+/// The folder that holds saved layouts: `layouts`, next to the config file.
+pub fn layouts_dir() -> PathBuf {
+    config_dir().join("layouts")
+}
+
+/// The saved layouts, by name, in the order the folder lists them.
+pub fn layout_names() -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(layouts_dir()) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("toml"))
+        })
+        .filter_map(|p| p.file_stem().map(|n| n.to_string_lossy().into_owned()))
+        .collect();
+    names.sort_by_key(|n| n.to_lowercase());
+    names
+}
+
+/// Save the config file as a layout under `name`. The whole file is kept: the
+/// bars, the modules and the shared lists. Returns the name as saved.
+pub fn save_layout(name: &str) -> Result<String, String> {
+    let clean = clean_layout_name(name);
+    if clean.is_empty() {
+        return Err("a layout needs a name".into());
+    }
+    let text = std::fs::read_to_string(config_path()).map_err(|e| e.to_string())?;
+    // A layout that does not read would fail when it is loaded, not now.
+    Config::parse(&text).map_err(|e| format!("the config does not read: {e}"))?;
+    let dir = layouts_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join(format!("{clean}.toml")), text).map_err(|e| e.to_string())?;
+    Ok(clean)
+}
+
+/// Make a saved layout the config. A file that does not read is refused, so a
+/// broken layout never reaches the bars.
+pub fn load_layout(name: &str) -> Result<String, String> {
+    let clean = clean_layout_name(name);
+    let file = layouts_dir().join(format!("{clean}.toml"));
+    let text =
+        std::fs::read_to_string(&file).map_err(|e| format!("could not read {clean}: {e}"))?;
+    Config::parse(&text).map_err(|e| format!("{clean} does not read: {e}"))?;
+    std::fs::write(config_path(), text).map_err(|e| e.to_string())?;
+    Ok(clean)
+}
+
+pub fn remove_layout(name: &str) -> Result<String, String> {
+    let clean = clean_layout_name(name);
+    let file = layouts_dir().join(format!("{clean}.toml"));
+    std::fs::remove_file(&file).map_err(|e| e.to_string())?;
+    Ok(clean)
+}
+
+/// Make a built-in layout the config. The pins and the tray lists are the
+/// user's own, so they stay as they are: only the bars come from the built-in.
+pub fn load_builtin(index: usize) -> Result<String, String> {
+    let Some((name, text)) = BUILTIN_LAYOUTS.get(index) else {
+        return Err("no such layout".into());
+    };
+    Config::parse(text).map_err(|e| format!("{name} does not read: {e}"))?;
+    let old = Config::load(&config_path()).ok();
+    std::fs::write(config_path(), *text).map_err(|e| e.to_string())?;
+    if let Some(old) = old {
+        let path = config_path();
+        let _ = set_task_pins(&path, &old.task_pins.pinned);
+        let _ = set_task_order(&path, &old.task_pins.order);
+        let _ = set_launcher_list(&path, "pinned", &old.launcher.pinned);
+        let _ = set_launcher_list(&path, "categories", &old.launcher.categories);
+        let _ = set_launcher_list(&path, "moves", &old.launcher.moves);
+        let lists: [(&str, Vec<String>); 2] = [
+            ("order", old.tray.order.clone()),
+            ("hidden", old.tray.hidden.clone()),
+        ];
+        let _ = set_shared_lists(&path, "tray", &lists);
+    }
+    Ok((*name).to_string())
+}
+
+/// The name as a file name: the characters Windows does not allow are left
+/// out, and so are the spaces at the ends.
+fn clean_layout_name(name: &str) -> String {
+    name.trim()
+        .chars()
+        .filter(|c| !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// The layouts that come with the program. Loading one keeps the user's pins
+/// and tray lists, so a look can be tried without losing them.
+pub const BUILTIN_LAYOUTS: &[(&str, &str)] = &[
+    ("Default", DEFAULT_CONFIG),
+    ("Apple System 7", SYS7_LAYOUT),
+    ("macOS", MACOS_LAYOUT),
+    ("Windows 95", WIN95_LAYOUT),
+    ("Windows XP", WINXP_LAYOUT),
+    ("Windows 7", WIN7_LAYOUT),
+    ("Windows 10 (dark)", WIN10_LAYOUT),
+    ("Windows 10 (light)", WIN10_LIGHT_LAYOUT),
+    ("Windows 11 (dark)", WIN11_LAYOUT),
+    ("Windows 11 (light)", WIN11_LIGHT_LAYOUT),
+    ("GNOME", GNOME_LAYOUT),
+    ("elementary", ELEMENTARY_LAYOUT),
+];
+
+const WIN95_LAYOUT: &str = r##"# The Windows 95 taskbar: grey, small, square, with a raised edge
+# around every module. Change it like any other bar.
+[[bar]]
+
+[bar.panel]
+name = "Taskbar"
+edge = "bottom"
+monitor = 1
+mode = "full"
+thickness = 34
+padding = 2
+spacing = 2
+background = "#C0C0C0"
+text_color = "#000000"
+font = "Tahoma"
+classic = true
+hide_native_taskbar = "full"
+
+[[bar.layout.start]]
+module = "launcher"
+size = 80
+
+[[bar.layout.center]]
+module = "tasks"
+size = "fill"
+
+[[bar.layout.end]]
+module = "tray"
+size = 130
+
+[[bar.layout.end]]
+module = "clock"
+size = 80
+
+[[bar.layout.end]]
+module = "system"
+size = 36
+
+[bar.tasks]
+style = "raised"
+
+[bar.launcher]
+label = "Start"
+icon = "flag"
+raised = true
+
+[bar.tray]
+style = "sunken"
+
+[bar.system]
+style = "raised"
+
+[bar.clock]
+sunken = true
+"##;
+
+/// Apple System 7: a light menu bar at the top with the rainbow apple, and a
+/// dock at the bottom that shows the open windows as icons.
+const SYS7_LAYOUT: &str = r##"# Apple System 7: a light menu bar at the top, and a dock at the bottom
+# where the open windows show as icons. Two bars, as the file shows.
+[[bar]]
+
+[bar.panel]
+name = "Menu bar"
+edge = "top"
+monitor = 1
+mode = "full"
+thickness = 26
+padding = 6
+spacing = 8
+background = "#F2F2F2"
+text_color = "#000000"
+font = "Arial"
+hide_native_taskbar = "full"
+
+[[bar.layout.start]]
+module = "launcher"
+size = 40
+
+[[bar.layout.center]]
+module = "title"
+size = "fill"
+
+[[bar.layout.end]]
+module = "tray"
+size = 100
+
+[[bar.layout.end]]
+module = "clock"
+size = 90
+
+[[bar.layout.end]]
+module = "system"
+size = 28
+
+[bar.launcher]
+icon = "apple"
+
+[[bar]]
+
+[bar.panel]
+name = "Dock"
+edge = "bottom"
+monitor = 1
+mode = "dock"
+thickness = 34
+dock_margin = 4
+padding = 6
+spacing = 4
+background = "#F2F2F2"
+text_color = "#000000"
+font = "Arial"
+hide_native_taskbar = "full"
+
+[[bar.layout.center]]
+module = "tasks"
+size = "fill"
+
+[bar.tasks]
+text = "never"
+"##;
+
+/// macOS: a light menu bar at the top with the window title, and a rounded,
+/// frosted dock at the bottom with large app icons.
+const MACOS_LAYOUT: &str = r##"# macOS: a light menu bar at the top, and a rounded frosted dock below.
+[[bar]]
+
+[bar.panel]
+name = "Menu bar"
+edge = "top"
+monitor = 1
+mode = "full"
+thickness = 26
+padding = 8
+spacing = 10
+background = "#F2F2F2"
+text_color = "#1D1D1F"
+font = "Segoe UI"
+transparency = "glass"
+opacity = 88
+hide_native_taskbar = "full"
+
+[[bar.layout.start]]
+module = "launcher"
+size = 40
+
+[[bar.layout.center]]
+module = "title"
+size = "fill"
+
+[[bar.layout.end]]
+module = "tray"
+size = 100
+
+[[bar.layout.end]]
+module = "clock"
+size = 90
+
+[[bar.layout.end]]
+module = "system"
+size = 28
+
+[bar.launcher]
+icon = "apple"
+
+[bar.clock]
+date = "below"
+
+[[bar]]
+
+[bar.panel]
+name = "Dock"
+edge = "bottom"
+monitor = 1
+mode = "dock"
+thickness = 64
+dock_margin = 8
+padding = 10
+spacing = 8
+radius = 18
+background = "#FFFFFF"
+text_color = "#1D1D1F"
+font = "Segoe UI"
+transparency = "frosted"
+opacity = 72
+hide_native_taskbar = "full"
+
+[[bar.layout.center]]
+module = "tasks"
+size = "fill"
+
+[[bar.layout.end]]
+module = "system"
+size = 32
+
+[bar.tasks]
+text = "never"
+"##;
+
+/// Windows XP: the blue Luna taskbar, a green Start button, and a light blue
+/// tray and clock, all flat.
+const WINXP_LAYOUT: &str = r##"# Windows XP: the blue Luna taskbar with a green Start button.
+[[bar]]
+
+[bar.panel]
+name = "Taskbar"
+edge = "bottom"
+monitor = 1
+mode = "full"
+thickness = 40
+padding = 2
+spacing = 3
+background = "#245EDB"
+text_color = "#FFFFFF"
+font = "Tahoma"
+hide_native_taskbar = "full"
+
+[[bar.layout.start]]
+module = "launcher"
+size = 92
+
+[[bar.layout.center]]
+module = "tasks"
+size = "fill"
+
+[[bar.layout.end]]
+module = "tray"
+size = 130
+
+[[bar.layout.end]]
+module = "clock"
+size = 80
+
+[[bar.layout.end]]
+module = "system"
+size = 34
+
+[bar.tasks]
+style = "raised"
+
+[bar.launcher]
+label = "start"
+icon = "flag"
+raised = true
+background = "#3C9F3C"
+
+[bar.tray]
+background = "#2E8BE0"
+
+[bar.system]
+background = "#2E8BE0"
+
+[bar.clock]
+date = "off"
+background = "#2E8BE0"
+"##;
+
+/// Windows 7: near-black glass, a tall bar, the flag in a round orb, and the
+/// date under the time.
+const WIN7_LAYOUT: &str = r##"# Windows 7: a tall, near-black glass taskbar with a round Start orb.
+[[bar]]
+
+[bar.panel]
+name = "Taskbar"
+edge = "bottom"
+monitor = 1
+mode = "full"
+thickness = 48
+padding = 4
+spacing = 4
+background = "#0A1A2A"
+text_color = "#FFFFFF"
+font = "Segoe UI"
+transparency = "glass"
+opacity = 80
+hide_native_taskbar = "full"
+
+[[bar.layout.start]]
+module = "launcher"
+size = 52
+
+[[bar.layout.center]]
+module = "tasks"
+size = "fill"
+
+[[bar.layout.end]]
+module = "tray"
+size = 130
+
+[[bar.layout.end]]
+module = "clock"
+size = 92
+
+[[bar.layout.end]]
+module = "system"
+size = 36
+
+[bar.launcher]
+icon = "flag"
+orb = true
+
+[bar.tasks]
+style = "flat"
+
+[bar.clock]
+date = "below"
+"##;
+
+/// Windows 10, dark: the flat dark taskbar with a blue flag.
+const WIN10_LAYOUT: &str = r##"# Windows 10 (dark): a flat, dark taskbar with a blue flag.
+[[bar]]
+
+[bar.panel]
+name = "Taskbar"
+edge = "bottom"
+monitor = 1
+mode = "full"
+thickness = 40
+padding = 6
+spacing = 4
+background = "#202020"
+text_color = "#FFFFFF"
+font = "Segoe UI"
+hide_native_taskbar = "full"
+
+[[bar.layout.start]]
+module = "launcher"
+size = 48
+
+[[bar.layout.center]]
+module = "tasks"
+size = "fill"
+
+[[bar.layout.end]]
+module = "tray"
+size = 130
+
+[[bar.layout.end]]
+module = "clock"
+size = 90
+
+[[bar.layout.end]]
+module = "system"
+size = 36
+
+[bar.launcher]
+icon = "blue"
+
+[bar.clock]
+date = "below"
+"##;
+
+/// Windows 10, light: the same bar in white.
+const WIN10_LIGHT_LAYOUT: &str = r##"# Windows 10 (light): a white taskbar with a blue flag.
+[[bar]]
+
+[bar.panel]
+name = "Taskbar"
+edge = "bottom"
+monitor = 1
+mode = "full"
+thickness = 40
+padding = 6
+spacing = 4
+background = "#F3F3F3"
+text_color = "#000000"
+font = "Segoe UI"
+hide_native_taskbar = "full"
+
+[[bar.layout.start]]
+module = "launcher"
+size = 48
+
+[[bar.layout.center]]
+module = "tasks"
+size = "fill"
+
+[[bar.layout.end]]
+module = "tray"
+size = 130
+
+[[bar.layout.end]]
+module = "clock"
+size = 90
+
+[[bar.layout.end]]
+module = "system"
+size = 36
+
+[bar.launcher]
+icon = "blue"
+
+[bar.clock]
+date = "below"
+"##;
+
+/// Windows 11, dark: a taller bar, round corners, a little glass, and the
+/// clock in the middle of the right side.
+const WIN11_LAYOUT: &str = r##"# Windows 11 (dark): a taller bar with round corners and a little glass.
+[[bar]]
+
+[bar.panel]
+name = "Taskbar"
+edge = "bottom"
+monitor = 1
+mode = "full"
+thickness = 44
+padding = 8
+spacing = 6
+radius = 8
+background = "#1C1C1C"
+text_color = "#FFFFFF"
+font = "Segoe UI"
+transparency = "glass"
+opacity = 92
+hide_native_taskbar = "full"
+
+[[bar.layout.start]]
+module = "launcher"
+size = 48
+
+[[bar.layout.center]]
+module = "tasks"
+size = "fill"
+
+[[bar.layout.end]]
+module = "tray"
+size = 130
+
+[[bar.layout.end]]
+module = "clock"
+size = 90
+
+[[bar.layout.end]]
+module = "system"
+size = 36
+
+[bar.launcher]
+icon = "blue"
+
+[bar.clock]
+date = "below"
+"##;
+
+/// Windows 11, light: the same bar in white.
+const WIN11_LIGHT_LAYOUT: &str = r##"# Windows 11 (light): a taller white bar with round corners.
+[[bar]]
+
+[bar.panel]
+name = "Taskbar"
+edge = "bottom"
+monitor = 1
+mode = "full"
+thickness = 44
+padding = 8
+spacing = 6
+radius = 8
+background = "#F0F0F0"
+text_color = "#000000"
+font = "Segoe UI"
+transparency = "glass"
+opacity = 92
+hide_native_taskbar = "full"
+
+[[bar.layout.start]]
+module = "launcher"
+size = 48
+
+[[bar.layout.center]]
+module = "tasks"
+size = "fill"
+
+[[bar.layout.end]]
+module = "tray"
+size = 130
+
+[[bar.layout.end]]
+module = "clock"
+size = 90
+
+[[bar.layout.end]]
+module = "system"
+size = 36
+
+[bar.launcher]
+icon = "blue"
+
+[bar.clock]
+date = "below"
+"##;
+
+/// GNOME: a dark, slightly glassy top bar with the clock in the middle, and a
+/// dark dock on the left with the open windows.
+const GNOME_LAYOUT: &str = r##"# GNOME (Adwaita dark): a dark top bar, and a dark dock on the left.
+[[bar]]
+
+[bar.panel]
+name = "Top bar"
+edge = "top"
+monitor = 1
+mode = "full"
+thickness = 34
+padding = 10
+spacing = 8
+background = "#242424"
+text_color = "#FFFFFF"
+font = "Segoe UI"
+transparency = "glass"
+opacity = 92
+hide_native_taskbar = "full"
+
+[[bar.layout.start]]
+module = "title"
+size = "fill"
+
+[[bar.layout.center]]
+module = "clock"
+size = 150
+
+[[bar.layout.end]]
+module = "tray"
+size = 110
+
+[[bar.layout.end]]
+module = "system"
+size = 32
+
+[bar.clock]
+format = "12h"
+date = "beside"
+
+[[bar]]
+
+[bar.panel]
+name = "Dock"
+edge = "left"
+monitor = 1
+mode = "dock"
+thickness = 64
+dock_margin = 4
+padding = 8
+spacing = 6
+radius = 12
+background = "#242424"
+text_color = "#FFFFFF"
+font = "Segoe UI"
+transparency = "glass"
+opacity = 92
+hide_native_taskbar = "full"
+
+[[bar.layout.center]]
+module = "tasks"
+size = "fill"
+
+[[bar.layout.end]]
+module = "launcher"
+size = 48
+
+[bar.tasks]
+text = "never"
+"##;
+
+/// elementary: a clear top bar with the Applications button and the date beside
+/// the time, and a white frosted dock below.
+const ELEMENTARY_LAYOUT: &str = r##"# elementary: a clear top bar, and a white frosted dock below it.
+[[bar]]
+
+[bar.panel]
+name = "Top bar"
+edge = "top"
+monitor = 1
+mode = "full"
+thickness = 34
+padding = 8
+spacing = 8
+background = "#FAFAFA"
+text_color = "#1D1D1F"
+font = "Segoe UI"
+transparency = "clear"
+opacity = 70
+hide_native_taskbar = "full"
+
+[[bar.layout.start]]
+module = "launcher"
+size = 130
+
+[[bar.layout.center]]
+module = "clock"
+size = 170
+
+[[bar.layout.end]]
+module = "tray"
+size = 100
+
+[[bar.layout.end]]
+module = "system"
+size = 32
+
+[bar.launcher]
+label = "Applications"
+icon = "search"
+
+[bar.clock]
+date = "beside"
+
+[[bar]]
+
+[bar.panel]
+name = "Dock"
+edge = "bottom"
+monitor = 1
+mode = "dock"
+thickness = 56
+dock_margin = 6
+padding = 10
+spacing = 8
+radius = 16
+background = "#FFFFFF"
+text_color = "#1D1D1F"
+font = "Segoe UI"
+transparency = "frosted"
+opacity = 60
+hide_native_taskbar = "full"
+
+[[bar.layout.center]]
+module = "tasks"
+size = "fill"
+
+[[bar.layout.end]]
+module = "system"
+size = 30
+
+[bar.tasks]
+text = "never"
+"##;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_clear_bar_uses_no_colour_and_a_frosted_one_less_than_glass() {
+        let clear = Config::parse("[panel]\ntransparency = \"clear\"\nopacity = 100\n").unwrap();
+        assert_eq!(clear.bars[0].alpha(), 0);
+        let glass = Config::parse("[panel]\ntransparency = \"glass\"\nopacity = 100\n").unwrap();
+        let frosted =
+            Config::parse("[panel]\ntransparency = \"frosted\"\nopacity = 100\n").unwrap();
+        assert!(glass.bars[0].alpha() > frosted.bars[0].alpha());
+        assert!(frosted.bars[0].alpha() > 0);
+        let off = Config::parse("[panel]\ntransparency = \"off\"\n").unwrap();
+        assert_eq!(off.bars[0].alpha(), 255);
+    }
+
+    #[test]
+    fn a_bar_can_be_clear_and_a_module_can_have_its_own_colour() {
+        let text = "[[bar]]\n\n[bar.panel]\ntransparency = \"glass\"\nopacity = 50\n\n[bar.launcher]\nbackground = \"#3C9F3C\"\n";
+        let c = Config::parse(text).unwrap();
+        let bar = &c.bars[0];
+        assert_eq!(bar.panel.transparency, Transparency::Glass);
+        assert_eq!(bar.alpha(), 89);
+        assert_eq!(bar.tint("launcher"), Some((0x3C, 0x9F, 0x3C)));
+        assert_eq!(bar.tint("clock"), None);
+    }
+
+    #[test]
+    fn the_menu_bar_layouts_put_the_task_list_in_a_dock() {
+        for name in ["Apple System 7", "macOS", "GNOME", "elementary"] {
+            let text = BUILTIN_LAYOUTS
+                .iter()
+                .find(|(n, _)| *n == name)
+                .unwrap_or_else(|| panic!("no {name} layout"))
+                .1;
+            let c = Config::parse(text).unwrap();
+            assert!(c.bars.len() >= 2, "{name} needs a menu bar and a dock");
+            let dock = c
+                .bars
+                .iter()
+                .find(|b| b.panel.mode == Mode::Dock)
+                .unwrap_or_else(|| panic!("{name} has no dock"));
+            let items = dock
+                .layout
+                .start
+                .iter()
+                .chain(&dock.layout.center)
+                .chain(&dock.layout.end);
+            assert!(
+                items.into_iter().any(|i| i.module == "tasks"),
+                "{name} dock has no task list"
+            );
+            assert_eq!(
+                dock.tasks.text,
+                TasksText::Never,
+                "{name} dock shows titles"
+            );
+        }
+    }
+
+    #[test]
+    fn every_builtin_layout_reads() {
+        for (name, text) in BUILTIN_LAYOUTS {
+            let c = Config::parse(text).unwrap_or_else(|e| panic!("{name} does not read: {e}"));
+            assert!(!c.bars.is_empty(), "{name} has no bar");
+        }
+    }
+
+    #[test]
+    fn builtin_layout_names_are_unique() {
+        let mut seen = std::collections::HashSet::new();
+        for (name, _) in BUILTIN_LAYOUTS {
+            assert!(seen.insert(*name), "the name {name} is used twice");
+        }
+    }
+
+    #[test]
+    fn every_builtin_layout_has_a_system_module() {
+        for (name, text) in BUILTIN_LAYOUTS {
+            let c = Config::parse(text).unwrap();
+            // One gear per layout is enough: the menu bar carries it, so a
+            // dock that belongs to it does not need a second one.
+            let found = c.bars.iter().any(|bar| {
+                bar.layout
+                    .start
+                    .iter()
+                    .chain(bar.layout.center.iter())
+                    .chain(bar.layout.end.iter())
+                    .any(|i| i.module == "system")
+            });
+            assert!(found, "{name} has no system module");
+        }
+    }
+
+    #[test]
+    fn the_windows_95_layout_is_the_classic_look() {
+        let text = BUILTIN_LAYOUTS
+            .iter()
+            .find(|(name, _)| *name == "Windows 95")
+            .expect("no Windows 95 layout")
+            .1;
+        let c = Config::parse(text).unwrap();
+        let p = &c.bars[0].panel;
+        assert!(p.classic);
+        assert_eq!(p.font, "Tahoma");
+        assert_eq!(p.background, "#C0C0C0");
+        assert_eq!(p.edge, Edge::Bottom);
+        assert_eq!(c.bars[0].layout.start[0].module, "launcher");
+        assert_eq!(c.bars[0].tasks.style, TaskStyle::Raised);
+        assert_eq!(c.bars[0].launcher.label, "Start");
+        assert_eq!(c.bars[0].launcher.icon, LauncherIcon::Flag);
+        assert!(c.bars[0].launcher.raised);
+        assert!(c.bars[0].clock.sunken);
+        assert_eq!(c.bars[0].tray.style, FrameStyle::Sunken);
+        assert_eq!(c.bars[0].system.style, FrameStyle::Raised);
+        assert_eq!(c.bars[0].frame("clock"), FrameStyle::Sunken);
+        assert_eq!(c.bars[0].frame("tasks"), FrameStyle::Flat);
+    }
+
+    #[test]
+    fn a_layout_name_becomes_a_file_name() {
+        assert_eq!(clean_layout_name("  My bar  "), "My bar");
+        assert_eq!(clean_layout_name("a/b:c"), "abc");
+        assert_eq!(clean_layout_name("   "), "");
+    }
 
     #[test]
     fn builtin_default_parses() {

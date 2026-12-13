@@ -6,6 +6,7 @@ mod apps;
 mod autostart;
 mod config;
 mod host;
+mod import;
 mod jumplist;
 mod layout;
 mod menu;
@@ -862,10 +863,17 @@ fn position_appbar(hwnd: HWND, index: usize, show: bool) {
         } else {
             win.bottom - win.top
         };
+        // A dock along a side stacks its buttons one under another, so it
+        // needs more of the edge than one along the top or the bottom.
+        let share = if p.edge.is_horizontal() {
+            edge_len / 3
+        } else {
+            edge_len * 2 / 3
+        };
         let limit = if p.dock_max_length > 0 {
             s(p.dock_max_length).min(edge_len)
         } else {
-            (edge_len / 3).max(1)
+            share.max(1)
         };
         let asked = WINDOWS
             .with(|w| w.borrow().get(index).map(|b| b.dock_want))
@@ -1116,7 +1124,9 @@ unsafe fn open_bar(index: usize) -> bool {
         }
     };
     let hwnd = match CreateWindowExW(
-        WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+        // Layered: the bar keeps its own alpha, for a clear bar and round
+        // corners.
+        WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED,
         w!("OfficiumseraPanelWindow"),
         w!("Officiumsera Panel"),
         WS_POPUP,
@@ -1489,6 +1499,10 @@ fn main() -> windows::core::Result<()> {
     // An older build wrote its start with Windows value under another name.
     autostart::migrate_old_name();
 
+    // COM first: the shell is asked for shortcut targets and app icons below,
+    // and the first start reads what Windows has pinned.
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+
     // A game or another fullscreen app owns the screen: the panel keeps off the
     // desktop until it ends. Every repair of the taskbar waits for that, because
     // it changes the work area under the app, and Windows can move the app in
@@ -1509,7 +1523,10 @@ fn main() -> windows::core::Result<()> {
 
     // Config: create defaults if missing; fall back to built-in if broken.
     let path = config::config_path();
-    config::ensure_default_config(&path);
+    if config::ensure_default_config(&path) {
+        // A new config starts with what Windows already has pinned and hidden.
+        import::from_windows(&path);
+    }
     let cfg = Config::load(&path).unwrap_or_else(|e| {
         eprintln!("config error, using built-in defaults: {e}");
         Config::builtin()
@@ -1517,8 +1534,6 @@ fn main() -> windows::core::Result<()> {
     set_config(cfg.clone());
 
     unsafe {
-        // COM is needed for shell icon lookups (UWP app icons).
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         // Jump lists need each app's id, which the Start Menu shortcuts hold.
         jumplist::warm();
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);

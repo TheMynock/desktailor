@@ -8,7 +8,6 @@
 //!    process sleeps completely when nothing is happening.
 
 use std::cell::{Cell, RefCell};
-use std::ffi::c_void;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -17,14 +16,16 @@ use slint::platform::software_renderer::{
 };
 use slint::platform::{Platform, PointerEventButton, WindowAdapter, WindowEvent};
 use slint::{Color, ComponentHandle, LogicalPosition, ModelRc, PhysicalSize, VecModel};
-use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HANDLE, HWND, LPARAM, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, ClientToScreen, EndPaint, InvalidateRect, StretchDIBits, BITMAPINFO,
-    BITMAPINFOHEADER, DIB_RGB_COLORS, PAINTSTRUCT, SRCCOPY,
+    BeginPaint, ClientToScreen, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject,
+    EndPaint, GetDC, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
+    DIB_RGB_COLORS, HDC, HBITMAP, HGDIOBJ, PAINTSTRUCT, AC_SRC_ALPHA, AC_SRC_OVER,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, KillTimer, PostMessageW, SetTimer, WM_APP,
+    GetClientRect, KillTimer, PostMessageW, SetTimer, UpdateLayeredWindow,
+    ULW_ALPHA, WM_APP,
 };
 
 use crate::config::{self, BarCfg};
@@ -43,6 +44,7 @@ pub const WM_PUMP: u32 = WM_APP + 3;
 pub const WM_RELAYOUT: u32 = WM_APP + 4;
 
 static PUMP_PENDING: AtomicBool = AtomicBool::new(false);
+static ULW_LOGGED: AtomicBool = AtomicBool::new(false);
 static RELAYOUT_PENDING: AtomicBool = AtomicBool::new(false);
 
 /// The active bar's window, for anything that needs an owner window.
@@ -160,12 +162,72 @@ pub struct Host {
     buffer: RefCell<Vec<PremultipliedRgbaColor>>,
     /// Same pixels converted to Windows' BGRA order, ready to blit.
     dib: RefCell<Vec<u32>>,
+    /// The bitmap the window shows, made once per window size.
+    mem: RefCell<Option<MemDib>>,
     /// The length of the last logged layout, so a log line is written when the
     /// layout changes size, not on every redraw.
     logged_len: Cell<i32>,
-    /// The bar's background colour, as a Windows BGRA word. Every pixel the UI
-    /// does not paint keeps this colour, so the desktop never shows through.
-    fill: Cell<u32>,
+}
+
+/// A DIB section and the memory DC that holds it, for the layered window. The
+/// window shows the pixels with their own alpha, so a partly clear bar and its
+/// rounded corners show the desktop.
+struct MemDib {
+    dc: HDC,
+    bitmap: HBITMAP,
+    old: HGDIOBJ,
+    bits: *mut std::ffi::c_void,
+    size: (i32, i32),
+}
+
+impl MemDib {
+    fn new(w: i32, h: i32) -> Option<MemDib> {
+        unsafe {
+            let dc = CreateCompatibleDC(None);
+            if dc.0.is_null() {
+                return None;
+            }
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h, // negative = top-down rows
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: 0, // BI_RGB
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+            let bitmap = match CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, HANDLE::default(), 0)
+            {
+                Ok(b) => b,
+                Err(_) => {
+                    let _ = DeleteDC(dc);
+                    return None;
+                }
+            };
+            let old = SelectObject(dc, bitmap);
+            Some(MemDib {
+                dc,
+                bitmap,
+                old,
+                bits,
+                size: (w, h),
+            })
+        }
+    }
+}
+
+impl Drop for MemDib {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = SelectObject(self.dc, self.old);
+            let _ = DeleteObject(self.bitmap);
+            let _ = DeleteDC(self.dc);
+        }
+    }
 }
 
 impl Host {
@@ -189,8 +251,8 @@ impl Host {
             dpi: Cell::new(96),
             buffer: RefCell::new(Vec::new()),
             dib: RefCell::new(Vec::new()),
+            mem: RefCell::new(None),
             logged_len: Cell::new(-1),
-            fill: Cell::new((255u32 << 24) | (0x25 << 16) | (0x2A << 8) | 0x30),
         }))
     }
 
@@ -200,9 +262,6 @@ impl Host {
     pub fn apply_config(&self, cfg: &BarCfg, dpi: i32) {
         *self.cfg.borrow_mut() = cfg.clone();
         self.dpi.set(dpi);
-        let (r, g, b) = config::parse_color(&cfg.panel.background).unwrap_or((0x25, 0x2A, 0x30));
-        self.fill
-            .set((255u32 << 24) | ((r as u32) << 16) | ((g as u32) << 8) | b as u32);
         // A config change repaints the whole bar. A partial repaint would keep
         // old pixels in a buffer that was cleared, and the bar would show the
         // desktop through them.
@@ -242,7 +301,10 @@ impl Host {
         }
 
         let (r, g, b) = config::parse_color(&cfg.panel.background).unwrap_or((0x25, 0x2A, 0x30));
-        self.ui.set_bar_background(Color::from_rgb_u8(r, g, b));
+        // A clear, glass or frosted bar keeps its own alpha, so the desktop
+        // shows through it.
+        self.ui
+            .set_bar_background(Color::from_argb_u8(cfg.alpha(), r, g, b));
         self.ui.set_font(cfg.panel.font.clone().into());
         let (tr, tg, tb) = config::parse_color(&cfg.panel.text_color).unwrap_or((255, 255, 255));
         self.ui
@@ -258,6 +320,15 @@ impl Host {
         // as `icon_px` in src/modules/tasks.rs.
         let icon = (cfg.panel.thickness as f32 * 0.5).clamp(12.0, 32.0);
         self.ui.set_icon_size(icon);
+        self.ui
+            .set_tasks_raised(cfg.tasks.style == crate::config::TaskStyle::Raised);
+        self.ui
+            .set_launcher_label(cfg.launcher.label.clone().into());
+        self.ui.set_launcher_icon(cfg.launcher.icon.code());
+        self.ui.set_launcher_raised(cfg.launcher.raised);
+        self.ui.set_launcher_orb(cfg.launcher.orb);
+        self.ui.set_clock_date(cfg.clock.date.code());
+        self.ui.set_corner_radius(cfg.panel.radius as f32);
         self.relayout();
         self.pump();
     }
@@ -290,12 +361,13 @@ impl Host {
         eprintln!("bar {} window: {w}x{h} at {dpi} dpi", self.index);
 
         let n = (w as usize) * (h as usize);
-        let word = self.fill.get();
+        // Nothing is painted yet: fully clear. Slint paints the bar, and its
+        // rounded corners stay clear, so the desktop shows there.
         let clear = PremultipliedRgbaColor {
-            red: (word >> 16) as u8,
-            green: (word >> 8) as u8,
-            blue: word as u8,
-            alpha: 255,
+            red: 0,
+            green: 0,
+            blue: 0,
+            alpha: 0,
         };
         {
             let mut buf = self.buffer.borrow_mut();
@@ -303,7 +375,8 @@ impl Host {
             buf.resize(n, clear);
             let mut dib = self.dib.borrow_mut();
             dib.clear();
-            dib.resize(n, word);
+            dib.resize(n, 0);
+            *self.mem.borrow_mut() = None;
         }
 
         self.window.dispatch_event(WindowEvent::ScaleFactorChanged {
@@ -413,9 +486,12 @@ impl Host {
             });
         }
 
-        let inset = 4.0_f32; // logical px between the bar edge and modules
-        let thickness = (cfg.panel.thickness * dpi / 96) as f32 / scale;
-        let thick = (thickness - 2.0 * inset).max(0.0);
+        // Logical px between the bar edge and the modules. The Windows 95 look
+        // wants the cells almost as tall as the bar, so it keeps 1.
+        let inset = if cfg.panel.classic { 1.0_f32 } else { 4.0 };
+        // Logical pixels, as the UI uses them. No round trip through device
+        // pixels: at 125% that loses a pixel and the clock drops its date.
+        let thick = (cfg.panel.thickness as f32 - 2.0 * inset).max(0.0);
 
         let slots: Vec<ModuleSlot> = placed
             .iter()
@@ -427,14 +503,19 @@ impl Host {
                 } else {
                     (inset, off, thick, len)
                 };
+                let tint = cfg.tint(&p.name);
                 ModuleSlot {
                     kind: p.name.clone().into(),
                     x,
                     y,
                     width,
                     height,
-                    tint: module_color(&p.name),
+                    tint: tint
+                        .map(|(r, g, b)| Color::from_rgb_u8(r, g, b))
+                        .unwrap_or_else(|| module_color(&p.name)),
+                    has_tint: tint.is_some(),
                     placeholder: !modules::is_builtin(&p.name),
+                    frame: cfg.frame(&p.name).code(),
                 }
             })
             .collect();
@@ -483,12 +564,11 @@ impl Host {
             if buf.len() != (w as usize) * (h as usize) {
                 return; // resize() hasn't allocated yet
             }
-            let word = self.fill.get();
             let clear = PremultipliedRgbaColor {
-                red: (word >> 16) as u8,
-                green: (word >> 8) as u8,
-                blue: word as u8,
-                alpha: 255,
+                red: 0,
+                green: 0,
+                blue: 0,
+                alpha: 0,
             };
             self.window.draw_if_needed(|renderer| {
                 // NewBuffer mode: contents are undefined, so start from the
@@ -511,8 +591,55 @@ impl Host {
                     | s.blue as u32;
             }
         }
+        self.present();
+    }
+
+    /// Hand the frame to Windows as a layered window. A layered window takes
+    /// the pixels with their own alpha, so the bar can be clear or rounded.
+    fn present(&self) {
+        let (w, h) = self.size.get();
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let dib = self.dib.borrow();
+        if dib.len() != (w as usize) * (h as usize) {
+            return;
+        }
+        let mut slot = self.mem.borrow_mut();
+        let fresh = slot.as_ref().is_none_or(|m| m.size != (w, h));
+        if fresh {
+            *slot = MemDib::new(w, h);
+        }
+        let Some(mem) = slot.as_ref() else {
+            return;
+        };
         unsafe {
-            let _ = InvalidateRect(self.hwnd, None, false);
+            std::ptr::copy_nonoverlapping(dib.as_ptr(), mem.bits as *mut u32, dib.len());
+            let screen = GetDC(None);
+            let size = SIZE { cx: w, cy: h };
+            let src = POINT { x: 0, y: 0 };
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+            if let Err(e) = UpdateLayeredWindow(
+                self.hwnd,
+                screen,
+                None,
+                Some(&size),
+                mem.dc,
+                Some(&src),
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA,
+            ) {
+                if !ULW_LOGGED.swap(true, Ordering::SeqCst) {
+                    eprintln!("panel: could not show the frame: {e}");
+                }
+            }
+            let _ = ReleaseDC(None, screen);
         }
     }
 
@@ -535,44 +662,15 @@ impl Host {
         }
     }
 
-    /// WM_PAINT: copy the last rendered frame to the window.
+    /// WM_PAINT: the layered window already holds the frame, so only end the
+    /// paint. Windows keeps the shown pixels when the message comes back.
     pub fn blit(&self) {
         unsafe {
             let mut ps = PAINTSTRUCT::default();
-            let hdc = BeginPaint(self.hwnd, &mut ps);
-            let (w, h) = self.size.get();
-            let dib = self.dib.borrow();
-            if w > 0 && h > 0 && dib.len() == (w as usize) * (h as usize) {
-                let bmi = BITMAPINFO {
-                    bmiHeader: BITMAPINFOHEADER {
-                        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                        biWidth: w,
-                        biHeight: -h, // negative = top-down rows
-                        biPlanes: 1,
-                        biBitCount: 32,
-                        biCompression: 0, // BI_RGB
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                };
-                StretchDIBits(
-                    hdc,
-                    0,
-                    0,
-                    w,
-                    h,
-                    0,
-                    0,
-                    w,
-                    h,
-                    Some(dib.as_ptr() as *const c_void),
-                    &bmi,
-                    DIB_RGB_COLORS,
-                    SRCCOPY,
-                );
-            }
+            let _hdc = BeginPaint(self.hwnd, &mut ps);
             let _ = EndPaint(self.hwnd, &ps);
         }
+        self.present();
     }
 
     // ------------------------------------------------------------- input ---
@@ -663,3 +761,4 @@ fn module_color(name: &str) -> Color {
     let (r, g, b) = PALETTE[(h as usize) % PALETTE.len()];
     Color::from_rgb_u8(r, g, b)
 }
+

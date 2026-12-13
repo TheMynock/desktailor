@@ -327,14 +327,18 @@ fn create_window(
             ..Default::default()
         };
         let _ = RegisterClassExW(&wc);
-        let mut ex = WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
+        // Layered, so a menu can be as see-through as the bar that opened it
+        // (see `set_popup_alpha`). Solid until the bar's look is known.
+        let mut ex = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED;
         if no_activate {
             ex |= WS_EX_NOACTIVATE;
         }
-        CreateWindowExW(
+        let hwnd = CreateWindowExW(
             ex, class, title, WS_POPUP, 0, 0, 10, 10, None, None, hinstance, None,
         )
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+        Ok(hwnd)
     }
 }
 
@@ -597,6 +601,11 @@ pub fn init() {
     values.on_refresh_lists(refresh_lists);
     values.on_copy_bar(copy_bar_from);
     values.on_scroll_page(scroll_page);
+    values.on_set_launcher_label(|text| launcher_label(&text));
+    values.on_save_layout(|name| layout_save(&name));
+    values.on_load_layout(layout_load);
+    values.on_remove_layout(layout_file_remove);
+    values.on_load_builtin(layout_builtin);
     let _ = ui.show();
     let Some(surface) = Surface::new(hwnd, TIMER_SETTINGS) else {
         eprintln!("settings: Slint did not create a window");
@@ -621,10 +630,17 @@ pub fn refresh_theme() {
     let dim = slint::Color::from_argb_u8(0xB0, tr, tg, tb);
     let faint = slint::Color::from_argb_u8(0x20, tr, tg, tb);
     let font: slint::SharedString = cfg.panel.font.clone().into();
+    // A menu is as see-through as the bar, but not so faint that its words
+    // are hard to read. A clear bar has no colour of its own, so its menus
+    // keep the bar's colour and stay solid.
+    let alpha = match cfg.panel.transparency {
+        crate::config::Transparency::Off | crate::config::Transparency::Clear => 255,
+        _ => cfg.alpha().max(170),
+    };
 
     // Each window has its own copy of a Slint global, so each one is set.
     macro_rules! apply {
-        ($ui:expr) => {{
+        ($ui:expr, $hwnd:expr) => {{
             let t = $ui.global::<PopupTheme>();
             t.set_background(background);
             t.set_text(text);
@@ -632,25 +648,38 @@ pub fn refresh_theme() {
             t.set_dim(dim);
             t.set_faint(faint);
             t.set_font(font.clone());
+            set_popup_alpha($hwnd, alpha);
         }};
     }
     if let Some(p) = current() {
-        apply!(p.ui);
+        apply!(p.ui, p.surface.hwnd);
     }
     if let Some(m) = current_menu() {
-        apply!(m.ui);
+        apply!(m.ui, m.surface.hwnd);
     }
     if let Some(t) = current_tray() {
-        apply!(t.ui);
+        apply!(t.ui, t.surface.hwnd);
     }
     if let Some(s) = current_system() {
-        apply!(s._ui);
+        apply!(s._ui, s.surface.hwnd);
     }
     if let Some(t) = current_tasks() {
-        apply!(t.ui);
+        apply!(t.ui, t.surface.hwnd);
     }
     if let Some(s) = current_settings() {
-        apply!(s.ui);
+        // The settings window is a normal window: it stays solid.
+        apply!(s.ui, HWND::default());
+    }
+}
+
+/// Show the desktop through a menu as far as the bar shows it. A clear bar
+/// keeps its menus solid, in the bar's own colour.
+fn set_popup_alpha(hwnd: HWND, alpha: u8) {
+    if hwnd.0.is_null() {
+        return;
+    }
+    unsafe {
+        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA);
     }
 }
 
@@ -954,6 +983,9 @@ fn push_values() {
     g.set_dock_margin(p.dock_margin);
     g.set_padding(p.padding);
     g.set_spacing(p.spacing);
+    g.set_radius(p.radius);
+    g.set_opacity(p.opacity);
+    g.set_transparency(p.transparency.code());
     let (r, gr, b) = crate::config::parse_color(&p.background).unwrap_or((0x25, 0x2A, 0x30));
     g.set_background(slint::Color::from_rgb_u8(r, gr, b));
     let (tr, tg, tb) = crate::config::parse_color(&p.text_color).unwrap_or((255, 255, 255));
@@ -978,6 +1010,13 @@ fn push_values() {
     });
     // Not a config value: Windows holds this one.
     g.set_autostart(if crate::autostart::enabled() { 1 } else { 0 });
+    // The layouts that can be loaded. The name typed in the box stays as it is.
+    g.set_layout_names(strings(crate::config::layout_names().into_iter()));
+    g.set_builtin_layouts(strings(
+        crate::config::BUILTIN_LAYOUTS
+            .iter()
+            .map(|(name, _)| name.to_string()),
+    ));
 
     // The sidebar: the bar's name, then one row per module in use. The label
     // says which bar the module is on, so two bars read apart.
@@ -1063,11 +1102,37 @@ fn push_values() {
 
     // The module options that the config file holds now.
     g.set_launcher_rows(cfg.launcher.max_rows);
+    g.set_launcher_label(cfg.launcher.label.clone().into());
+    g.set_launcher_icon(cfg.launcher.icon.code());
+    g.set_launcher_raised(if cfg.launcher.raised { 1 } else { 0 });
+    g.set_launcher_orb(if cfg.launcher.orb { 1 } else { 0 });
     g.set_clock_format(if cfg.clock.format.is_24h() { 1 } else { 0 });
+    g.set_clock_sunken(if cfg.clock.sunken { 1 } else { 0 });
+    g.set_clock_date(cfg.clock.date.code());
+    // The colour of each module's own cell. A clear colour means the bar's
+    // colour shows through.
+    let tint = |text: &str| -> slint::Color {
+        crate::config::parse_color(text)
+            .map(|(r, g, b)| slint::Color::from_rgb_u8(r, g, b))
+            .unwrap_or_else(|| slint::Color::from_argb_u8(0, 0, 0, 0))
+    };
+    g.set_launcher_background(tint(&cfg.launcher.background));
+    g.set_tasks_background(tint(&cfg.tasks.background));
+    g.set_tray_background(tint(&cfg.tray.background));
+    g.set_clock_background(tint(&cfg.clock.background));
+    g.set_system_background(tint(&cfg.system.background));
+    g.set_title_background(tint(&cfg.title.background));
+    g.set_tray_style(cfg.tray.style.code());
+    g.set_system_style(cfg.system.style.code());
     g.set_tasks_text(if cfg.tasks.text == crate::config::TasksText::Running {
         0
     } else {
         1
+    });
+    g.set_tasks_style(if cfg.tasks.style == crate::config::TaskStyle::Raised {
+        1
+    } else {
+        0
     });
     g.set_tasks_spacing(cfg.tasks.spacing);
 
@@ -1108,7 +1173,15 @@ fn tray_on_other_bar(cfg: &Config, bar: usize) -> bool {
 
 /// The modules the bar knows. The mini bar offers the ones that are not on the
 /// bar yet.
-const KNOWN_MODULES: [&str; 6] = ["launcher", "tasks", "tray", "clock", "system", "spacer"];
+const KNOWN_MODULES: [&str; 7] = [
+    "launcher",
+    "tasks",
+    "tray",
+    "clock",
+    "system",
+    "title",
+    "spacer",
+];
 
 /// One module on the mini bar, or in the list of modules to add. `index` is the
 /// place in its region, so a spacer is known apart from other spacers.
@@ -1174,6 +1247,7 @@ fn default_item(kind: &str) -> (String, String) {
         "tray" => "120",
         "clock" => "90",
         "system" => "36",
+        "title" => "\"fill\"",
         "spacer" => "24",
         _ => "48",
     };
@@ -1243,6 +1317,82 @@ fn copy_bar_from(source: i32) {
         }
         Err(e) => eprintln!("settings: could not copy the bar: {e}"),
     }
+}
+
+/// Save the whole setup under the name typed in the box.
+/// The word beside the launcher icon. Kept out of `write_option`: the box can
+/// hold quotes or spaces, and the file needs a proper string.
+fn launcher_label(text: &str) {
+    let label = text.trim().to_string();
+    let path = config_path();
+    let value = quoted(&label);
+    if let Err(e) = crate::config::set_value(&path, settings_bar(), "launcher", "label", &value) {
+        eprintln!("settings: could not save the launcher word: {e}");
+        return;
+    }
+    push_values();
+}
+
+fn layout_save(name: &str) {
+    match crate::config::save_layout(name) {
+        Ok(clean) => {
+            // The name stays in the box, so it is clear what was saved.
+            push_values();
+            note(&format!("Saved the layout \"{clean}\"."));
+        }
+        Err(e) => note(&format!("Could not save the layout: {e}")),
+    }
+}
+
+fn layout_load(index: i32) {
+    let names = crate::config::layout_names();
+    let Some(name) = names.get(index.max(0) as usize) else {
+        return;
+    };
+    match crate::config::load_layout(name) {
+        Ok(clean) => layout_applied(&format!("Loaded the layout \"{clean}\".")),
+        Err(e) => note(&format!("Could not load the layout: {e}")),
+    }
+}
+
+fn layout_builtin(index: i32) {
+    match crate::config::load_builtin(index.max(0) as usize) {
+        Ok(name) => layout_applied(&format!(
+            "Loaded \"{name}\". Your pins and tray lists stayed."
+        )),
+        Err(e) => note(&format!("Could not load the layout: {e}")),
+    }
+}
+
+fn layout_file_remove(index: i32) {
+    let names = crate::config::layout_names();
+    let Some(name) = names.get(index.max(0) as usize) else {
+        return;
+    };
+    match crate::config::remove_layout(name) {
+        Ok(clean) => {
+            push_values();
+            note(&format!("Removed the layout \"{clean}\"."));
+        }
+        Err(e) => note(&format!("Could not remove the layout: {e}")),
+    }
+}
+
+/// A layout put another set of bars in the file: the pages of the old bars are
+/// gone, so the window forgets the chosen bar and stays on the Options page,
+/// where the layout was picked. The bars start again from the file.
+fn layout_applied(message: &str) {
+    if let Some(s) = current_settings() {
+        let g = s.ui.global::<SettingsState>();
+        g.set_bar(0);
+        g.set_page(0);
+        g.set_spacer_zone(-1);
+        g.set_spacer_index(-1);
+    }
+    // The menus and the open lists showed the old bars.
+    hide();
+    push_values();
+    note(message);
 }
 
 /// Show the settings page of a module the user clicked on the mini bar.
@@ -1981,6 +2131,8 @@ fn step_option(key: &str, delta: i32) {
         "dock_margin" => (p.dock_margin, 0, 200),
         "padding" => (p.padding, 0, 200),
         "spacing" => (p.spacing, 0, 200),
+        "radius" => (p.radius, 0, crate::config::RADIUS_MAX),
+        "opacity" => (p.opacity, 20, 100),
         _ => return,
     };
     let next = (value + delta).clamp(min, max);
@@ -2008,6 +2160,74 @@ fn choose_option(key: &str, value: i32) {
             } else {
                 "\"never\""
             },
+        );
+        return;
+    }
+    if key == "launcher.icon" {
+        let word = match value {
+            1 => "\"flag\"",
+            2 => "\"apple\"",
+            3 => "\"search\"",
+            4 => "\"blue\"",
+            _ => "\"grid\"",
+        };
+        write_option("launcher", "icon", word);
+        return;
+    }
+    if key == "launcher.orb" {
+        write_option("launcher", "orb", if value == 0 { "false" } else { "true" });
+        return;
+    }
+    if key == "clock.date" {
+        let word = match value {
+            0 => "\"off\"",
+            2 => "\"beside\"",
+            _ => "\"below\"",
+        };
+        write_option("clock", "date", word);
+        return;
+    }
+    if key == "transparency" {
+        let word = match value {
+            1 => "\"clear\"",
+            2 => "\"glass\"",
+            3 => "\"frosted\"",
+            _ => "\"off\"",
+        };
+        write_panel_option("transparency", word);
+        return;
+    }
+    if key == "launcher.raised" {
+        write_option(
+            "launcher",
+            "raised",
+            if value == 0 { "false" } else { "true" },
+        );
+        return;
+    }
+    if key == "tray.style" || key == "system.style" {
+        let section = if key == "tray.style" {
+            "tray"
+        } else {
+            "system"
+        };
+        let word = match value {
+            1 => "\"raised\"",
+            2 => "\"sunken\"",
+            _ => "\"flat\"",
+        };
+        write_option(section, "style", word);
+        return;
+    }
+    if key == "clock.sunken" {
+        write_option("clock", "sunken", if value == 0 { "false" } else { "true" });
+        return;
+    }
+    if key == "tasks.style" {
+        write_option(
+            "tasks",
+            "style",
+            if value == 0 { "\"flat\"" } else { "\"raised\"" },
         );
         return;
     }
@@ -2095,12 +2315,23 @@ fn pick_color(key: &str) {
         return;
     };
     let cfg = settings_bar_cfg(&file_config());
-    let current = match key {
-        "background" => &cfg.panel.background,
-        "text_color" => &cfg.panel.text_color,
+    // "background" is the bar's colour; "clock.background" is one module's.
+    let (section, field) = match key.split_once('.') {
+        Some((section, field)) => (section, field),
+        None => ("panel", key),
+    };
+    let current = match (section, field) {
+        ("panel", "background") => cfg.panel.background.clone(),
+        ("panel", "text_color") => cfg.panel.text_color.clone(),
+        ("launcher", "background") => cfg.launcher.background.clone(),
+        ("tasks", "background") => cfg.tasks.background.clone(),
+        ("tray", "background") => cfg.tray.background.clone(),
+        ("clock", "background") => cfg.clock.background.clone(),
+        ("system", "background") => cfg.system.background.clone(),
+        ("title", "background") => cfg.title.background.clone(),
         _ => return,
     };
-    let (r, g, b) = crate::config::parse_color(current).unwrap_or((255, 255, 255));
+    let (r, g, b) = crate::config::parse_color(&current).unwrap_or((255, 255, 255));
     let mut custom = [COLORREF(0); 16];
     let mut cc = CHOOSECOLORW {
         lStructSize: std::mem::size_of::<CHOOSECOLORW>() as u32,
@@ -2121,7 +2352,11 @@ fn pick_color(key: &str) {
         (picked >> 8) & 0xFF,
         (picked >> 16) & 0xFF
     );
-    write_panel_option(key, &text);
+    if section == "panel" {
+        write_panel_option(field, &text);
+    } else {
+        write_option(section, field, &text);
+    }
     s.surface.pump();
 }
 

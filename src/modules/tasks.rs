@@ -125,9 +125,9 @@ const ICON_W_MAX: f32 = 44.0;
 const MIN_W: f32 = 90.0;
 const MAX_W: f32 = 180.0;
 /// Height of a button, in logical pixels, at which its title still fits. A
-/// module is 8 px shorter than the bar, so a bar under 40 px shows icons only.
+/// module is 8 px shorter than the bar, so a bar under 32 px shows icons only.
 /// Must match `show-title` in ui/panel.slint.
-const TITLE_H: f32 = 32.0;
+const TITLE_H: f32 = 24.0;
 /// Size of one button in a vertical bar.
 const VERTICAL_W: f32 = 40.0;
 /// The chevron at the end of a full list. Must match the 26px in

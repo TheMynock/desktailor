@@ -20,6 +20,7 @@ mod icons;
 pub mod launcher;
 mod system;
 mod tasks;
+pub mod title;
 pub mod tray;
 
 use crate::config::BarCfg;
@@ -61,6 +62,7 @@ pub fn create(kind: &str) -> Option<Box<dyn Module>> {
         "tasks" => Some(Box::new(tasks::TasksModule::new())),
         "tray" => Some(Box::new(tray::TrayModule::new())),
         "system" => Some(Box::new(system::SystemModule::new())),
+        "title" => Some(Box::new(title::TitleModule::new())),
         _ => None, // unknown names are drawn as placeholders by the UI
     }
 }
@@ -70,6 +72,6 @@ pub fn create(kind: &str) -> Option<Box<dyn Module>> {
 pub fn is_builtin(kind: &str) -> bool {
     matches!(
         kind,
-        "clock" | "launcher" | "tasks" | "tray" | "system" | "spacer"
+        "clock" | "launcher" | "tasks" | "tray" | "system" | "title" | "spacer"
     )
 }

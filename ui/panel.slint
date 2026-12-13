@@ -8,7 +8,12 @@ export struct ModuleSlot {
     width: length,
     height: length,
     tint: color,
+    // True when `tint` is the module's own colour, not a placeholder colour.
+    has-tint: bool,
     placeholder: bool,
+    // The frame under the module: 0 flat, 1 raised, 2 sunken. Comes from the
+    // module's own `[bar.<module>] style` setting.
+    frame: int,
 }
 
 export struct TaskItem {
@@ -104,6 +109,11 @@ export global ClockState {
     in property <string> date;
 }
 
+// The name of the focused window (see src/modules/title.rs).
+export global TitleState {
+    in property <string> title;
+}
+
 // Data and callbacks for the task manager (see src/modules/tasks.rs).
 export global TasksState {
     in property <[TaskItem]> items;
@@ -164,11 +174,16 @@ export global SystemState {
 // vertical bars.
 component ClockModule inherits Rectangle {
     in property <bool> vertical;
+    // 0 no date, 1 the date below the time, 2 the date beside it.
+    in property <int> date-mode: 1;
     border-radius: 6px;
 
-    // A thin bar has room for the time only. The date goes first, then the
-    // am/pm suffix. 34px is the height two text lines need.
-    property <bool> short: root.height < 34px;
+    // A very thin bar has room for the time only. The date goes first, then
+    // the am/pm suffix. 22px is the height one small text line needs.
+    property <bool> short: root.height < 22px;
+    // A tight bar (the Windows 10 and 11 taskbars are 40px thick) still shows
+    // both lines: the letters get smaller instead of the date going away.
+    property <bool> tight: root.height < 34px;
 
     // Side bars: stacked digits.
     if root.vertical && !root.short : VerticalLayout {
@@ -208,22 +223,55 @@ component ClockModule inherits Rectangle {
         color: PanelTheme.text;
     }
 
-    if !root.vertical && !root.short : VerticalLayout {
+    if !root.vertical && !root.short && root.date-mode == 1 : VerticalLayout {
         alignment: center;
         spacing: 0px;
         Text {
             text: ClockState.hours + ":" + ClockState.minutes + " " + ClockState.ampm;
             horizontal-alignment: center;
-            font-size: 15px;
+            font-size: root.tight ? 13px : 15px;
             font-weight: 600;
             color: PanelTheme.text;
         }
         Text {
             text: ClockState.date;
             horizontal-alignment: center;
-            font-size: 11px;
+            font-size: root.tight ? 10px : 11px;
             color: PanelTheme.text;
             opacity: 0.7;
+        }
+    }
+
+    // No date: the time alone, centred.
+    if !root.vertical && !root.short && root.date-mode == 0 : Text {
+        text: ClockState.hours + ":" + ClockState.minutes + " " + ClockState.ampm;
+        width: 100%;
+        height: 100%;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        font-size: 15px;
+        font-weight: 600;
+        color: PanelTheme.text;
+    }
+
+    // The date beside the time, on one line, with a small gap.
+    if !root.vertical && !root.short && root.date-mode == 2 : HorizontalLayout {
+        alignment: center;
+        spacing: root.tight ? 6px : 10px;
+        // The bar is taller than the letters: centre them, as the title and
+        // the launcher label on the same bar are centred.
+        Text {
+            text: ClockState.date;
+            font-size: root.tight ? 12px : 13px;
+            vertical-alignment: center;
+            color: PanelTheme.text;
+        }
+        Text {
+            text: ClockState.hours + ":" + ClockState.minutes + " " + ClockState.ampm;
+            font-size: root.tight ? 12px : 13px;
+            font-weight: 600;
+            vertical-alignment: center;
+            color: PanelTheme.text;
         }
     }
 
@@ -247,17 +295,47 @@ component TaskButton inherits Rectangle {
     in property <TaskItem> data;
     in property <int> idx;
     in property <bool> vertical;
+    // The raised button style, from `[bar.tasks] style`.
+    in property <bool> raised: false;
+    // The colour behind the buttons, so the raised style matches any bar.
+    in property <color> bar-background: #252a30;
+    // The task list's own colour, when it has one.
+    in property <color> tint: transparent;
+    in property <bool> has-tint: false;
     // Icon size for the bar's thickness (see host.rs).
     in property <length> icon-size: 24px;
     // A thin bar has no room for a title beside the icon.
-    property <bool> show-title: !root.vertical && root.width >= 90px && root.height >= 32px;
+    property <bool> show-title: !root.vertical && root.width >= 90px && root.height >= 24px;
 
-    border-radius: 6px;
-    background: ta.has-hover ? #ffffff28 : (root.idx == TasksState.drag-from ? #ffffff20 : (root.data.active ? #ffffff1c : transparent));
-    animate background { duration: 120ms; }
+    // The Windows 95 look: square grey buttons, raised, and the active one
+    // pressed in. No blue marker lines: the edge tells it.
+    border-radius: root.raised ? 0px : 6px;
+    property <color> base: root.has-tint ? root.tint : root.bar-background;
+    background: root.raised
+        ? (root.data.active
+            ? root.base.darker(0.12)
+            : (ta.has-hover ? root.base.brighter(0.08) : root.base))
+        : (ta.has-hover ? #ffffff28 : (root.idx == TasksState.drag-from ? #ffffff20 : (root.data.active ? #ffffff1c : transparent)));
+    animate background { duration: root.raised ? 0ms : 120ms; }
+
+    // Two-pixel edges: a pressed button sinks deeper than a raised one, and
+    // that depth is what the eye catches.
+    property <length> edge: root.raised ? (root.data.active ? 2px : 1px) : 0px;
+
+    if root.raised : Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+
+        Rectangle { x: 0px; y: 0px; width: parent.width; height: root.edge; background: root.data.active ? #404040 : #ffffff; }
+        Rectangle { x: 0px; y: 0px; width: root.edge; height: parent.height; background: root.data.active ? #404040 : #ffffff; }
+        Rectangle { x: 0px; y: parent.height - root.edge; width: parent.width; height: root.edge; background: root.data.active ? #ffffff : #404040; }
+        Rectangle { x: parent.width - root.edge; y: 0px; width: root.edge; height: parent.height; background: root.data.active ? #ffffff : #404040; }
+    }
 
     // "this window is active" marker: a long line under the focused app.
-    if root.data.active && !root.vertical : Rectangle {
+    if root.data.active && !root.vertical && !root.raised : Rectangle {
         x: 10px;
         y: parent.height - 3px;
         width: parent.width - 20px;
@@ -265,7 +343,7 @@ component TaskButton inherits Rectangle {
         border-radius: 1.5px;
         background: #3daee9;
     }
-    if root.data.active && root.vertical : Rectangle {
+    if root.data.active && root.vertical && !root.raised : Rectangle {
         x: 0px;
         y: 8px;
         width: 3px;
@@ -275,7 +353,7 @@ component TaskButton inherits Rectangle {
     }
 
     // Running but not focused: a short line, so it is clear the app is open.
-    if root.data.running && !root.data.active && !root.vertical : Rectangle {
+    if root.data.running && !root.data.active && !root.vertical && !root.raised : Rectangle {
         width: 12px;
         height: 3px;
         x: (parent.width - self.width) / 2;
@@ -283,7 +361,7 @@ component TaskButton inherits Rectangle {
         border-radius: 1.5px;
         background: #3daee9a0;
     }
-    if root.data.running && !root.data.active && root.vertical : Rectangle {
+    if root.data.running && !root.data.active && root.vertical && !root.raised : Rectangle {
         width: 3px;
         height: 12px;
         x: 0px;
@@ -309,6 +387,8 @@ component TaskButton inherits Rectangle {
         text: root.data.title;
         color: PanelTheme.text;
         font-size: 12px;
+        // The focused window's title is bold, as it was on that taskbar.
+        font-weight: root.raised && root.data.active ? 700 : 400;
         vertical-alignment: center;
         overflow: elide;
         opacity: root.data.minimized ? 0.6 : 1.0;
@@ -339,6 +419,11 @@ component TaskButton inherits Rectangle {
 component TasksModule inherits Rectangle {
     in property <bool> vertical;
     in property <length> icon-size: 24px;
+    // Raised buttons: from `[bar.tasks] style`, or from the classic theme.
+    in property <bool> raised: false;
+    in property <color> bar-background: #252a30;
+    in property <color> tint: transparent;
+    in property <bool> has-tint: false;
 
     // Rust computes each button's place (it needs the same geometry to follow
     // a drag), so the buttons are positioned directly.
@@ -347,10 +432,16 @@ component TasksModule inherits Rectangle {
         data: task;
         vertical: root.vertical;
         icon-size: root.icon-size;
-        x: root.vertical ? 0px : task.x;
-        y: root.vertical ? task.x : 0px;
-        width: root.vertical ? root.width : task.width;
-        height: root.vertical ? 40px : root.height;
+        raised: root.raised;
+        bar-background: root.bar-background;
+        tint: root.tint;
+        has-tint: root.has-tint;
+        // The raised buttons have a 1 px gap, so each one reads as its own
+        // pressed or raised box.
+        x: root.vertical ? 1px : task.x + (root.raised ? 1px : 0px);
+        y: root.vertical ? task.x + (root.raised ? 1px : 0px) : (root.raised ? 1px : 0px);
+        width: root.vertical ? root.width - (root.raised ? 2px : 0px) : task.width - (root.raised ? 2px : 0px);
+        height: root.vertical ? 40px : root.height - (root.raised ? 2px : 0px);
     }
 
     // Where the dragged button will land. Drawn last, so it sits on top.
@@ -433,46 +524,235 @@ component TasksModule inherits Rectangle {
 }
 
 // -------------------------------------------------------------- launcher ----
-// A grid button that opens the app list, then one button per pinned app.
-// Each button takes 42px along the bar, so the launcher slot in the config
-// must be wide enough for all of them.
+// A button that opens the app list: an icon, and a word if you set one.
+// With no word the pinned apps follow it along the bar.
 component LauncherModule inherits Rectangle {
     in property <bool> vertical;
+    // A word beside the icon, from `[bar.launcher] label`. Empty for none.
+    in property <string> label: "";
+    // 0 = nine dots, 1 = a flag of four panes.
+    in property <int> icon: 0;
+    // A raised button behind the icon and the word.
+    in property <bool> raised: false;
+    in property <color> bar-background: #252a30;
+    // The launcher's own colour, when it has one: the green Start button.
+    in property <color> tint: transparent;
+    in property <bool> has-tint: false;
+    // A circle behind the picture: the Windows 7 orb.
+    in property <bool> orb: false;
+    // Open list: the button looks pressed, as the Start button did.
+    property <bool> pressed: root.raised && LauncherState.open;
+    property <color> base: root.has-tint ? root.tint : root.bar-background;
+    // A word beside the icon: the whole slot is one button, so a hover over
+    // the word can light it up too.
+    property <bool> with-label: !root.vertical && root.label != "";
 
-    // Grid button: three by three dots. The pinned apps are not repeated here;
-    // they live in the popup only.
-    Rectangle {
+    // The button with the word: the hint covers the icon and the word.
+    if root.with-label && !root.raised : Rectangle {
         x: 0px;
         y: 0px;
-        width: root.vertical ? root.width : 42px;
-        height: root.vertical ? 42px : root.height;
+        width: 100%;
+        height: 100%;
         border-radius: 6px;
         background: grid-ta.has-hover ? #ffffff28 : (LauncherState.open ? #ffffff1c : transparent);
+    }
+
+    // The button. With a word it fills its slot, which Rust sizes to the word.
+    Rectangle {
+        x: root.raised ? 1px : 0px;
+        y: root.raised ? 1px : 0px;
+        width: root.raised ? root.width - 2px : (root.vertical ? root.width : 42px);
+        height: root.raised ? root.height - 2px : (root.vertical ? 42px : root.height);
+        border-radius: root.raised ? 0px : 6px;
+        background: root.raised
+            ? (root.pressed
+                ? root.base.darker(0.10)
+                : (grid-ta.has-hover ? root.base.brighter(0.08) : root.base))
+            : (root.with-label ? transparent : (grid-ta.has-hover ? #ffffff28 : (LauncherState.open ? #ffffff1c : transparent)));
+
+        // A raised edge: light on the top and left, dark on the bottom and
+        // right, 2 px, square, as that taskbar drew its Start button.
+        if root.raised : Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+
+            // Pressed: the light and dark edges swap, so the button sinks in.
+            Rectangle { x: 0px; y: 0px; width: parent.width; height: 2px; background: root.pressed ? #404040 : #ffffff; }
+            Rectangle { x: 0px; y: 0px; width: 2px; height: parent.height; background: root.pressed ? #404040 : #ffffff; }
+            Rectangle { x: 0px; y: parent.height - 2px; width: parent.width; height: 2px; background: root.pressed ? #ffffff : #404040; }
+            Rectangle { x: parent.width - 2px; y: 0px; width: 2px; height: parent.height; background: root.pressed ? #ffffff : #404040; }
+        }
 
         // Nine white dots. A solid dark ring around each one keeps it visible
         // on a light bar; it reads better than a soft shadow.
-        for dot in 9 : Rectangle {
-            x: (parent.width - 16px) / 2 + Math.mod(dot, 3) * 6px - 1px;
-            y: (parent.height - 16px) / 2 + Math.floor(dot / 3) * 6px - 1px;
-            width: 6px;
-            height: 6px;
-            border-radius: 2px;
-            background: PanelTheme.outline;
-        }
-        for dot in 9 : Rectangle {
-            x: (parent.width - 16px) / 2 + Math.mod(dot, 3) * 6px + 1px;
-            y: (parent.height - 16px) / 2 + Math.floor(dot / 3) * 6px + 1px;
-            width: 4px;
-            height: 4px;
-            border-radius: 1px;
-            background: #ffffff;
+        if root.icon == 0 : Rectangle {
+            x: 13px;
+            y: (parent.height - 16px) / 2;
+            width: 16px;
+            height: 16px;
+
+            for dot in 9 : Rectangle {
+                x: Math.mod(dot, 3) * 6px - 1px;
+                y: Math.floor(dot / 3) * 6px - 1px;
+                width: 6px;
+                height: 6px;
+                border-radius: 2px;
+                background: PanelTheme.outline;
+            }
+            for dot in 9 : Rectangle {
+                x: Math.mod(dot, 3) * 6px + 1px;
+                y: Math.floor(dot / 3) * 6px + 1px;
+                width: 4px;
+                height: 4px;
+                border-radius: 1px;
+                background: #ffffff;
+            }
         }
 
-        grid-ta := TouchArea {
-            clicked => { LauncherState.toggle(); }
+        // The Windows 7 orb: a dark glass circle with a light edge. The circle
+        // is wider than the flag, so the flag sits inside it.
+        if root.orb : Rectangle {
+            x: (parent.width - 36px) / 2;
+            y: (parent.height - 36px) / 2;
+            width: 36px;
+            height: 36px;
+            border-radius: 18px;
+            border-width: 1px;
+            border-color: #ffffffb0;
+            background: #0b2b4a;
         }
+
+        // A flag of four panes, each pane stepped a little, so it reads as
+        // waving. Plain panes in four colours: a shape of its own.
+        if (root.icon == 1 || root.icon == 4) && !root.orb : Rectangle {
+            x: root.orb ? 13px : 12px;
+            y: (parent.height - (root.orb ? 16px : 20px)) / 2;
+            width: root.orb ? 18px : 22px;
+            height: root.orb ? 16px : 20px;
+
+            if root.icon == 1 : Rectangle { x: 0px; y: 3px; width: 10px; height: 8px; border-radius: 1px; background: #d0453c; }
+            if root.icon == 1 : Rectangle { x: 12px; y: 0px; width: 10px; height: 8px; border-radius: 1px; background: #3f9a4a; }
+            if root.icon == 1 : Rectangle { x: 0px; y: 13px; width: 10px; height: 8px; border-radius: 1px; background: #3b6ed0; }
+            if root.icon == 1 : Rectangle { x: 12px; y: 10px; width: 10px; height: 8px; border-radius: 1px; background: #e0b32c; }
+            if root.icon == 4 : Rectangle { x: 0px; y: 2px; width: 8px; height: 6px; background: #2b7cd3; }
+            if root.icon == 4 : Rectangle { x: 9px; y: 0px; width: 8px; height: 6px; background: #2b7cd3; }
+            if root.icon == 4 : Rectangle { x: 0px; y: 9px; width: 8px; height: 6px; background: #2b7cd3; }
+            if root.icon == 4 : Rectangle { x: 9px; y: 7px; width: 8px; height: 6px; background: #2b7cd3; }
+        }
+
+        // The flag inside the orb, small enough to stay well within it.
+        if root.orb && root.icon == 1 : Rectangle {
+            x: (parent.width - 17px) / 2;
+            y: (parent.height - 16px) / 2;
+            width: 17px;
+            height: 16px;
+
+            Rectangle { x: 0px; y: 1px; width: 8px; height: 6px; border-radius: 1px; background: #d0453c; }
+            Rectangle { x: 9px; y: 0px; width: 8px; height: 6px; border-radius: 1px; background: #3f9a4a; }
+            Rectangle { x: 0px; y: 9px; width: 8px; height: 6px; border-radius: 1px; background: #3b6ed0; }
+            Rectangle { x: 9px; y: 8px; width: 8px; height: 6px; border-radius: 1px; background: #e0b32c; }
+        }
+
+        // A rainbow apple: one shape with vertical colour bands, and a leaf.
+        if root.icon == 2 : Path {
+            x: 13px;
+            y: (parent.height - 22px) / 2;
+            width: 19px;
+            height: 22px;
+            viewbox-width: 24;
+            viewbox-height: 28;
+            commands: "M 12 7 C 8 4 3 7 3 14 C 3 21 8 27 12 27 C 16 27 21 21 21 14 C 21 7 16 4 12 7 Z";
+            fill: @linear-gradient(90deg,
+                #61bb46 0%, #61bb46 16%,
+                #fdb827 16%, #fdb827 32%,
+                #f5821f 32%, #f5821f 48%,
+                #e03a3e 48%, #e03a3e 64%,
+                #963d97 64%, #963d97 80%,
+                #009ddc 80%, #009ddc 100%);
+        }
+        if root.icon == 2 : Path {
+            x: 19px;
+            y: (parent.height - 22px) / 2 - 2px;
+            width: 7px;
+            height: 5px;
+            viewbox-width: 8;
+            viewbox-height: 6;
+            commands: "M 1 5 C 3 0 7 0 7 1 C 6 4 3 6 1 5 Z";
+            fill: #4c9a2a;
+        }
+
+        // A magnifying glass, for an Applications button. Every white part
+        // has the dark edge the bar's other icons have, so it reads on a
+        // light bar.
+        if root.icon == 3 : Rectangle {
+            x: 11px;
+            y: (parent.height - 22px) / 2;
+            width: 22px;
+            height: 22px;
+
+            // The dark ring, then the white ring over it.
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                width: 16px;
+                height: 16px;
+                border-radius: 8px;
+                border-width: 4px;
+                border-color: PanelTheme.outline;
+                background: transparent;
+            }
+            Rectangle {
+                x: 1.5px;
+                y: 1.5px;
+                width: 13px;
+                height: 13px;
+                border-radius: 6.5px;
+                border-width: 2px;
+                border-color: #ffffff;
+                background: transparent;
+            }
+            // The handle: the dark line first, so a dark edge shows on both
+            // sides of the white line.
+            Path {
+                viewbox-width: 22;
+                viewbox-height: 22;
+                commands: "M 12 12 L 19 19";
+                stroke: PanelTheme.outline;
+                stroke-width: 5px;
+                stroke-line-cap: round;
+            }
+            Path {
+                viewbox-width: 22;
+                viewbox-height: 22;
+                commands: "M 12 12 L 19 19";
+                stroke: #ffffff;
+                stroke-width: 2px;
+                stroke-line-cap: round;
+            }
+        }
+
     }
 
+    // The word, bold, in the bar's own text colour. It sits beside the icon
+    // button, inside the same highlight.
+    if !root.vertical && root.label != "" : Text {
+        x: 36px;
+        width: root.width - 40px;
+        height: root.height;
+        text: root.label;
+        color: PanelTheme.text;
+        font-size: 13px;
+        font-weight: 700;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    // The whole slot takes the click: the icon and the word alike.
+    grid-ta := TouchArea {
+        clicked => { LauncherState.toggle(); }
+    }
 }
 
 // ----------------------------------------------------------------- tray ----
@@ -632,6 +912,35 @@ component SystemModule inherits Rectangle {
         gear-ta := TouchArea {
             clicked => { SystemState.toggle(); }
         }
+    }
+}
+
+// ---------------------------------------------------------------- title ----
+// The name of the focused window. A menu bar module would have to copy another
+// program's menus, which Windows does not let a bar do.
+component TitleModule inherits Rectangle {
+    in property <bool> vertical;
+
+    if !root.vertical : Text {
+        x: 6px;
+        width: parent.width - 12px;
+        height: parent.height;
+        text: TitleState.title;
+        color: PanelTheme.text;
+        font-size: 12px;
+        vertical-alignment: center;
+        horizontal-alignment: left;
+        overflow: elide;
+    }
+    if root.vertical : Text {
+        width: 100%;
+        height: 100%;
+        text: TitleState.title;
+        color: PanelTheme.text;
+        font-size: 11px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
     }
 }
 
@@ -828,6 +1137,11 @@ export global SettingsState {
     in property <int> dock-margin: 8;
     in property <int> padding: 8;
     in property <int> spacing: 6;
+    // 0 square, up to 40 rounded.
+    in property <int> radius: 0;
+    in property <int> opacity: 100;
+    // 0 off, 1 clear, 2 glass, 3 frosted.
+    in property <int> transparency: 0;
     in property <color> background: #252a30;
     in property <color> text: #ffffff;
     // 0 Segoe UI, 1 Arial, 2 Tahoma, 3 Verdana
@@ -836,6 +1150,16 @@ export global SettingsState {
     in property <int> taskbar: 2;
     // 0 no, 1 yes: start the bar when Windows starts
     in property <int> autostart: 0;
+
+    // Saved layouts, by name, and the layouts that come with the program.
+    in property <[string]> layout-names: [];
+    in property <[string]> builtin-layouts: [];
+    // The name typed for a new layout.
+    in-out property <string> layout-name: "";
+    callback save-layout(string);
+    callback load-layout(int);
+    callback remove-layout(int);
+    callback load-builtin(int);
 
     // The sidebar: the bars, the chosen bar's name, then one row per module in
     // use. `bar` picks the bar that the bar page and the module pages show.
@@ -854,11 +1178,31 @@ export global SettingsState {
     in-out property <int> page: 1;
     // Module options the config file holds now.
     in property <int> launcher-rows: 14;
+    // The launcher button: 0 = dots, 1 = flag; 0 = flat, 1 = raised.
+    in property <int> launcher-icon: 0;
+    in property <int> launcher-raised: 0;
+    in property <int> launcher-orb: 0;
+    in-out property <string> launcher-label: "";
     // 0 = 12h, 1 = 24h
     in property <int> clock-format: 0;
+    // 0 = plain clock, 1 = pressed-in box
+    in property <int> clock-sunken: 0;
+    // 0 no date, 1 below the time, 2 beside it.
+    in property <int> clock-date: 1;
+    // The colour behind each module. A clear colour means the bar's colour.
+    in property <color> launcher-background: transparent;
+    in property <color> tasks-background: transparent;
+    in property <color> tray-background: transparent;
+    in property <color> clock-background: transparent;
+    in property <color> system-background: transparent;
+    in property <color> title-background: transparent;
     // 0 = text on running apps, 1 = icons only
     in property <int> tasks-text: 0;
+    in property <int> tasks-style: 0;
     in property <int> tasks-spacing: 4;
+    // The frame under the tray icons and the gear: 0 flat, 1 raised, 2 sunken.
+    in property <int> tray-style: 0;
+    in property <int> system-style: 0;
 
     // The launcher page: the pinned apps, the apps that can still be pinned,
     // and the categories of your own.
@@ -893,6 +1237,8 @@ export global SettingsState {
     callback remove-category(int);
     callback toggle-tray(int);
     callback unpin-task(int);
+    // The word beside the launcher icon, saved when Enter is pressed.
+    callback set-launcher-label(string);
     // The sidebar: pick a bar, add one at the end, or remove the chosen one.
     callback select-bar(int);
     callback add-bar();
@@ -1172,11 +1518,14 @@ component SubTitle inherits Text {
     vertical-alignment: center;
 }
 
-// One row of a settings list: a name, and a button that changes it.
+// One row of a settings list: a name, and a button that changes it. A second
+// button (Remove, for a layout) is shown only when it has a label.
 component ListRow inherits Rectangle {
     in property <string> label;
     in property <string> action;
+    in property <string> action2: "";
     callback hit();
+    callback hit2();
 
     height: 24px;
     width: 100%;
@@ -1211,6 +1560,27 @@ component ListRow inherits Rectangle {
         }
 
         hit-ta := TouchArea { clicked => { root.hit(); } }
+    }
+
+    if root.action2 != "" : Rectangle {
+        x: 232px;
+        y: 1px;
+        width: 76px;
+        height: 22px;
+        border-radius: 4px;
+        background: hit2-ta.has-hover ? #9c3a3a : PopupTheme.faint;
+
+        Text {
+            width: 100%;
+            height: 100%;
+            text: root.action2;
+            color: PopupTheme.text;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        hit2-ta := TouchArea { clicked => { root.hit2(); } }
     }
 }
 
@@ -1695,6 +2065,72 @@ export component SettingsWindow inherits Window {
             font-size: 11px;
             wrap: word-wrap;
         }
+
+        SubTitle { text: "Layouts"; }
+
+        // Type a name and press Enter to keep the whole setup under it.
+        SettingRow {
+            label: "Save as";
+            Rectangle {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                height: 26px;
+                border-radius: 4px;
+                background: PopupTheme.faint;
+
+                TextInput {
+                    x: 8px;
+                    y: 4px;
+                    width: parent.width - 16px;
+                    height: 18px;
+                    text <=> SettingsState.layout-name;
+                    color: PopupTheme.text;
+                    font-size: 13px;
+                    single-line: true;
+                    // Enter saves. `edited` would save on every letter.
+                    accepted() => { SettingsState.save-layout(self.text); }
+                }
+            }
+        }
+
+        Text {
+            height: 44px;
+            text: "Type a name above and press Enter to save the whole setup: every bar, the modules on them, and the shared pin and tray lists. Saved layouts are files in the layouts folder beside config.toml.";
+            color: PopupTheme.dim;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+
+        if SettingsState.layout-names.length > 0 : VerticalLayout {
+            height: SettingsState.layout-names.length * 24px + 2px;
+            alignment: start;
+            spacing: 0px;
+
+            for name[i] in SettingsState.layout-names : ListRow {
+                label: name;
+                action: "Load";
+                action2: "Remove";
+                hit() => { SettingsState.load-layout(i); }
+                hit2() => { SettingsState.remove-layout(i); }
+            }
+        }
+
+        SubTitle { text: "Built-in layouts"; }
+
+        Text {
+            height: 30px;
+            text: "A built-in changes the bars only: your pins and your tray lists stay as they are.";
+            color: PopupTheme.dim;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+
+        for name[i] in SettingsState.builtin-layouts : ListRow {
+            label: name;
+            action: "Use";
+            hit() => { SettingsState.load-builtin(i); }
+        }
     }
     }
 
@@ -2118,6 +2554,51 @@ export component SettingsWindow inherits Window {
         }
 
         SettingRow {
+            label: "Corners";
+            Stepper {
+                x: 150px;
+                width: 250px;
+                y: 1px;
+                value: SettingsState.radius;
+                zero-text: "Square";
+                minus => { SettingsState.step("radius", -2); }
+                plus => { SettingsState.step("radius", 2); }
+            }
+        }
+
+        SettingRow {
+            label: "Opacity";
+            Stepper {
+                x: 150px;
+                width: 250px;
+                y: 1px;
+                value: SettingsState.opacity;
+                minus => { SettingsState.step("opacity", -5); }
+                plus => { SettingsState.step("opacity", 5); }
+            }
+        }
+
+        SettingRow {
+            label: "Transparency";
+            Pick {
+                x: 150px;
+                width: 250px;
+                y: 1px;
+                options: ["Off", "Clear", "Glass", "Frosted"];
+                selected: SettingsState.transparency;
+                picked(v) => { SettingsState.choose("transparency", v); }
+            }
+        }
+
+        Text {
+            height: 56px;
+            text: "Corners rounds the bar. Opacity is how solid it is, 20 to 100. Transparency Off is solid; Clear shows the desktop as it is; Glass keeps most of the bar's colour; Frosted keeps little. The menus follow the bar.";
+            color: PopupTheme.dim;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+
+        SettingRow {
             label: "Background";
             Swatch {
                 x: 150px;
@@ -2262,6 +2743,42 @@ export component SettingsWindow inherits Window {
                 font-size: 11px;
                 wrap: word-wrap;
             }
+            if SettingsState.module-kinds[SettingsState.page - 2] == "clock" : SettingRow {
+                label: "Box";
+                Pick {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    options: ["None", "Sunken"];
+                    selected: SettingsState.clock-sunken;
+                    picked(v) => { SettingsState.choose("clock.sunken", v); }
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 2] == "clock" : Text {
+                height: 30px;
+                text: "Sunken draws a pressed-in box behind the time, as the Windows 95 clock sat.";
+                color: PopupTheme.dim;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+            if SettingsState.module-kinds[SettingsState.page - 2] == "clock" : SettingRow {
+                label: "Date";
+                Pick {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    options: ["None", "Below", "Beside"];
+                    selected: SettingsState.clock-date;
+                    picked(v) => { SettingsState.choose("clock.date", v); }
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 2] == "clock" : Text {
+                height: 30px;
+                text: "Below puts the date on a second line. Beside puts it on the same line, with a small gap.";
+                color: PopupTheme.dim;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
 
             // Launcher: how many rows the app list shows.
             if SettingsState.module-kinds[SettingsState.page - 2] == "launcher" : SettingRow {
@@ -2278,6 +2795,90 @@ export component SettingsWindow inherits Window {
             if SettingsState.module-kinds[SettingsState.page - 2] == "launcher" : Text {
                 height: 30px;
                 text: "The open app list shows this many rows before it scrolls.";
+                color: PopupTheme.dim;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+
+            // The launcher button itself: a word, a picture, an edge.
+            if SettingsState.module-kinds[SettingsState.page - 2] == "launcher" : SettingRow {
+                label: "Button word";
+                Rectangle {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    height: 26px;
+                    border-radius: 4px;
+                    background: PopupTheme.faint;
+
+                    TextInput {
+                        x: 8px;
+                        y: 4px;
+                        width: parent.width - 16px;
+                        height: 18px;
+                        text <=> SettingsState.launcher-label;
+                        color: PopupTheme.text;
+                        font-size: 13px;
+                        single-line: true;
+                        // Enter saves, so the box does not write on each letter.
+                        accepted() => { SettingsState.set-launcher-label(self.text); }
+                    }
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 2] == "launcher" : Text {
+                height: 44px;
+                text: "A word beside the icon, as \"Start\". Press Enter to save it. The button grows to fit the word. Leave it empty for an icon only.";
+                color: PopupTheme.dim;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+            if SettingsState.module-kinds[SettingsState.page - 2] == "launcher" : SettingRow {
+                label: "Icon";
+                Pick {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    options: ["Dots", "Flag", "Apple", "Search", "Blue flag"];
+                    selected: SettingsState.launcher-icon;
+                    picked(v) => { SettingsState.choose("launcher.icon", v); }
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 2] == "launcher" : SettingRow {
+                label: "Circle";
+                Pick {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    options: ["No", "Yes"];
+                    selected: SettingsState.launcher-orb;
+                    picked(v) => { SettingsState.choose("launcher.orb", v); }
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 2] == "launcher" : SettingRow {
+                label: "Background";
+                Swatch {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    height: 26px;
+                    value: SettingsState.launcher-background;
+                    key: "launcher.background";
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 2] == "launcher" : SettingRow {
+                label: "Button";
+                Pick {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    options: ["Flat", "Raised"];
+                    selected: SettingsState.launcher-raised;
+                    picked(v) => { SettingsState.choose("launcher.raised", v); }
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 2] == "launcher" : Text {
+                height: 30px;
+                text: "Flag draws four panes that look like a small waving flag. Raised puts a light and dark edge around the button.";
                 color: PopupTheme.dim;
                 font-size: 11px;
                 wrap: word-wrap;
@@ -2482,6 +3083,18 @@ export component SettingsWindow inherits Window {
             }
 
             // The tray icons: each one can be hidden or shown.
+            // The frame under the icons, like the other modules.
+            if SettingsState.module-kinds[SettingsState.page - 2] == "tray" : SettingRow {
+                label: "Style";
+                Pick {
+                    x: 150px;
+                    width: 250px;
+                    y: 1px;
+                    options: ["Flat", "Raised", "Sunken"];
+                    selected: SettingsState.tray-style;
+                    picked(v) => { SettingsState.choose("tray.style", v); }
+                }
+            }
             if SettingsState.module-kinds[SettingsState.page - 2] == "tray" : VerticalLayout {
                 spacing: 2px;
 
@@ -2527,6 +3140,17 @@ export component SettingsWindow inherits Window {
                 }
             }
             if SettingsState.module-kinds[SettingsState.page - 2] == "tasks" : SettingRow {
+                label: "Style";
+                Pick {
+                    x: 150px;
+                    width: 250px;
+                    y: 1px;
+                    options: ["Flat", "Raised"];
+                    selected: SettingsState.tasks-style;
+                    picked(v) => { SettingsState.choose("tasks.style", v); }
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 2] == "tasks" : SettingRow {
                 label: "Spacing";
                 Stepper {
                     x: 150px;
@@ -2557,9 +3181,86 @@ export component SettingsWindow inherits Window {
                 }
             }
 
+            if SettingsState.module-kinds[SettingsState.page - 2] == "system" : SettingRow {
+                label: "Style";
+                Pick {
+                    x: 150px;
+                    width: 250px;
+                    y: 1px;
+                    options: ["Flat", "Raised", "Sunken"];
+                    selected: SettingsState.system-style;
+                    picked(v) => { SettingsState.choose("system.style", v); }
+                }
+            }
             if SettingsState.module-kinds[SettingsState.page - 2] == "system" : Text {
                 height: 44px;
                 text: "The gear opens the system panel: network, Bluetooth, power, the settings window and the bar's own shutdown.";
+                color: PopupTheme.dim;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+
+            // Every module can have a colour of its own. The swatch opens
+            // Windows' colour picker; the bar's colour shows through when the
+            // module has none.
+            if SettingsState.module-kinds[SettingsState.page - 2] == "tasks" : SettingRow {
+                label: "Background";
+                Swatch {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    height: 26px;
+                    value: SettingsState.tasks-background;
+                    key: "tasks.background";
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 2] == "tray" : SettingRow {
+                label: "Background";
+                Swatch {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    height: 26px;
+                    value: SettingsState.tray-background;
+                    key: "tray.background";
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 2] == "clock" : SettingRow {
+                label: "Background";
+                Swatch {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    height: 26px;
+                    value: SettingsState.clock-background;
+                    key: "clock.background";
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 2] == "system" : SettingRow {
+                label: "Background";
+                Swatch {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    height: 26px;
+                    value: SettingsState.system-background;
+                    key: "system.background";
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 2] == "title" : SettingRow {
+                label: "Background";
+                Swatch {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    height: 26px;
+                    value: SettingsState.title-background;
+                    key: "title.background";
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 2] == "title" : Text {
+                height: 44px;
+                text: "Shows the name of the focused window. A real menu bar belongs to the program that owns the window, so Windows gives no way to copy it.";
                 color: PopupTheme.dim;
                 font-size: 11px;
                 wrap: word-wrap;
@@ -2697,9 +3398,32 @@ export component PanelWindow inherits Window {
     in property <string> font: "Segoe UI";
     // Task icon size for the bar's thickness, set by host.rs.
     in property <length> icon-size: 24px;
+    // `[bar.tasks] style`: raised buttons, even without the classic theme.
+    in property <bool> tasks-raised: false;
+    // `[bar.launcher]`: the word beside the icon, the picture, a button.
+    in property <string> launcher-label: "";
+    in property <int> launcher-icon: 0;
+    in property <bool> launcher-raised: false;
+    in property <bool> launcher-orb: false;
+    // 0 no date, 1 the date below the time, 2 beside it.
+    in property <int> clock-date: 1;
+    // `[bar.panel] radius`: round corners, in logical pixels.
+    in property <length> corner-radius: 0px;
 
-    background: root.bar-background;
+    // Clear, so the rounded corners show the desktop through the window.
+    background: transparent;
     default-font-family: root.font;
+
+    // The bar's own surface. The modules sit on top of it. Its colour keeps an
+    // alpha, so a glass or frosted bar shows the desktop through.
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        border-radius: root.corner-radius;
+        background: root.bar-background;
+    }
 
     for slot in root.slots : Rectangle {
         x: slot.x;
@@ -2710,15 +3434,58 @@ export component PanelWindow inherits Window {
         // its neighbour.
         clip: true;
 
+        // The module's own colour, when its table gives one: the green Start
+        // button, the light blue XP tray, a dock cell.
+        if slot.has-tint : Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            background: slot.tint;
+        }
+
+        // The module's frame, from its own setting. Raised is light on the top
+        // and left; sunken is the other way round, pressed into the bar. Drawn
+        // before the module, so its content sits inside.
+        if slot.frame > 0 : Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            background: slot.has-tint ? slot.tint : (slot.frame == 2 ? root.bar-background.darker(0.04) : root.bar-background);
+
+            Rectangle { x: 0px; y: 0px; width: parent.width; height: 1px; background: slot.frame == 2 ? #808080 : #ffffff; }
+            Rectangle { x: 0px; y: 0px; width: 1px; height: parent.height; background: slot.frame == 2 ? #808080 : #ffffff; }
+            Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: slot.frame == 2 ? #ffffff : #404040; }
+            Rectangle { x: parent.width - 1px; y: 0px; width: 1px; height: parent.height; background: slot.frame == 2 ? #ffffff : #404040; }
+        }
+
         if slot.kind == "clock" : ClockModule {
             vertical: root.vertical;
+            date-mode: root.clock-date;
         }
         if slot.kind == "launcher" : LauncherModule {
             vertical: root.vertical;
+            label: root.launcher-label;
+            icon: root.launcher-icon;
+            raised: root.launcher-raised;
+            orb: root.launcher-orb;
+            bar-background: root.bar-background;
+            tint: slot.tint;
+            has-tint: slot.has-tint;
         }
         if slot.kind == "tasks" : TasksModule {
             vertical: root.vertical;
             icon-size: root.icon-size;
+            // The setting alone decides: a classic bar can show flat buttons,
+            // and a plain bar can show raised ones.
+            raised: root.tasks-raised;
+            bar-background: root.bar-background;
+            tint: slot.tint;
+            has-tint: slot.has-tint;
+        }
+        if slot.kind == "title" : TitleModule {
+            vertical: root.vertical;
         }
         if slot.kind == "tray" : TrayModule {
             vertical: root.vertical;

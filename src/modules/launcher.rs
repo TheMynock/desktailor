@@ -16,6 +16,7 @@ use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use super::{icons, Module};
 use crate::apps::{self, App};
 use crate::config::{self, BarCfg};
+use crate::layout::Size;
 use crate::power;
 use crate::ui::{AppItem, LauncherState, PanelWindow};
 
@@ -648,6 +649,12 @@ fn read_pinned(st: &mut State) {
     }
 }
 
+/// Length of the launcher button in logical pixels for a word beside the
+/// icon: the icon area, the gap, and a wide guess for the word itself.
+fn label_need(label: &str) -> i32 {
+    (38 + label.chars().count() as i32 * 8 + 8).min(400)
+}
+
 fn toggle(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
     // The popup can close itself (pointer leave), so ask it, not our flag.
     if crate::popup::is_open() {
@@ -660,6 +667,16 @@ fn toggle(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
 impl Module for LauncherModule {
     fn kind(&self) -> &'static str {
         "launcher"
+    }
+
+    fn preferred_size(&self, dpi: i32) -> Option<Size> {
+        // A button with a word grows to fit the word, whatever the layout says.
+        let cfg = self.state.borrow().cfg.clone();
+        let label = cfg.launcher.label.trim();
+        if label.is_empty() {
+            return None;
+        }
+        Some(Size::Fixed(label_need(label) * dpi / 96))
     }
 
     fn configure(&mut self, cfg: &BarCfg) {
