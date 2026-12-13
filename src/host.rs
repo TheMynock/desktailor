@@ -10,21 +10,24 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use slint::platform::software_renderer::{
     MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
 };
 use slint::platform::{Platform, PointerEventButton, WindowAdapter, WindowEvent};
 use slint::{Color, ComponentHandle, LogicalPosition, ModelRc, PhysicalSize, VecModel};
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, ClientToScreen, EndPaint, InvalidateRect, StretchDIBits, BITMAPINFO,
     BITMAPINFOHEADER, DIB_RGB_COLORS, PAINTSTRUCT, SRCCOPY,
 };
-use windows::Win32::UI::WindowsAndMessaging::{KillTimer, PostMessageW, SetTimer, WM_APP};
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetClientRect, KillTimer, PostMessageW, SetTimer, WM_APP,
+};
 
-use crate::config::{self, Config};
+use crate::config::{self, BarCfg};
 use crate::layout::{self, Metrics};
 use crate::modules::{self, Module};
 use crate::ui::{ModuleSlot, PanelTheme, PanelWindow};
@@ -39,13 +42,12 @@ pub const WM_PUMP: u32 = WM_APP + 3;
 /// (its content grew or shrank).
 pub const WM_RELAYOUT: u32 = WM_APP + 4;
 
-static WAKE_HWND: AtomicIsize = AtomicIsize::new(0);
 static PUMP_PENDING: AtomicBool = AtomicBool::new(false);
 static RELAYOUT_PENDING: AtomicBool = AtomicBool::new(false);
 
-/// The bar's own window, for anything that needs an owner window.
+/// The active bar's window, for anything that needs an owner window.
 pub fn panel_hwnd() -> HWND {
-    HWND(WAKE_HWND.load(Ordering::SeqCst) as *mut _)
+    crate::bar_hwnd(crate::active_bar())
 }
 
 /// A point in the bar's pixels, as a point on the screen.
@@ -62,31 +64,48 @@ pub fn to_screen(x: i32, y: i32) -> (i32, i32) {
 /// Ask the UI thread to run `pump()` soon. Safe to call often: wake-ups are
 /// coalesced into one pending message.
 pub fn request_pump() {
-    let h = WAKE_HWND.load(Ordering::SeqCst);
-    if h != 0 && !PUMP_PENDING.swap(true, Ordering::SeqCst) {
-        unsafe {
-            let _ = PostMessageW(HWND(h as *mut _), WM_PUMP, WPARAM(0), LPARAM(0));
+    if PUMP_PENDING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    // Every bar has its own modules, so every bar must pump. A wake-up sent to
+    // one bar only left the other bars' modules waiting (the tray showed the
+    // first few icons and never drew the rest).
+    let mut posted = false;
+    for hwnd in crate::bar_windows() {
+        if !hwnd.0.is_null() {
+            unsafe {
+                let _ = PostMessageW(hwnd, WM_PUMP, WPARAM(0), LPARAM(0));
+            }
+            posted = true;
         }
+    }
+    if !posted {
+        // No bar yet: let the next call try again.
+        PUMP_PENDING.store(false, Ordering::SeqCst);
     }
 }
 
 /// Ask for a new layout soon, because a module's content changed size.
 /// Safe to call often: requests are coalesced into one pending message.
 pub fn request_relayout() {
-    let h = WAKE_HWND.load(Ordering::SeqCst);
-    if h != 0 && !RELAYOUT_PENDING.swap(true, Ordering::SeqCst) {
-        unsafe {
-            let _ = PostMessageW(HWND(h as *mut _), WM_RELAYOUT, WPARAM(0), LPARAM(0));
+    if RELAYOUT_PENDING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    // A module that grew sits on one bar, but send it to every bar: the
+    // request may come from a bar that is not the active one.
+    let mut posted = false;
+    for hwnd in crate::bar_windows() {
+        if !hwnd.0.is_null() {
+            unsafe {
+                let _ = PostMessageW(hwnd, WM_RELAYOUT, WPARAM(0), LPARAM(0));
+            }
+            posted = true;
         }
     }
+    if !posted {
+        RELAYOUT_PENDING.store(false, Ordering::SeqCst);
+    }
 }
-
-const TRANSPARENT: PremultipliedRgbaColor = PremultipliedRgbaColor {
-    red: 0,
-    green: 0,
-    blue: 0,
-    alpha: 0,
-};
 
 thread_local! {
     /// One Slint window per component window, in creation order:
@@ -97,6 +116,24 @@ thread_local! {
 /// The Slint window that belongs to the `index`-th created component window.
 pub fn adapter(index: usize) -> Option<Rc<MinimalSoftwareWindow>> {
     ADAPTERS.with(|a| a.borrow().get(index).cloned())
+}
+
+/// How many component windows exist now. A window that is about to be made
+/// takes this number, whatever the order of creation.
+pub fn adapter_count() -> usize {
+    ADAPTERS.with(|a| a.borrow().len())
+}
+
+/// The Slint platform is made once, for every bar.
+fn init_platform() -> Result<(), String> {
+    static FIRST: std::sync::Once = std::sync::Once::new();
+    let mut result = Ok(());
+    FIRST.call_once(|| {
+        if let Err(e) = slint::platform::set_platform(Box::new(PanelPlatform)) {
+            result = Err(format!("could not register Slint platform: {e:?}"));
+        }
+    });
+    result
 }
 
 struct PanelPlatform;
@@ -111,9 +148,11 @@ impl Platform for PanelPlatform {
 
 pub struct Host {
     hwnd: HWND,
+    /// Which bar this window shows, in config order.
+    index: usize,
     window: Rc<MinimalSoftwareWindow>,
     ui: PanelWindow,
-    cfg: RefCell<Config>,
+    cfg: RefCell<BarCfg>,
     modules: RefCell<Vec<Box<dyn Module>>>,
     size: Cell<(i32, i32)>,
     dpi: Cell<i32>,
@@ -121,38 +160,53 @@ pub struct Host {
     buffer: RefCell<Vec<PremultipliedRgbaColor>>,
     /// Same pixels converted to Windows' BGRA order, ready to blit.
     dib: RefCell<Vec<u32>>,
+    /// The length of the last logged layout, so a log line is written when the
+    /// layout changes size, not on every redraw.
+    logged_len: Cell<i32>,
+    /// The bar's background colour, as a Windows BGRA word. Every pixel the UI
+    /// does not paint keeps this colour, so the desktop never shows through.
+    fill: Cell<u32>,
 }
 
 impl Host {
-    pub fn new(hwnd: HWND) -> Result<Rc<Host>, String> {
-        slint::platform::set_platform(Box::new(PanelPlatform))
-            .map_err(|e| format!("could not register Slint platform: {e:?}"))?;
-
+    pub fn new(hwnd: HWND, index: usize) -> Result<Rc<Host>, String> {
+        init_platform()?;
+        // The window this component makes takes the next adapter, whatever
+        // the other windows did before it.
+        let at = adapter_count();
         let ui = PanelWindow::new().map_err(|e| format!("could not create UI: {e:?}"))?;
         ui.show().map_err(|e| format!("could not show UI: {e:?}"))?;
-        let window = adapter(0).ok_or_else(|| "Slint created no window".to_string())?;
-
-        WAKE_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
+        let window = adapter(at).ok_or_else(|| "Slint created no window".to_string())?;
 
         Ok(Rc::new(Host {
             hwnd,
+            index,
             window,
             ui,
-            cfg: RefCell::new(Config::builtin()),
+            cfg: RefCell::new(BarCfg::default()),
             modules: RefCell::new(Vec::new()),
             size: Cell::new((0, 0)),
             dpi: Cell::new(96),
             buffer: RefCell::new(Vec::new()),
             dib: RefCell::new(Vec::new()),
+            logged_len: Cell::new(-1),
+            fill: Cell::new((255u32 << 24) | (0x25 << 16) | (0x2A << 8) | 0x30),
         }))
     }
 
     // ------------------------------------------------------------ config ---
 
     /// Called at startup and on every config reload.
-    pub fn apply_config(&self, cfg: &Config, dpi: i32) {
+    pub fn apply_config(&self, cfg: &BarCfg, dpi: i32) {
         *self.cfg.borrow_mut() = cfg.clone();
         self.dpi.set(dpi);
+        let (r, g, b) = config::parse_color(&cfg.panel.background).unwrap_or((0x25, 0x2A, 0x30));
+        self.fill
+            .set((255u32 << 24) | ((r as u32) << 16) | ((g as u32) << 8) | b as u32);
+        // A config change repaints the whole bar. A partial repaint would keep
+        // old pixels in a buffer that was cleared, and the bar would show the
+        // desktop through them.
+        self.window.request_redraw();
 
         // Start modules that appeared; drop (and thereby stop) ones that left.
         let mut wanted: Vec<String> = Vec::new();
@@ -169,20 +223,22 @@ impl Host {
         }
         {
             let mut mods = self.modules.borrow_mut();
-            mods.retain(|m| wanted.iter().any(|k| k.as_str() == m.kind()));
-            // Existing modules first, so a reload costs one configure each.
-            for m in mods.iter_mut() {
-                m.configure(cfg);
-            }
-            for kind in &wanted {
-                if !mods.iter().any(|m| m.kind() == kind.as_str()) {
-                    if let Some(mut m) = modules::create(kind) {
-                        m.configure(cfg);
-                        m.start(&self.ui);
-                        mods.push(m);
+            crate::with_bar(self.index, || {
+                mods.retain(|m| wanted.iter().any(|k| k.as_str() == m.kind()));
+                // Existing modules first, so a reload costs one configure each.
+                for m in mods.iter_mut() {
+                    m.configure(cfg);
+                }
+                for kind in &wanted {
+                    if !mods.iter().any(|m| m.kind() == kind.as_str()) {
+                        if let Some(mut m) = modules::create(kind) {
+                            m.configure(cfg);
+                            m.start(&self.ui);
+                            mods.push(m);
+                        }
                     }
                 }
-            }
+            });
         }
 
         let (r, g, b) = config::parse_color(&cfg.panel.background).unwrap_or((0x25, 0x2A, 0x30));
@@ -194,6 +250,9 @@ impl Host {
             .set_text(Color::from_rgb_u8(tr, tg, tb));
         // The menus and the settings window follow the bar.
         crate::popup::refresh_theme();
+        // A pin made from the app list or the task list shows on the settings
+        // pages too, while they are open.
+        crate::popup::refresh_module_lists();
         self.ui.set_vertical(!cfg.panel.edge.is_horizontal());
         // The task icons grow and shrink with the bar, within limits. Same rule
         // as `icon_px` in src/modules/tasks.rs.
@@ -206,7 +265,17 @@ impl Host {
     // ------------------------------------------------------------ layout ---
 
     /// The Win32 window changed size (or DPI).
-    pub fn resize(&self, w: i32, h: i32, dpi: i32) {
+    pub fn resize(&self, w: i32, h: i32) {
+        // Ask the window, not the message. A size message can belong to a
+        // window that is still being made, and taking its small size would
+        // cut this bar down to it.
+        let mut rc = RECT::default();
+        let (w, h) = match unsafe { GetClientRect(self.hwnd, &mut rc) } {
+            Ok(()) if rc.right > 0 && rc.bottom > 0 => (rc.right, rc.bottom),
+            _ => (w, h),
+        };
+        // The scale of this window, from this window.
+        let dpi = (unsafe { GetDpiForWindow(self.hwnd) } as i32).max(96);
         if w <= 0 || h <= 0 {
             return;
         }
@@ -218,21 +287,32 @@ impl Host {
         }
         self.size.set((w, h));
         self.dpi.set(dpi);
+        eprintln!("bar {} window: {w}x{h} at {dpi} dpi", self.index);
 
         let n = (w as usize) * (h as usize);
+        let word = self.fill.get();
+        let clear = PremultipliedRgbaColor {
+            red: (word >> 16) as u8,
+            green: (word >> 8) as u8,
+            blue: word as u8,
+            alpha: 255,
+        };
         {
             let mut buf = self.buffer.borrow_mut();
             buf.clear();
-            buf.resize(n, TRANSPARENT);
+            buf.resize(n, clear);
             let mut dib = self.dib.borrow_mut();
             dib.clear();
-            dib.resize(n, 0);
+            dib.resize(n, word);
         }
 
         self.window.dispatch_event(WindowEvent::ScaleFactorChanged {
             scale_factor: dpi as f32 / 96.0,
         });
         self.window.set_size(PhysicalSize::new(w as u32, h as u32));
+        // A new buffer needs a full paint, even when the UI did not change:
+        // Slint may repaint only what it sees as dirty.
+        self.window.request_redraw();
         self.relayout();
         self.pump();
     }
@@ -257,18 +337,46 @@ impl Host {
         let mut regions = cfg.regions(dpi);
         {
             let mods = self.modules.borrow();
-            for item in regions
-                .start
-                .iter_mut()
-                .chain(regions.center.iter_mut())
-                .chain(regions.end.iter_mut())
-            {
-                if let Some(m) = mods.iter().find(|m| m.kind() == item.name) {
-                    if let Some(size) = m.preferred_size(dpi) {
-                        item.size = size;
+            // A module's size can depend on its own bar's settings (the
+            // launcher grows with its pins), so make that bar the active one.
+            crate::with_bar(self.index, || {
+                for item in regions
+                    .start
+                    .iter_mut()
+                    .chain(regions.center.iter_mut())
+                    .chain(regions.end.iter_mut())
+                {
+                    if let Some(m) = mods.iter().find(|m| m.kind() == item.name) {
+                        if let Some(size) = m.preferred_size(dpi) {
+                            item.size = size;
+                        }
                     }
                 }
+            });
+        }
+
+        // A dock is only as long as its modules need. Every module has said
+        // what it needs by now, so their sum is the length: the task list's
+        // buttons, the tray's icons and the gaps between them. Nothing here
+        // depends on the bar's current length, so the bar cannot chase its own
+        // size.
+        if cfg.panel.mode == config::Mode::Dock {
+            let s = |v: i32| v * dpi / 96;
+            let mut need = s(cfg.panel.padding) * 2;
+            let mut count = 0;
+            for item in regions
+                .start
+                .iter()
+                .chain(regions.center.iter())
+                .chain(regions.end.iter())
+            {
+                count += 1;
+                if let layout::Size::Fixed(v) = item.size {
+                    need += v.max(0);
+                }
             }
+            need += s(cfg.panel.spacing) * (count - 1).max(0);
+            crate::with_bar(self.index, || crate::set_dock_want(need));
         }
 
         let placed = layout::compute(
@@ -279,16 +387,30 @@ impl Host {
                 spacing: cfg.panel.spacing * dpi / 96,
             },
         );
+        if self.logged_len.get() != length {
+            self.logged_len.set(length);
+            let slots: Vec<String> = placed
+                .iter()
+                .map(|p| format!("{} {}..{}", p.name, p.offset, p.offset + p.length))
+                .collect();
+            eprintln!(
+                "bar {} layout: length {length}, {}",
+                self.index,
+                slots.join(", ")
+            );
+        }
 
         // Modules that lay their content out themselves need to know where
         // they are, to follow the pointer during a drag.
         {
             let mut mods = self.modules.borrow_mut();
-            for p in &placed {
-                if let Some(m) = mods.iter_mut().find(|m| m.kind() == p.name) {
-                    m.set_slot(p.offset, p.length);
+            crate::with_bar(self.index, || {
+                for p in &placed {
+                    if let Some(m) = mods.iter_mut().find(|m| m.kind() == p.name) {
+                        m.set_slot(p.offset, p.length);
+                    }
                 }
-            }
+            });
         }
 
         let inset = 4.0_f32; // logical px between the bar edge and modules
@@ -337,14 +459,16 @@ impl Host {
     }
 
     pub fn pump(&self) {
-        slint::platform::update_timers_and_animations();
-        // try_borrow: Windows can re-enter us while a module is inside a
-        // cross-process call; just skip that round instead of panicking.
-        if let Ok(mut mods) = self.modules.try_borrow_mut() {
-            for m in mods.iter_mut() {
-                m.poll(&self.ui);
+        crate::with_bar(self.index, || {
+            slint::platform::update_timers_and_animations();
+            // try_borrow: Windows can re-enter us while a module is inside a
+            // cross-process call; just skip that round instead of panicking.
+            if let Ok(mut mods) = self.modules.try_borrow_mut() {
+                for m in mods.iter_mut() {
+                    m.poll(&self.ui);
+                }
             }
-        }
+        });
         self.render_if_needed();
         self.schedule_wakeup();
     }
@@ -359,9 +483,17 @@ impl Host {
             if buf.len() != (w as usize) * (h as usize) {
                 return; // resize() hasn't allocated yet
             }
+            let word = self.fill.get();
+            let clear = PremultipliedRgbaColor {
+                red: (word >> 16) as u8,
+                green: (word >> 8) as u8,
+                blue: word as u8,
+                alpha: 255,
+            };
             self.window.draw_if_needed(|renderer| {
-                // NewBuffer mode: contents are undefined, so start clean.
-                buf.fill(TRANSPARENT);
+                // NewBuffer mode: contents are undefined, so start from the
+                // bar's own colour. Slint can repaint only part of the frame.
+                buf.fill(clear);
                 renderer.render(buf.as_mut_slice(), w as usize);
             })
         };
@@ -453,13 +585,19 @@ impl Host {
     pub fn pointer_moved(&self, x: i32, y: i32) {
         crate::tooltip::begin_move();
         if let Ok(mut mods) = self.modules.try_borrow_mut() {
-            for m in mods.iter_mut() {
-                m.pointer(x, y);
-            }
+            crate::with_bar(self.index, || {
+                for m in mods.iter_mut() {
+                    m.pointer(x, y);
+                }
+            });
         }
         crate::tooltip::end_move();
-        self.window.dispatch_event(WindowEvent::PointerMoved {
-            position: self.logical(x, y),
+        // The UI's callbacks belong to this bar, even when another bar's timer
+        // ran last. A pin or a launch must reach the bar that was clicked.
+        let position = self.logical(x, y);
+        crate::with_bar(self.index, || {
+            self.window
+                .dispatch_event(WindowEvent::PointerMoved { position });
         });
         self.pump();
     }
@@ -471,16 +609,20 @@ impl Host {
             // End any drag before the UI sees the release, so a drag that ends
             // away from its module still ends.
             if let Ok(mut mods) = self.modules.try_borrow_mut() {
-                for m in mods.iter_mut() {
-                    m.released();
-                }
+                crate::with_bar(self.index, || {
+                    for m in mods.iter_mut() {
+                        m.released();
+                    }
+                });
             }
         }
         let position = self.logical(x, y);
-        self.window.dispatch_event(if pressed {
-            WindowEvent::PointerPressed { position, button }
-        } else {
-            WindowEvent::PointerReleased { position, button }
+        crate::with_bar(self.index, || {
+            self.window.dispatch_event(if pressed {
+                WindowEvent::PointerPressed { position, button }
+            } else {
+                WindowEvent::PointerReleased { position, button }
+            });
         });
         self.pump();
     }
@@ -489,14 +631,18 @@ impl Host {
         crate::tooltip::hide();
         // A drag that leaves the bar ends here, and keeps the place it reached.
         if let Ok(mut mods) = self.modules.try_borrow_mut() {
-            for m in mods.iter_mut() {
-                m.released();
-            }
+            crate::with_bar(self.index, || {
+                for m in mods.iter_mut() {
+                    m.released();
+                }
+            });
         }
         // Leaving the bar closes the app list, unless the pointer moved up into
         // the list itself (it is a separate window).
         crate::popup::hide_if_cursor_outside();
-        self.window.dispatch_event(WindowEvent::PointerExited);
+        crate::with_bar(self.index, || {
+            self.window.dispatch_event(WindowEvent::PointerExited);
+        });
         self.pump();
     }
 }

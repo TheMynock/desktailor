@@ -1,6 +1,7 @@
 //! Config model. Pure data + parsing; no Windows types.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use serde::Deserialize;
 
@@ -11,15 +12,52 @@ use crate::layout::{Item, Regions, Size};
 pub const THICKNESS_MIN: i32 = 24;
 pub const THICKNESS_MAX: i32 = 120;
 
-pub const DEFAULT_CONFIG: &str = r##"# Plasma Panel configuration. Saved changes apply live.
+pub const DEFAULT_CONFIG: &str = r##"# Officiumsera Panel configuration. Saved changes apply live.
+#
+# Each bar is one [[bar]] table: its own options in [bar.panel], its own
+# modules and the settings of those modules. Two bars that sit on the same edge
+# stack there.
 
-[panel]
+# The launcher's own lists belong to the program, not to one bar: every
+# launcher, on every bar, shows the same pins, categories and app moves.
+[launcher]
+# Paths to programs or shortcuts, or program names that are in PATH.
+# "Friendly name|command" shows your own name under the icon.
+# Example: pinned = ["File Explorer|C:\\Windows\\explorer.exe", "notepad"]
+pinned = []
+# Category names of your own, after the built-in ones. The right-click menu
+# ("Move to...") puts apps in them.
+categories = []
+# "App name = Category" entries: where you put an app.
+moves = []
+
+# Programs pinned to the task list, shared by every bar's task list. A pinned
+# app shows at the front even when it is not running; clicking it starts it.
+# "Friendly name|command" works as in [launcher].
+[task_pins]
+pinned = []
+
+# The system tray. There is one tray for the whole program, so these lists are
+# shared too: they follow the tray to another bar. `order` and `hidden` are
+# written when you drag icons and are best left alone. Icons that are not in
+# `order` keep their place at the end; icons in `hidden` live in the popup
+# behind the chevron.
+[tray]
+order = []
+hidden = []
+
+[[bar]]
+
+[bar.panel]
+name = "Bar 1"              # the name the settings window shows for this bar
 edge = "bottom"            # "top" | "bottom" | "left" | "right"
 mode = "full"              # "full" (whole edge) | "dock" (shorter, floating)
+autohide = false           # true = the bar leaves its edge, and comes back when
+                           # the mouse touches that edge
 thickness = 48             # how thick the bar is, logical pixels (24 ... 120)
-dock_length = 900          # smallest bar length in dock mode (the minimum)
-dock_max_length = 0        # cap on the dock length: the bar stops growing once every
-                           # title fits. 0 = the whole screen edge, the largest size.
+dock_max_length = 0        # longest dock, logical pixels. A dock is as long as its
+                           # modules need, up to this. 0 = one third of the edge;
+                           # there the task list hides its extra buttons.
 dock_margin = 8            # gap between dock and screen edge (dock mode)
 padding = 8                # empty space at both ends of the bar
 spacing = 6                # gap between items
@@ -37,58 +75,52 @@ hide_native_taskbar = "full"
 # A "fill" item in the center region takes all space between start and end.
 # "spacer" is an empty module: it only takes its size.
 
-[[layout.start]]
+[[bar.layout.start]]
 module = "launcher"
 size = 48
 
-[[layout.center]]
+[[bar.layout.center]]
 module = "tasks"
 size = "fill"
 
-[[layout.end]]
+[[bar.layout.end]]
 module = "tray"
 size = 120
 
-[[layout.end]]
+[[bar.layout.end]]
 module = "clock"
 size = 90
 
-[[layout.end]]
+[[bar.layout.end]]
 module = "system"
 size = 36
 
-# The task list. Pinned apps show at the front even when they are not
-# running; clicking one starts it. "Friendly name|command" works as in
-# [launcher]. `order` is written when you drag buttons and is best left alone.
-[tasks]
-pinned = []
+# The task list. Its pinned apps are in [task_pins] at the top of this file,
+# and every bar's task list shows them. `order` is written when you drag
+# buttons and is best left alone.
+[bar.tasks]
 order = []
+# "running" shows the title of an open window beside its icon. "never"
+# shows icons only.
+text = "running"
+# Space between two task buttons, in pixels.
+spacing = 4
 
-# The system tray. `order` and `hidden` are written when you drag icons and
-# are best left alone. Icons that are not in `order` keep their place at the
-# end; icons in `hidden` live in the popup behind the chevron.
-[tray]
-order = []
-hidden = []
+# The system tray. Its `order` and `hidden` lists are in [tray] at the top of
+# this file.
 
 # The launcher shows a grid button (the app list) and then one icon per pinned
-# app. It sizes itself, so the size in the layout is only a fallback.
-[launcher]
-# Paths to programs or shortcuts, or program names that are in PATH.
-# "Friendly name|command" shows your own name under the icon.
-# Example: pinned = ["File Explorer|C:\\Windows\\explorer.exe", "notepad"]
-pinned = []
+# app. It sizes itself, so the size in the layout is only a fallback. Its pins,
+# categories and moves are in [launcher] at the top of this file.
+[bar.launcher]
 # How many app rows the open list shows before it scrolls.
 max_rows = 14
-# Category names of your own, after the built-in ones. The right-click menu
-# ("Move to...") puts apps in them.
-categories = []
 # Where you put an app: ["Steam = Games"]. Written by "Move to...".
 # "Hidden" is always the last choice there: an app in it shows in no list.
 moves = []
 
-[clock]
 # Clock face: "12h" (with am/pm) or "24h".
+[bar.clock]
 format = "12h"
 "##;
 
@@ -104,6 +136,45 @@ pub enum Edge {
 impl Edge {
     pub fn is_horizontal(self) -> bool {
         matches!(self, Edge::Top | Edge::Bottom)
+    }
+
+    /// The word the config file uses for this edge.
+    pub fn word(self) -> &'static str {
+        match self {
+            Edge::Left => "left",
+            Edge::Top => "top",
+            Edge::Right => "right",
+            Edge::Bottom => "bottom",
+        }
+    }
+
+    /// The edge as the settings window numbers it: 0 top, 1 bottom, 2 left,
+    /// 3 right.
+    pub fn from_choice(v: i32) -> Edge {
+        match v {
+            0 => Edge::Top,
+            2 => Edge::Left,
+            3 => Edge::Right,
+            _ => Edge::Bottom,
+        }
+    }
+
+    pub fn choice(self) -> i32 {
+        match self {
+            Edge::Top => 0,
+            Edge::Bottom => 1,
+            Edge::Left => 2,
+            Edge::Right => 3,
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Edge::Left => "left",
+            Edge::Top => "top",
+            Edge::Right => "right",
+            Edge::Bottom => "bottom",
+        }
     }
 }
 
@@ -125,17 +196,19 @@ pub enum TaskbarMode {
 #[derive(Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct PanelCfg {
+    /// What the settings window calls this bar.
+    pub name: String,
     pub edge: Edge,
     pub mode: Mode,
+    /// True: the bar waits past its edge, and comes back when the pointer
+    /// touches that edge.
+    pub autohide: bool,
     /// How thick the bar is, logical pixels. `validate` keeps it between
     /// `THICKNESS_MIN` and `THICKNESS_MAX`.
     pub thickness: i32,
-    /// Smallest dock length, logical pixels. A dock never gets shorter than
-    /// this, and never shorter than the space its modules need.
-    pub dock_length: i32,
-    /// Largest dock length, logical pixels. The dock only grows as far as its
-    /// buttons need, so this caps that length rather than setting it. 0 means
-    /// the whole screen edge, which is the largest size there is.
+    /// Longest dock length, logical pixels. A dock is as long as its modules
+    /// need, and this caps that length. 0 means one third of the screen edge:
+    /// the task list moves its extra buttons behind the chevron there.
     pub dock_max_length: i32,
     pub dock_margin: i32,
     pub padding: i32,
@@ -151,10 +224,11 @@ pub struct PanelCfg {
 impl Default for PanelCfg {
     fn default() -> Self {
         PanelCfg {
+            name: "Bar 1".into(),
             edge: Edge::Bottom,
             mode: Mode::Full,
+            autohide: false,
             thickness: 48,
-            dock_length: 900,
             dock_max_length: 0,
             dock_margin: 8,
             padding: 8,
@@ -209,6 +283,15 @@ pub struct LayoutCfg {
     pub end: Vec<ItemCfg>,
 }
 
+/// Whether an open window shows its title beside the icon.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum TasksText {
+    #[default]
+    Running,
+    Never,
+}
+
 #[derive(Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct TasksCfg {
@@ -216,6 +299,10 @@ pub struct TasksCfg {
     pub pinned: Vec<String>,
     /// Display order of task buttons, written when you drag them.
     pub order: Vec<String>,
+    /// Text beside the icon of an open window, or icons only.
+    pub text: TasksText,
+    /// Space between two task buttons, logical pixels.
+    pub spacing: i32,
 }
 
 impl Default for TasksCfg {
@@ -223,6 +310,8 @@ impl Default for TasksCfg {
         TasksCfg {
             pinned: Vec::new(),
             order: Vec::new(),
+            text: TasksText::Running,
+            spacing: 4,
         }
     }
 }
@@ -260,6 +349,14 @@ impl Default for LauncherCfg {
     }
 }
 
+/// The task list's pins, from the top-level `[task_pins]` table. They are
+/// shared: every bar's task list shows the same pinned apps.
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct TaskPinsCfg {
+    pub pinned: Vec<String>,
+}
+
 /// Clock face: a 12-hour clock with am/pm, or a 24-hour clock.
 #[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ClockFormat {
@@ -282,65 +379,34 @@ pub struct ClockCfg {
     pub format: ClockFormat,
 }
 
+/// One bar: its options, its own modules, and the settings of those modules.
 #[derive(Deserialize, Clone, Debug, Default)]
-pub struct Config {
-    #[serde(default)]
+#[serde(default)]
+pub struct BarCfg {
     pub panel: PanelCfg,
-    #[serde(default)]
     pub layout: LayoutCfg,
-    #[serde(default)]
     pub launcher: LauncherCfg,
-    #[serde(default)]
     pub tasks: TasksCfg,
-    #[serde(default)]
     pub clock: ClockCfg,
-    #[serde(default)]
     pub tray: TrayCfg,
 }
 
-impl Config {
-    pub fn builtin() -> Config {
-        Config::parse(DEFAULT_CONFIG).expect("built-in default config must parse")
-    }
-
-    pub fn parse(text: &str) -> Result<Config, String> {
-        let mut cfg: Config = toml::from_str(text).map_err(|e| e.to_string())?;
-        cfg.validate();
-        Ok(cfg)
-    }
-
-    pub fn load(path: &Path) -> Result<Config, String> {
-        let mut text =
-            std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        // Older files set `use_24h`; write the new `format` key in place, so
-        // the setting is always in the file.
-        if let Some(upgraded) = upgrade_clock_format(&text) {
-            if let Err(e) = std::fs::write(path, &upgraded) {
-                eprintln!("could not save {}: {e}", path.display());
-            }
-            text = upgraded;
-        }
-        Config::parse(&text)
-    }
-
+impl BarCfg {
     fn validate(&mut self) {
         {
             let p = &mut self.panel;
+            if p.name.trim().is_empty() {
+                p.name = PanelCfg::default().name;
+            }
             p.thickness = p.thickness.clamp(THICKNESS_MIN, THICKNESS_MAX);
             p.dock_max_length = p.dock_max_length.clamp(0, 10_000);
             p.dock_margin = p.dock_margin.clamp(0, 200);
             p.padding = p.padding.clamp(0, 200);
             p.spacing = p.spacing.clamp(0, 200);
         }
-        // A dock shorter than its own modules would cut them off.
-        let least = self.least_dock_length();
         let p = &mut self.panel;
-        p.dock_length = p.dock_length.clamp(least, 10_000);
-        // The smallest length is a floor for the largest one.
-        if p.dock_max_length != 0 && p.dock_max_length < p.dock_length {
-            p.dock_max_length = p.dock_length;
-        }
         self.launcher.max_rows = self.launcher.max_rows.clamp(3, 40);
+        self.tasks.spacing = self.tasks.spacing.clamp(0, 24);
         if parse_color(&p.background).is_none() {
             eprintln!("bad background color \"{}\"; using default", p.background);
             p.background = PanelCfg::default().background;
@@ -353,20 +419,28 @@ impl Config {
         }
     }
 
-    /// The least length a dock can have and still show the modules that are
-    /// not "fill". Anything shorter would cut them off.
-    pub fn least_dock_length(&self) -> i32 {
-        let p = &self.panel;
-        let mut used = p.padding * 2;
-        let mut items = 0;
-        for item in self.layout.start.iter().chain(self.layout.end.iter()) {
-            if let Size::Fixed(n) = item.resolved_size() {
-                used += n;
-                items += 1;
-            }
+    /// The length a dock needs for the modules in the config: padding, the
+    /// modules at their configured size, and the gaps between them. A module
+    /// that sizes itself (the task list) makes the bar longer at run time: see
+    /// `crate::set_dock_want`. A "fill" item counts as one button here, which
+    /// is only the size the dock has before that module asked.
+    pub fn content_length(&self, dpi: i32) -> i32 {
+        let s = |v: i32| v * dpi / 96;
+        let items: Vec<&ItemCfg> = self
+            .layout
+            .start
+            .iter()
+            .chain(&self.layout.center)
+            .chain(&self.layout.end)
+            .collect();
+        let mut total = s(self.panel.padding) * 2;
+        for item in &items {
+            total += match item.resolved_size() {
+                Size::Fixed(n) => s(n),
+                Size::Fill => s(48),
+            };
         }
-        // A gap after each module, and room for a couple of task buttons.
-        used + p.spacing * (items + 1) + 100
+        total + s(self.panel.spacing) * (items.len() as i32 - 1).max(0)
     }
 
     /// Convert to layout input, scaling logical sizes to device pixels.
@@ -387,6 +461,183 @@ impl Config {
     }
 }
 
+/// The whole file: the bars, in file order. One `[[bar]]` table per bar.
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Config {
+    /// One `[[bar]]` table per bar.
+    #[serde(rename = "bar")]
+    pub bars: Vec<BarCfg>,
+    /// The launcher's pins, categories and app moves, from the top-level
+    /// `[launcher]` table. They are shared: every bar's launcher gets a copy,
+    /// so a pin made on one bar shows on all of them.
+    pub launcher: LauncherCfg,
+    /// The task list's pinned apps, from the top-level `[task_pins]` table.
+    /// Also shared, for the same reason as the launcher's lists.
+    pub task_pins: TaskPinsCfg,
+    /// The tray's order and hidden list, from the top-level `[tray]` table.
+    /// There is one tray, so it keeps its lists when it moves to another bar.
+    pub tray: TrayCfg,
+}
+
+impl Config {
+    pub fn builtin() -> Config {
+        Config::parse(DEFAULT_CONFIG).expect("built-in default config must parse")
+    }
+
+    /// Read the text. A file from an older build holds one bar in `[panel]`;
+    /// it reads as one bar here, and `load` writes the new shape back.
+    pub fn parse(text: &str) -> Result<Config, String> {
+        let mut cfg = Config::parse_raw(text)?;
+        cfg.validate();
+        Ok(cfg)
+    }
+
+    /// Read the text without the repairs that change values, so `load` can see
+    /// what the file itself says.
+    fn parse_raw(text: &str) -> Result<Config, String> {
+        let migrated;
+        let text = match upgrade_to_bars(text) {
+            Some(new) => {
+                migrated = new;
+                migrated.as_str()
+            }
+            None => text,
+        };
+        // One set of launcher and task lists for the whole program, even when
+        // the text still keeps them in its bar tables.
+        let shared = upgrade_shared_lists(text);
+        parse_toml(&shared.as_deref().unwrap_or(text))
+    }
+
+    pub fn load(path: &Path) -> Result<Config, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut fixed = text.clone();
+        // An older build wrote several modules under one `[[layout.*]]` table.
+        // TOML reads that as a duplicate key, so the modules are split into one
+        // table each before the file is read.
+        if let Some(f) = repair_layout(&fixed) {
+            fixed = f;
+        }
+        // Older files set `use_24h`; write the new `format` key in place, so
+        // the setting is always in the file.
+        if let Some(f) = upgrade_clock_format(&fixed) {
+            fixed = f;
+        }
+        // Older files hold one bar, under `[panel]`.
+        if let Some(f) = upgrade_to_bars(&fixed) {
+            fixed = f;
+        }
+        // A partly upgraded file keeps a bare `[clock]` and the like.
+        if let Some(f) = repair_stray_tables(&fixed) {
+            fixed = f;
+        }
+        // An older layout save copied the comment lines above the modules.
+        if let Some(f) = tidy_layout_comments(&fixed) {
+            fixed = f;
+        }
+        // The launcher's pins, categories and moves, and the task list's pins,
+        // move into one table each, so all bars share them.
+        if let Some(f) = upgrade_shared_lists(&fixed) {
+            fixed = f;
+        }
+        // The file must read back: a repair that does not read is not saved.
+        let mut cfg = Config::parse_raw(&fixed)?;
+        let before: Vec<Edge> = cfg.bars.iter().map(|b| b.panel.edge).collect();
+        cfg.validate();
+        if fixed != text {
+            if let Err(e) = std::fs::write(path, &fixed) {
+                eprintln!("could not save {}: {e}", path.display());
+            }
+        }
+        // A bar that had to move to another edge is written down too, so the
+        // file says where the bar is.
+        for (i, bar) in cfg.bars.iter().enumerate() {
+            if before.get(i) != Some(&bar.panel.edge) {
+                let value = toml_string(bar.panel.edge.word());
+                if let Err(e) = set_bar_key(path, i, "panel", "edge", &value) {
+                    eprintln!("could not save the edge of bar {i}: {e}");
+                }
+            }
+        }
+        Ok(cfg)
+    }
+
+    /// An edge that no bar uses yet, in the order a new bar tries them.
+    pub fn free_edge(&self) -> Option<Edge> {
+        [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right]
+            .into_iter()
+            .find(|e| !self.bars.iter().any(|b| b.panel.edge == *e))
+    }
+
+    fn validate(&mut self) {
+        // A file always has a bar, so the program has something to show.
+        if self.bars.is_empty() {
+            self.bars.push(BarCfg::default());
+        }
+        // One bar per edge: two bars on one edge would sit on top of each
+        // other. The first bar keeps its edge; a later one moves to a free
+        // edge.
+        let mut taken: Vec<Edge> = Vec::new();
+        for bar in &mut self.bars {
+            if taken.contains(&bar.panel.edge) {
+                if let Some(free) = [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right]
+                    .into_iter()
+                    .find(|e| !taken.contains(e))
+                {
+                    bar.panel.edge = free;
+                }
+            }
+            if !taken.contains(&bar.panel.edge) {
+                taken.push(bar.panel.edge);
+            }
+        }
+        for bar in &mut self.bars {
+            bar.validate();
+        }
+        // One set of lists for the whole program: every bar's launcher gets the
+        // shared pins, categories and moves, and every task list gets the same
+        // pins. The bar keeps its own `max_rows`, which is only how tall the
+        // app list is.
+        for bar in &mut self.bars {
+            bar.launcher.pinned = self.launcher.pinned.clone();
+            bar.launcher.categories = self.launcher.categories.clone();
+            bar.launcher.moves = self.launcher.moves.clone();
+            bar.tasks.pinned = self.task_pins.pinned.clone();
+            bar.tray.order = self.tray.order.clone();
+            bar.tray.hidden = self.tray.hidden.clone();
+        }
+    }
+
+    /// The first bar. The parts of the program that are not bar aware yet use
+    /// it.
+    pub fn bar(&self) -> &BarCfg {
+        static FALLBACK: OnceLock<BarCfg> = OnceLock::new();
+        self.bars
+            .first()
+            .unwrap_or_else(|| FALLBACK.get_or_init(BarCfg::default))
+    }
+}
+
+/// Code that is not bar aware yet reads the first bar's settings as if they
+/// were the whole config.
+impl std::ops::Deref for Config {
+    type Target = BarCfg;
+
+    fn deref(&self) -> &BarCfg {
+        self.bar()
+    }
+}
+
+impl std::ops::DerefMut for Config {
+    fn deref_mut(&mut self) -> &mut BarCfg {
+        if self.bars.is_empty() {
+            self.bars.push(BarCfg::default());
+        }
+        &mut self.bars[0]
+    }
+}
+
 /// Quote a string for the config file.
 fn toml_string(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
@@ -402,37 +653,92 @@ fn toml_string(s: &str) -> String {
     out
 }
 
-/// Replace one value inside `[section]`, and keep the rest of the file
-/// (comments, other tables) exactly as it is. `value` is written as it is, so
-/// a string keeps its quotes. The settings window uses this.
-pub fn set_value(path: &Path, section: &str, key: &str, value: &str) -> Result<(), String> {
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
-    let header = format!("[{section}]");
-    let line = format!("{key} = {value}");
-    let mut lines: Vec<String> = text.lines().map(|l| l.to_string()).collect();
-
-    let Some(start) = lines.iter().position(|l| l.trim() == header) else {
-        // No such section yet: add one at the end.
-        let mut out = text;
-        if !out.ends_with('\n') {
-            out.push_str(newline);
-        }
-        out.push_str(newline);
-        out.push_str(&header);
-        out.push_str(newline);
-        out.push_str(&line);
-        out.push_str(newline);
-        return std::fs::write(path, out).map_err(|e| e.to_string());
-    };
-
-    let end = lines
+/// The line range of one bar in the file: from its `[[bar]]` header to the line
+/// before the next bar's header, or the end of the file.
+fn bar_block(lines: &[String], index: usize) -> Option<(usize, usize)> {
+    let headers: Vec<usize> = lines
         .iter()
         .enumerate()
-        .skip(start + 1)
-        .find(|(_, l)| l.trim_start().starts_with('['))
+        .filter(|(_, l)| l.trim() == "[[bar]]")
         .map(|(i, _)| i)
-        .unwrap_or(lines.len());
+        .collect();
+    let start = *headers.get(index)?;
+    let end = headers.get(index + 1).copied().unwrap_or(lines.len());
+    Some((start, end))
+}
+
+fn join_lines(lines: &[String], newline: &str) -> String {
+    let mut out = lines.join(newline);
+    out.push_str(newline);
+    out
+}
+
+/// Replace one value of one bar: a key of the bar's own table when `table` is
+/// empty, or a key of one of its sub-tables ("tasks", "launcher", ...). The
+/// rest of the file (comments, other bars) stays as it is. `value` is written
+/// as it is, so a string keeps its quotes.
+fn set_bar_key(
+    path: &Path,
+    index: usize,
+    table: &str,
+    key: &str,
+    value: &str,
+) -> Result<(), String> {
+    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let new = set_bar_key_in(&old, index, table, key, value)?;
+    write_config(path, &old, new)
+}
+
+/// The text work of `set_bar_key`, so several keys can be set before the file
+/// is written once.
+fn set_bar_key_in(
+    text: &str,
+    index: usize,
+    table: &str,
+    key: &str,
+    value: &str,
+) -> Result<String, String> {
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut lines: Vec<String> = text.lines().map(|l| l.to_string()).collect();
+    let (bs, be) =
+        bar_block(&lines, index).ok_or_else(|| format!("the config file has no bar {index}"))?;
+    let line = format!("{key} = {value}");
+
+    // Where the keys of this table are. The bar's own keys end at its first
+    // sub-table; a sub-table ends at the next table.
+    let (start, end) = if table.is_empty() {
+        let end = lines[bs + 1..be]
+            .iter()
+            .position(|l| l.trim_start().starts_with('['))
+            .map(|i| bs + 1 + i)
+            .unwrap_or(be);
+        (bs, end)
+    } else {
+        let header = format!("[bar.{table}]");
+        match lines[bs..be].iter().position(|l| l.trim() == header) {
+            Some(i) => {
+                let start = bs + i;
+                let end = lines[start + 1..be]
+                    .iter()
+                    .position(|l| l.trim_start().starts_with('['))
+                    .map(|j| start + 1 + j)
+                    .unwrap_or(be);
+                (start, end)
+            }
+            None => {
+                // The bar has no such table yet: add it after its modules.
+                let mut out = lines.clone();
+                let mut at = be;
+                while at > bs + 1 && out[at - 1].trim().is_empty() {
+                    at -= 1;
+                }
+                out.insert(at, String::new());
+                out.insert(at + 1, header);
+                out.insert(at + 2, line);
+                return Ok(join_lines(&out, newline));
+            }
+        }
+    };
 
     let found = lines[start + 1..end]
         .iter()
@@ -443,109 +749,752 @@ pub fn set_value(path: &Path, section: &str, key: &str, value: &str) -> Result<(
         .map(|i| start + 1 + i);
 
     match found {
-        Some(i) => lines[i] = line,
+        Some(i) => {
+            // An array can span several lines; find where it closes.
+            let mut last = i;
+            if value.starts_with('[') {
+                let mut depth = 0i32;
+                for (j, l) in lines.iter().enumerate().skip(i) {
+                    for c in l.chars() {
+                        match c {
+                            '[' => depth += 1,
+                            ']' => depth -= 1,
+                            _ => {}
+                        }
+                    }
+                    last = j;
+                    if depth <= 0 {
+                        break;
+                    }
+                }
+            }
+            lines.splice(i..=last, [line]);
+        }
         None => lines.insert(start + 1, line),
     }
-
-    let mut out = String::new();
-    for l in &lines {
-        out.push_str(l);
-        out.push_str(newline);
-    }
-    std::fs::write(path, out).map_err(|e| e.to_string())
+    Ok(join_lines(&lines, newline))
 }
 
-/// Replace the `pinned` list inside `[section]`, and keep the rest of the file
-/// (comments, other tables) exactly as it is.
-pub fn set_pinned(path: &Path, section: &str, entries: &[String]) -> Result<(), String> {
-    set_list(path, section, "pinned", entries)
-}
-
-/// Replace one string list inside `[section]`, keeping the rest of the file.
-pub fn set_list(path: &Path, section: &str, key: &str, entries: &[String]) -> Result<(), String> {
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
-    let header = format!("[{section}]");
-    let value = format!(
-        "{key} = [{}]",
-        entries
-            .iter()
-            .map(|e| toml_string(e))
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
-    let mut lines: Vec<String> = text.lines().map(|l| l.to_string()).collect();
-
-    let Some(start) = lines.iter().position(|l| l.trim() == header) else {
-        // No section yet: add one at the end.
-        let mut out = text;
-        if !out.ends_with('\n') {
-            out.push_str(newline);
+/// Write the config file only when the new text still parses. If it does not,
+/// put the old text back and report the error: the bar must never read a file
+/// that its own settings window broke.
+fn write_config(path: &Path, old: &str, new: String) -> Result<(), String> {
+    match Config::parse(&new) {
+        Ok(_) => std::fs::write(path, new).map_err(|e| e.to_string()),
+        Err(e) => {
+            let _ = std::fs::write(path, old);
+            Err(format!("the new config does not parse: {e}"))
         }
-        out.push_str(newline);
-        out.push_str(&header);
-        out.push_str(newline);
-        out.push_str(&value);
-        out.push_str(newline);
-        return std::fs::write(path, out).map_err(|e| e.to_string());
+    }
+}
+
+/// Replace one value inside `[bar.section]` of the first bar, and keep the rest
+/// of the file exactly as it is. The bar's own options are in `panel`.
+pub fn set_value(
+    path: &Path,
+    bar: usize,
+    section: &str,
+    key: &str,
+    value: &str,
+) -> Result<(), String> {
+    set_bar_key(path, bar, section, key, value)
+}
+
+/// The config as the file holds it now. A quick series of changes builds on
+/// the file, not on the copy the bar loaded: the watcher can reload the bars
+/// between two of them.
+pub fn file_config() -> Config {
+    Config::load(&config_path()).unwrap_or_else(|_| crate::current_config())
+}
+
+/// Replace the pinned apps of the task list in the top-level `[task_pins]`
+/// table, keeping the rest of the file. Every bar's task list reads it.
+pub fn set_task_pins(path: &Path, entries: &[String]) -> Result<(), String> {
+    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let new = set_table_key(&old, "task_pins", "pinned", &list_literal(entries))?;
+    write_config(path, &old, new)
+}
+
+/// Replace several lists inside the top-level `[table]` with one write. The
+/// config watcher reloads the file after every write, so two writes would let a
+/// reload come between them and put the first list back (the tray's order and
+/// hidden list are saved together for this reason).
+pub fn set_shared_lists(
+    path: &Path,
+    table: &str,
+    lists: &[(&str, Vec<String>)],
+) -> Result<(), String> {
+    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let mut text = old.clone();
+    for (key, entries) in lists {
+        text = set_table_key(&text, table, key, &list_literal(entries))?;
+    }
+    write_config(path, &old, text)
+}
+
+/// Replace one list in the top-level `[launcher]` table, keeping the rest of
+/// the file. Every bar's launcher reads this list.
+pub fn set_launcher_list(path: &Path, key: &str, entries: &[String]) -> Result<(), String> {
+    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let new = set_table_key(&old, "launcher", key, &list_literal(entries))?;
+    write_config(path, &old, new)
+}
+
+/// Set one key inside the top-level `[table]` of the file, and add the table at
+/// the end when it is not there yet.
+fn set_table_key(text: &str, table: &str, key: &str, value: &str) -> Result<String, String> {
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut lines: Vec<String> = text.lines().map(|l| l.to_string()).collect();
+    let header = format!("[{table}]");
+    let line = format!("{key} = {value}");
+    let Some(start) = lines.iter().position(|l| l.trim() == header) else {
+        while lines.last().is_some_and(|l| l.trim().is_empty()) {
+            lines.pop();
+        }
+        lines.push(String::new());
+        lines.push(header);
+        lines.push(line);
+        lines.push(String::new());
+        return Ok(join_lines(&lines, newline));
     };
-
-    let end = lines
+    let end = lines[start + 1..]
         .iter()
-        .enumerate()
-        .skip(start + 1)
-        .find(|(_, l)| l.trim_start().starts_with('['))
-        .map(|(i, _)| i)
+        .position(|l| l.trim_start().starts_with('['))
+        .map(|i| start + 1 + i)
         .unwrap_or(lines.len());
-
-    let key_line = lines[start + 1..end]
+    let found = lines[start + 1..end]
         .iter()
         .position(|l| {
             let t = l.trim_start();
             t.starts_with(key) && t[key.len()..].trim_start().starts_with('=')
         })
         .map(|i| start + 1 + i);
-
-    match key_line {
-        Some(k) => {
-            // The array may span several lines; find where it closes.
-            let mut depth = 0i32;
-            let mut last = k;
-            for (i, l) in lines.iter().enumerate().skip(k) {
-                for c in l.chars() {
-                    match c {
-                        '[' => depth += 1,
-                        ']' => depth -= 1,
-                        _ => {}
+    match found {
+        Some(i) => {
+            // An array can span several lines; find where it closes.
+            let mut last = i;
+            if value.starts_with('[') {
+                let mut depth = 0i32;
+                for (j, l) in lines.iter().enumerate().skip(i) {
+                    for c in l.chars() {
+                        match c {
+                            '[' => depth += 1,
+                            ']' => depth -= 1,
+                            _ => {}
+                        }
+                    }
+                    last = j;
+                    if depth <= 0 {
+                        break;
                     }
                 }
-                last = i;
-                if depth <= 0 {
-                    break;
-                }
             }
-            lines.splice(k..=last, [value]);
+            lines.splice(i..=last, [line]);
         }
-        None => {
-            lines.insert(start + 1, value);
+        None => lines.insert(start + 1, line),
+    }
+    Ok(join_lines(&lines, newline))
+}
+
+/// Replace one string list inside `[section]`, keeping the rest of the file.
+pub fn set_list(
+    path: &Path,
+    bar: usize,
+    section: &str,
+    key: &str,
+    entries: &[String],
+) -> Result<(), String> {
+    let value = format!(
+        "[{}]",
+        entries
+            .iter()
+            .map(|e| toml_string(e))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    set_bar_key(path, bar, section, key, &value)
+}
+
+/// Replace the three `[[bar.layout.*]]` tables of the first bar, and keep the
+/// rest of the file as it is. Each entry is the module name and its size as the
+/// file writes it: `"48"`, or `"\"fill\""` for a fill item.
+pub fn set_layout(
+    path: &Path,
+    bar: usize,
+    start: &[(String, String)],
+    center: &[(String, String)],
+    end: &[(String, String)],
+) -> Result<(), String> {
+    set_bar_layout(path, bar, start, center, end)
+}
+
+/// Append a new bar at the end of the file: a launcher, a clock and a gear, so
+/// it is useful and the settings window can always be reached. The caller picks
+/// an edge that no other bar uses.
+pub fn add_bar(path: &Path, name: &str, edge: Edge) -> Result<(), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let old = text.clone();
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut out = text;
+    if !out.ends_with('\n') {
+        out.push_str(newline);
+    }
+    out.push_str(newline);
+    for line in [
+        "[[bar]]".to_string(),
+        String::new(),
+        "[bar.panel]".to_string(),
+        format!("name = {}", toml_string(name)),
+        format!("edge = {}", toml_string(edge.word())),
+        String::new(),
+        "[[bar.layout.start]]".to_string(),
+        "module = \"launcher\"".to_string(),
+        "size = 48".to_string(),
+        String::new(),
+        "[[bar.layout.end]]".to_string(),
+        "module = \"clock\"".to_string(),
+        "size = 90".to_string(),
+        String::new(),
+        "[[bar.layout.end]]".to_string(),
+        "module = \"system\"".to_string(),
+        "size = 36".to_string(),
+    ] {
+        out.push_str(&line);
+        out.push_str(newline);
+    }
+    write_config(path, &old, out)
+}
+
+/// Remove one bar from the file. The last bar stays: the program must always
+/// have a bar to show.
+pub fn remove_bar(path: &Path, index: usize) -> Result<(), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let old = text.clone();
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut lines: Vec<String> = text.lines().map(|l| l.to_string()).collect();
+    let bars = lines.iter().filter(|l| l.trim() == "[[bar]]").count();
+    if bars <= 1 {
+        return Err("the last bar stays".to_string());
+    }
+    let (start, end) =
+        bar_block(&lines, index).ok_or_else(|| format!("the config file has no bar {index}"))?;
+    lines.drain(start..end);
+    // A bar that is now last can leave an empty gap at the end of the file.
+    while lines.len() > 1 && lines.last().is_some_and(|l| l.trim().is_empty()) {
+        lines.pop();
+    }
+    write_config(path, &old, join_lines(&lines, newline))
+}
+
+/// The layout tables of one bar, in the shape the file writes them.
+fn set_bar_layout(
+    path: &Path,
+    index: usize,
+    start: &[(String, String)],
+    center: &[(String, String)],
+    end: &[(String, String)],
+) -> Result<(), String> {
+    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let new = set_bar_layout_in(&old, index, start, center, end)?;
+    write_config(path, &old, new)
+}
+
+/// The text work of `set_bar_layout`, so a copy can write the modules and the
+/// bar's options together.
+fn set_bar_layout_in(
+    text: &str,
+    index: usize,
+    start: &[(String, String)],
+    center: &[(String, String)],
+    end: &[(String, String)],
+) -> Result<String, String> {
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut lines: Vec<String> = text.lines().map(|l| l.to_string()).collect();
+    let (bs, be) =
+        bar_block(&lines, index).ok_or_else(|| format!("the config file has no bar {index}"))?;
+
+    // Each module is a table of its own: TOML has no list of tables under one
+    // header, so two modules under one header would be a duplicate key.
+    let mut tables = vec![
+        String::new(),
+        "# Modules are placed in three regions. size is logical pixels or \"fill\".".to_string(),
+        "# A \"fill\" item in the center region takes all space between start and end.".to_string(),
+    ];
+    for (name, items) in [("start", start), ("center", center), ("end", end)] {
+        for (module, size) in items {
+            tables.push(String::new());
+            tables.push(format!("[[bar.layout.{name}]]"));
+            tables.push(format!("module = \"{module}\""));
+            tables.push(format!("size = {size}"));
         }
     }
 
-    let mut out = lines.join(newline);
-    out.push_str(newline);
-    std::fs::write(path, out).map_err(|e| e.to_string())
+    let first = lines[bs..be]
+        .iter()
+        .position(|l| l.trim_start().starts_with("[[bar.layout."))
+        .map(|i| bs + i);
+    let last = lines[bs..be]
+        .iter()
+        .rposition(|l| l.trim_start().starts_with("[[bar.layout."))
+        .map(|i| bs + i);
+    match (first, last) {
+        (Some(f), Some(l)) => {
+            // The empty and comment lines above the first table belong to the
+            // block, so the new block replaces them instead of adding to them.
+            let mut from = f;
+            while from > bs + 1 {
+                let t = lines[from - 1].trim_start();
+                if t.is_empty() || t.starts_with('#') {
+                    from -= 1;
+                } else {
+                    break;
+                }
+            }
+            let mut to = l + 1;
+            while to < be && !lines[to].trim_start().starts_with('[') {
+                to += 1;
+            }
+            lines.splice(from..to, tables);
+        }
+        _ => {
+            // No modules yet: put them between the bar's keys and its tables.
+            let at = lines[bs + 1..be]
+                .iter()
+                .position(|l| l.trim_start().starts_with('['))
+                .map(|i| bs + 1 + i)
+                .unwrap_or(be);
+            lines.splice(at..at, tables);
+        }
+    }
+    Ok(join_lines(&lines, newline))
 }
 
-/// Add `format` to a `[clock]` section that lacks it, and keep the old
-/// `use_24h` choice. Returns `None` when nothing needs to change.
+/// Copy bar `from` onto bar `to`: its modules and where they sit, and every
+/// setting that makes it look the way it does (mode, thickness, dock margin and
+/// limit, padding, spacing, colours, font, the taskbar mode). The edge stays:
+/// that is where the bar is, and no two bars may share it. The name stays too,
+/// so the sidebar can tell the bars apart. The tray works on one bar only, so it
+/// is left out of the copy: `true` says that happened.
+pub fn copy_bar(path: &Path, from: usize, to: usize) -> Result<bool, String> {
+    if from == to {
+        return Ok(false);
+    }
+    let cfg = Config::load(path)?;
+    let src = cfg
+        .bars
+        .get(from)
+        .ok_or_else(|| format!("the config file has no bar {from}"))?;
+    let (start, center, end) = layout_tables(src);
+    let mut tray = false;
+    let mut without_tray = |list: Vec<(String, String)>| -> Vec<(String, String)> {
+        list.into_iter()
+            .filter(|(name, _)| {
+                if name == "tray" {
+                    tray = true;
+                    false
+                } else {
+                    true
+                }
+            })
+            .collect()
+    };
+    let start = without_tray(start);
+    let center = without_tray(center);
+    let end = without_tray(end);
+
+    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let mut text = old.clone();
+    let p = &src.panel;
+    let mode = match p.mode {
+        Mode::Full => "full",
+        Mode::Dock => "dock",
+    };
+    let taskbar = match p.hide_native_taskbar {
+        TaskbarMode::Off => "off",
+        TaskbarMode::Autohide => "autohide",
+        TaskbarMode::Full => "full",
+    };
+    let values = [
+        ("mode", toml_string(mode)),
+        ("autohide", p.autohide.to_string()),
+        ("thickness", p.thickness.to_string()),
+        ("dock_max_length", p.dock_max_length.to_string()),
+        ("dock_margin", p.dock_margin.to_string()),
+        ("padding", p.padding.to_string()),
+        ("spacing", p.spacing.to_string()),
+        ("background", toml_string(&p.background)),
+        ("text_color", toml_string(&p.text_color)),
+        ("font", toml_string(&p.font)),
+        ("hide_native_taskbar", toml_string(taskbar)),
+    ];
+    for (key, value) in values {
+        text = set_bar_key_in(&text, to, "panel", key, &value)?;
+    }
+    // The modules' own options too, so the copy is the same bar in every way
+    // that shows. The launcher's and the task list's pin lists are shared by
+    // the whole program, so only the per-bar options of a module are here.
+    let clock = if src.clock.format.is_24h() {
+        "24h"
+    } else {
+        "12h"
+    };
+    let text_mode = match src.tasks.text {
+        TasksText::Running => "running",
+        TasksText::Never => "never",
+    };
+    let modules = [
+        ("clock", "format", toml_string(clock)),
+        ("tasks", "text", toml_string(text_mode)),
+        ("tasks", "spacing", src.tasks.spacing.to_string()),
+        ("tasks", "order", list_literal(&src.tasks.order)),
+        ("launcher", "max_rows", src.launcher.max_rows.to_string()),
+    ];
+    for (table, key, value) in modules {
+        text = set_bar_key_in(&text, to, table, key, &value)?;
+    }
+    text = set_bar_layout_in(&text, to, &start, &center, &end)?;
+    write_config(path, &old, text)?;
+    Ok(tray)
+}
+
+/// One bar's layout, in the shape the file writes it.
+fn layout_tables(
+    bar: &BarCfg,
+) -> (
+    Vec<(String, String)>,
+    Vec<(String, String)>,
+    Vec<(String, String)>,
+) {
+    let conv = |items: &Vec<ItemCfg>| -> Vec<(String, String)> {
+        items
+            .iter()
+            .map(|item| (item.module.clone(), size_literal(item)))
+            .collect()
+    };
+    (
+        conv(&bar.layout.start),
+        conv(&bar.layout.center),
+        conv(&bar.layout.end),
+    )
+}
+
+/// A module's size as the config file writes it.
+fn size_literal(item: &ItemCfg) -> String {
+    match &item.size {
+        Some(SizeSpec::Px(v)) => v.to_string(),
+        Some(SizeSpec::Keyword(k)) => toml_string(k),
+        None => "48".to_string(),
+    }
+}
+
+/// An older build copied the two comment lines above the module tables on
+/// every layout save. Keep the first copy and drop the repeats. Returns `None`
+/// when there is nothing to remove.
+fn tidy_layout_comments(text: &str) -> Option<String> {
+    const LINES: [&str; 2] = [
+        "# Modules are placed in three regions. size is logical pixels or \"fill\".",
+        "# A \"fill\" item in the center region takes all space between start and end.",
+    ];
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut out: Vec<String> = Vec::new();
+    let mut changed = false;
+    for line in text.lines() {
+        let known = LINES.iter().any(|l| line.trim() == *l);
+        if known && out.iter().any(|l| l.trim() == line.trim()) {
+            changed = true;
+            continue;
+        }
+        out.push(line.to_string());
+    }
+    if !changed {
+        return None;
+    }
+    Some(join_lines(&out, newline))
+}
+
+/// Old files hold one bar in `[panel]` and its modules in `[[layout.*]]`,
+/// `[tasks]` and the like. Open a `[[bar]]` table and give those sections its
+/// headers, and keep every comment and value.
+fn upgrade_to_bars(text: &str) -> Option<String> {
+    let has_bar = text.lines().any(|l| l.trim() == "[[bar]]");
+    let has_old = text.lines().any(|l| {
+        matches!(
+            l.trim(),
+            "[panel]"
+                | "[[layout.start]]"
+                | "[[layout.center]]"
+                | "[[layout.end]]"
+                | "[tasks]"
+                | "[tray]"
+                | "[clock]"
+        )
+    });
+    if has_bar || !has_old {
+        return None;
+    }
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut out: Vec<String> = Vec::new();
+    // The bar table must open before any of its own tables.
+    let mut opened = false;
+    for line in text.lines() {
+        let header = match line.trim() {
+            "[panel]" => Some("[bar.panel]".to_string()),
+            "[[layout.start]]" => Some("[[bar.layout.start]]".to_string()),
+            "[[layout.center]]" => Some("[[bar.layout.center]]".to_string()),
+            "[[layout.end]]" => Some("[[bar.layout.end]]".to_string()),
+            "[tasks]" => Some("[bar.tasks]".to_string()),
+            "[tray]" => Some("[bar.tray]".to_string()),
+            "[clock]" => Some("[bar.clock]".to_string()),
+            _ => None,
+        };
+        if header.is_some() && !opened {
+            opened = true;
+            out.push("[[bar]]".to_string());
+            out.push(String::new());
+        }
+        out.push(header.unwrap_or_else(|| line.to_string()));
+    }
+    Some(join_lines(&out, newline))
+}
+
+/// The launcher's pins, categories and app moves, and the task list's pins,
+/// belong to the program, not to one bar. A file that keeps them in its bar
+/// tables gets top-level `[launcher]` and `[task_pins]` tables with every bar's
+/// entries, and the bar tables are emptied so the values are not read twice.
+/// Returns `None` once the file has both tables.
+fn upgrade_shared_lists(text: &str) -> Option<String> {
+    let has = |header: &str| text.lines().any(|l| l.trim() == header);
+    let has_tray = has("[tray]");
+    let (has_launcher, has_pins) = (has("[launcher]"), has("[task_pins]"));
+    if has_launcher && has_pins && has_tray {
+        return None;
+    }
+    // The plain reader: this runs before the shared lists exist.
+    let cfg = parse_toml(text).ok()?;
+
+    let mut launcher_pinned: Vec<String> = Vec::new();
+    let mut categories: Vec<String> = Vec::new();
+    let mut moves: Vec<String> = Vec::new();
+    let mut task_pins: Vec<String> = Vec::new();
+    if has_launcher {
+        // The table is there already: the bars read it, so it says what is
+        // shared.
+        launcher_pinned = cfg.launcher.pinned.clone();
+        categories = cfg.launcher.categories.clone();
+        moves = cfg.launcher.moves.clone();
+    } else {
+        for bar in &cfg.bars {
+            add_unique(&mut launcher_pinned, &bar.launcher.pinned);
+            add_unique(&mut categories, &bar.launcher.categories);
+            add_unique(&mut moves, &bar.launcher.moves);
+        }
+    }
+    if has_pins {
+        task_pins = cfg.task_pins.pinned.clone();
+    } else {
+        for bar in &cfg.bars {
+            add_unique(&mut task_pins, &bar.tasks.pinned);
+        }
+    }
+    let mut tray_order: Vec<String> = Vec::new();
+    let mut tray_hidden: Vec<String> = Vec::new();
+    if has_tray {
+        tray_order = cfg.tray.order.clone();
+        tray_hidden = cfg.tray.hidden.clone();
+    } else {
+        for bar in &cfg.bars {
+            add_unique(&mut tray_order, &bar.tray.order);
+            add_unique(&mut tray_hidden, &bar.tray.hidden);
+        }
+    }
+    let launcher_empty = launcher_pinned.is_empty() && categories.is_empty() && moves.is_empty();
+    let tray_empty = tray_order.is_empty() && tray_hidden.is_empty();
+    if (has_launcher || launcher_empty)
+        && (has_pins || task_pins.is_empty())
+        && (has_tray || tray_empty)
+    {
+        return None;
+    }
+
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut out = text.to_string();
+    if !out.ends_with(newline) {
+        out.push_str(newline);
+    }
+    // An absolute header: even at the end of the file it is a table of the
+    // whole file, not of the last bar.
+    let mut lines: Vec<String> = Vec::new();
+    if !has_launcher {
+        lines.push(String::new());
+        lines.push("# The launcher's own lists, shared by every bar's launcher.".to_string());
+        lines.push("[launcher]".to_string());
+        lines.push(format!("pinned = {}", list_literal(&launcher_pinned)));
+        lines.push(format!("categories = {}", list_literal(&categories)));
+        lines.push(format!("moves = {}", list_literal(&moves)));
+    }
+    if !has_pins {
+        lines.push(String::new());
+        lines.push("# The task list's pins, shared by every bar's task list.".to_string());
+        lines.push("[task_pins]".to_string());
+        lines.push(format!("pinned = {}", list_literal(&task_pins)));
+    }
+    if !has_tray {
+        lines.push(String::new());
+        lines.push("# The tray's order and hidden icons, shared by the whole program.".to_string());
+        lines.push("[tray]".to_string());
+        lines.push(format!("order = {}", list_literal(&tray_order)));
+        lines.push(format!("hidden = {}", list_literal(&tray_hidden)));
+    }
+    for line in lines {
+        out.push_str(&line);
+        out.push_str(newline);
+    }
+    // The old lists would come back if an older build read this file.
+    for (i, bar) in cfg.bars.iter().enumerate() {
+        if !has_launcher {
+            for (key, empty) in [
+                ("pinned", bar.launcher.pinned.is_empty()),
+                ("categories", bar.launcher.categories.is_empty()),
+                ("moves", bar.launcher.moves.is_empty()),
+            ] {
+                if empty {
+                    continue;
+                }
+                out = set_bar_key_in(&out, i, "launcher", key, "[]").ok()?;
+            }
+        }
+        if !has_pins && !bar.tasks.pinned.is_empty() {
+            out = set_bar_key_in(&out, i, "tasks", "pinned", "[]").ok()?;
+        }
+        if !has_tray {
+            for (key, empty) in [
+                ("order", bar.tray.order.is_empty()),
+                ("hidden", bar.tray.hidden.is_empty()),
+            ] {
+                if empty {
+                    continue;
+                }
+                out = set_bar_key_in(&out, i, "tray", key, "[]").ok()?;
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Read the text as TOML, with no repairs.
+fn parse_toml(text: &str) -> Result<Config, String> {
+    toml::from_str(text).map_err(|e| e.to_string())
+}
+
+/// Add each entry that `to` does not have yet, in order.
+fn add_unique(to: &mut Vec<String>, from: &[String]) {
+    for entry in from {
+        if !to.iter().any(|e| e == entry) {
+            to.push(entry.clone());
+        }
+    }
+}
+
+/// A string list as the config file writes it.
+fn list_literal(entries: &[String]) -> String {
+    format!(
+        "[{}]",
+        entries
+            .iter()
+            .map(|e| toml_string(e))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
+}
+
+/// A file that an older build partly upgraded can keep a bare `[clock]`,
+/// `[tasks]`, `[tray]` or `[launcher]` table after its `[[bar]]` table. TOML
+/// reads that as a table of the whole file, so the bar never sees the setting,
+/// and a save that later puts a `[bar.*]` table there may not read back. Give
+/// such a table the header of the bar it sits in. A table that the bar already
+/// has is left alone, so no key is written twice.
+fn repair_stray_tables(text: &str) -> Option<String> {
+    // "launcher" and "tray" are not here: a top-level `[launcher]` or `[tray]`
+    // is now a table the whole program shares, not a table of the bar.
+    const NAMES: [&str; 2] = ["clock", "tasks"];
+    if !text.lines().any(|l| l.trim() == "[[bar]]") {
+        return None;
+    }
+    let has = |header: &str| text.lines().any(|l| l.trim() == header);
+    let fix: Vec<&str> = NAMES
+        .into_iter()
+        .filter(|n| has(&format!("[{n}]")) && !has(&format!("[bar.{n}]")))
+        .collect();
+    if fix.is_empty() {
+        return None;
+    }
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut out: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let t = line.trim();
+        match fix.iter().find(|n| t == format!("[{n}]")) {
+            Some(n) => out.push(format!("[bar.{n}]")),
+            None => out.push(line.to_string()),
+        }
+    }
+    Some(join_lines(&out, newline))
+}
+
+/// Split a `[[layout.*]]` table that holds more than one module into one table
+/// per module. Returns `None` when the file has nothing to repair.
+fn repair_layout(text: &str) -> Option<String> {
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut out: Vec<String> = Vec::new();
+    // The layout table we are in, and whether it already holds a module.
+    let mut table: Option<String> = None;
+    let mut seen = false;
+    let mut changed = false;
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with('[') {
+            table = if t.starts_with("[[layout.") {
+                Some(t.to_string())
+            } else {
+                None
+            };
+            seen = false;
+            out.push(line.to_string());
+            continue;
+        }
+        if table.is_some() && t.starts_with("module") && t.contains('=') {
+            if seen {
+                if let Some(header) = &table {
+                    out.push(header.clone());
+                    changed = true;
+                }
+            }
+            seen = true;
+        }
+        out.push(line.to_string());
+    }
+    if !changed {
+        return None;
+    }
+    let mut fixed = out.join(newline);
+    fixed.push_str(newline);
+    Some(fixed)
+}
+
+/// Add `format` to the clock section that lacks it, and keep the old `use_24h`
+/// choice. Returns `None` when nothing needs to change. An old single-bar file
+/// has `[clock]`; a file with bars needs `[bar.clock]` for its first bar.
 fn upgrade_clock_format(text: &str) -> Option<String> {
     let mut in_clock = false;
     let mut has_format = false;
     let mut old_24h = false;
+    let mut has_table = false;
+    let mut has_bar_table = false;
     for line in text.lines() {
         let t = line.trim();
         if t.starts_with('[') {
-            in_clock = t == "[clock]";
+            in_clock = t == "[clock]" || t == "[bar.clock]";
+            has_table |= in_clock;
+            has_bar_table |= t == "[bar.clock]";
             continue;
         }
         if !in_clock {
@@ -563,17 +1512,34 @@ fn upgrade_clock_format(text: &str) -> Option<String> {
     }
     let face = if old_24h { "24h" } else { "12h" };
     let line = format!("# Clock face: \"12h\" (with am/pm) or \"24h\".\nformat = \"{face}\"");
-    match text.find("[clock]") {
-        Some(at) => {
-            let mut out = String::with_capacity(text.len() + line.len() + 2);
-            out.push_str(&text[..at]);
-            out.push_str("[clock]\n");
-            out.push_str(&line);
-            out.push_str(&text[at + "[clock]".len()..]);
-            Some(out)
-        }
-        None => Some(format!("{text}\n[clock]\n{line}\n")),
+    if has_table {
+        // The table is there and only the key is missing.
+        let header = if has_bar_table {
+            "[bar.clock]"
+        } else {
+            "[clock]"
+        };
+        let at = text.find(header)?;
+        let end = at + header.len();
+        let mut out = String::with_capacity(text.len() + line.len() + 2);
+        out.push_str(&text[..end]);
+        out.push('\n');
+        out.push_str(&line);
+        out.push_str(&text[end..]);
+        return Some(out);
     }
+    // A file with bars: the first bar gets a clock table of its own.
+    if let Some(at) = text.find("[[bar]]") {
+        let end = at + "[[bar]]".len();
+        let mut out = String::with_capacity(text.len() + line.len() + 16);
+        out.push_str(&text[..end]);
+        out.push_str("\n\n[bar.clock]\n");
+        out.push_str(&line);
+        out.push_str(&text[end..]);
+        return Some(out);
+    }
+    // An old single-bar file: the upgrade to bars renames this header.
+    Some(format!("{text}\n[clock]\n{line}\n"))
 }
 
 /// "#RRGGBB" -> (r, g, b)
@@ -586,9 +1552,34 @@ pub fn parse_color(s: &str) -> Option<(u8, u8, u8)> {
     Some(((v >> 16) as u8, (v >> 8) as u8, v as u8))
 }
 
+/// The folders of older builds, newest first, under the old names of the
+/// program. Their files are taken over once, so the bars and their settings are
+/// not lost.
+const OLD_DIRS: [&str; 2] = ["edgewright", "plasma-panel"];
+
 pub fn config_dir() -> PathBuf {
     match std::env::var_os("APPDATA") {
-        Some(appdata) => PathBuf::from(appdata).join("plasma-panel"),
+        Some(appdata) => {
+            let dir = PathBuf::from(&appdata).join("officiumsera");
+            if !dir.exists() {
+                let old = OLD_DIRS
+                    .into_iter()
+                    .map(|name| PathBuf::from(&appdata).join(name))
+                    .find(|p| p.is_dir());
+                if let Some(old) = old {
+                    let _ = std::fs::create_dir_all(&dir);
+                    if let Ok(entries) = std::fs::read_dir(&old) {
+                        for entry in entries.flatten() {
+                            let to = dir.join(entry.file_name());
+                            if !to.exists() {
+                                let _ = std::fs::copy(entry.path(), to);
+                            }
+                        }
+                    }
+                }
+            }
+            dir
+        }
         None => PathBuf::from("."),
     }
 }
@@ -626,26 +1617,27 @@ mod tests {
         assert_eq!(c.panel.dock_max_length, 0);
         assert_eq!(c.panel.text_color, "#FFFFFF");
         assert_eq!(c.panel.font, "Segoe UI");
+        assert_eq!(c.panel.name, "Bar 1");
     }
 
     #[test]
-    fn a_dock_is_never_shorter_than_its_modules() {
-        // Default layout: 294 px of start and end modules, 16 px of padding,
-        // 6 px between 5 items, and 100 px for task buttons.
+    fn a_dock_needs_the_length_of_its_modules() {
+        // Default layout: 48 + 120 + 90 + 36 px of modules, a fill item that
+        // counts as one button, 16 px of padding and 4 gaps of 6 px.
         let c = Config::builtin();
-        assert_eq!(c.least_dock_length(), 440);
-        let mut c = Config::builtin();
-        c.panel.dock_length = 100;
-        c.validate();
-        assert_eq!(c.panel.dock_length, 440);
+        assert_eq!(c.content_length(96), 382);
+        // The same layout at 150% is 1.5 times as long.
+        assert_eq!(c.content_length(144), 573);
     }
 
     #[test]
-    fn the_largest_length_is_not_below_the_smallest() {
-        let c = Config::parse("[panel]\ndock_length = 900\ndock_max_length = 500\n").unwrap();
-        assert_eq!(c.panel.dock_max_length, 900);
-        // 0 still means "no limit", so it stays 0.
-        let c = Config::parse("[panel]\ndock_length = 900\ndock_max_length = 0\n").unwrap();
+    fn a_dock_limit_of_zero_means_no_limit_of_its_own() {
+        let c = Config::parse("[panel]\ndock_max_length = 500\n").unwrap();
+        assert_eq!(c.panel.dock_max_length, 500);
+        let c = Config::parse("[panel]\ndock_max_length = 0\n").unwrap();
+        assert_eq!(c.panel.dock_max_length, 0);
+        // An old file with the retired dock minimum still parses.
+        let c = Config::parse("[panel]\ndock_length = 900\n").unwrap();
         assert_eq!(c.panel.dock_max_length, 0);
     }
 
@@ -658,9 +1650,20 @@ mod tests {
 
     #[test]
     fn the_default_file_explains_the_dock_limit() {
-        // The key is there, at 0, with the note that 0 is the largest size.
+        // The key is there, at 0, with the note that 0 is one third.
         assert!(DEFAULT_CONFIG.contains("dock_max_length = 0"));
-        assert!(DEFAULT_CONFIG.contains("0 = the whole screen edge"));
+        assert!(DEFAULT_CONFIG.contains("0 = one third of the edge"));
+        // The dock minimum is gone.
+        assert!(!DEFAULT_CONFIG.contains("dock_length"));
+        assert!(DEFAULT_CONFIG.contains("autohide = false"));
+    }
+
+    #[test]
+    fn a_bar_can_hide_by_itself() {
+        let c = Config::parse("[panel]\nautohide = true\n").unwrap();
+        assert!(c.panel.autohide);
+        let c = Config::parse("[panel]\n").unwrap();
+        assert!(!c.panel.autohide);
     }
 
     #[test]
@@ -757,13 +1760,13 @@ moves = [\"Steam = Games\"]
     #[test]
     fn set_value_keeps_the_rest_of_the_file() {
         let path = temp_config(
-            "plasma_test_value1.toml",
-            "[panel]\n# a comment\nedge = \"top\"\nthickness = 48\n\n[clock]\nformat = \"24h\"\n",
+            "officiumsera_test_value1.toml",
+            "[[bar]]\n\n[bar.panel]\n# a comment\nedge = \"top\"\nthickness = 48\n\n[bar.clock]\nformat = \"24h\"\n",
         );
-        set_value(&path, "panel", "edge", "\"left\"").unwrap();
-        set_value(&path, "panel", "thickness", "60").unwrap();
+        set_value(&path, 0, "panel", "edge", "\"left\"").unwrap();
+        set_value(&path, 0, "panel", "thickness", "60").unwrap();
         // A key that is not there yet goes at the start of its section.
-        set_value(&path, "panel", "padding", "12").unwrap();
+        set_value(&path, 0, "panel", "padding", "12").unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("# a comment"), "comment kept: {text}");
         assert!(text.contains("format = \"24h\""), "other section kept");
@@ -776,17 +1779,59 @@ moves = [\"Steam = Games\"]
     }
 
     #[test]
+    fn one_table_per_module_is_repaired() {
+        // What a broken build wrote: three modules under one header.
+        let broken = "[panel]\nedge = \"bottom\"\n\n# Modules\n[[layout.end]]\nmodule = \"tray\"\nsize = 120\nmodule = \"clock\"\nsize = 90\nmodule = \"system\"\nsize = 36\n";
+        assert!(Config::parse(broken).is_err(), "this file does not parse");
+        let fixed = repair_layout(broken).unwrap();
+        let c = Config::parse(&fixed).unwrap();
+        assert_eq!(c.layout.end.len(), 3);
+        assert_eq!(c.layout.end[1].module, "clock");
+        assert_eq!(c.layout.end[2].resolved_size(), Size::Fixed(36));
+        // A good file is left alone.
+        assert!(repair_layout(&fixed).is_none());
+        assert!(repair_layout("[panel]\nedge = \"top\"\n").is_none());
+    }
+
+    #[test]
+    fn set_layout_replaces_the_module_tables() {
+        let path = temp_config(
+            "officiumsera_test_layout1.toml",
+            "[[bar]]\n\n[bar.panel]\n# keep me\nedge = \"top\"\n\n# Modules\n[[bar.layout.start]]\nmodule = \"launcher\"\nsize = 48\n\n[[bar.layout.end]]\nmodule = \"clock\"\nsize = 90\n\n[bar.tasks]\npinned = []\n",
+        );
+        set_layout(
+            &path,
+            0,
+            &[],
+            &[("tasks".to_string(), "\"fill\"".to_string())],
+            &[("clock".to_string(), "90".to_string())],
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("# keep me"), "comment kept: {text}");
+        assert!(text.contains("[bar.tasks]"), "other table kept: {text}");
+        assert!(!text.contains("launcher"), "old module gone: {text}");
+        let c = Config::parse(&text).unwrap();
+        assert!(c.layout.start.is_empty());
+        assert_eq!(c.layout.center[0].module, "tasks");
+        assert_eq!(c.layout.center[0].resolved_size(), Size::Fill);
+        assert_eq!(c.layout.end[0].module, "clock");
+        assert_eq!(c.layout.end[0].resolved_size(), Size::Fixed(90));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn set_pinned_replaces_the_key() {
         let path = temp_config(
-            "plasma_test_pin1.toml",
-            "[tasks]\n# my comment\npinned = [\"a.exe\"]\n\n[launcher]\npinned = []\n",
+            "officiumsera_test_pin1.toml",
+            "[[bar]]\n\n[bar.tasks]\n# my comment\npinned = [\"a.exe\"]\n\n[bar.launcher]\npinned = []\n",
         );
-        set_pinned(&path, "tasks", &["C:\\x\\b.exe".to_string()]).unwrap();
+        set_list(&path, 0, "tasks", "pinned", &["C:\\x\\b.exe".to_string()]).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("# my comment"), "comment kept");
         assert!(text.contains("pinned = [\"C:\\\\x\\\\b.exe\"]"), "{text}");
         assert!(
-            text.contains("[launcher]\npinned = []"),
+            text.contains("[bar.launcher]\npinned = []"),
             "other section untouched"
         );
         let c = Config::parse(&text).unwrap();
@@ -796,8 +1841,11 @@ moves = [\"Steam = Games\"]
 
     #[test]
     fn set_pinned_adds_a_missing_section() {
-        let path = temp_config("plasma_test_pin2.toml", "[panel]\nedge = \"top\"\n");
-        set_pinned(&path, "tasks", &["notepad".to_string()]).unwrap();
+        let path = temp_config(
+            "officiumsera_test_pin2.toml",
+            "[[bar]]\n\n[bar.panel]\nedge = \"top\"\n",
+        );
+        set_list(&path, 0, "tasks", "pinned", &["notepad".to_string()]).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         let c = Config::parse(&text).unwrap();
         assert_eq!(c.panel.edge, Edge::Top);
@@ -806,15 +1854,332 @@ moves = [\"Steam = Games\"]
     }
 
     #[test]
+    fn a_launcher_pin_goes_into_the_shared_table() {
+        // A file from an older build, with a bare `[clock]` after the bar.
+        let path = temp_config(
+            "officiumsera_test_pin_old.toml",
+            "[[bar]]\n\n[bar.panel]\nname = \"Taskbar\"\nedge = \"bottom\"\n\n[[bar.layout.end]]\nmodule = \"launcher\"\nsize = 48\n\n[clock]\nformat = \"12h\"\n",
+        );
+        set_launcher_list(&path, "pinned", &["notepad".to_string()]).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("[launcher]"), "table added: {text}");
+        let c = Config::load(&path).unwrap();
+        assert_eq!(c.bars[0].launcher.pinned, vec!["notepad".to_string()]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_copy_brings_the_bar_over_but_keeps_its_edge() {
+        let path = temp_config(
+            "officiumsera_test_copy_layout.toml",
+            "[[bar]]\n\n[bar.panel]\nname = \"One\"\nedge = \"bottom\"\nmode = \"dock\"\nthickness = 80\ndock_max_length = 600\ndock_margin = 20\npadding = 14\nspacing = 10\nbackground = \"#112233\"\ntext_color = \"#FFCC00\"\nfont = \"Arial\"\nhide_native_taskbar = \"autohide\"\n\n[bar.clock]\nformat = \"24h\"\n\n[bar.tasks]\ntext = \"never\"\nspacing = 7\norder = [\"a.exe\"]\n\n[bar.launcher]\nmax_rows = 9\n\n[[bar.layout.start]]\nmodule = \"launcher\"\nsize = 48\n\n[[bar.layout.center]]\nmodule = \"tasks\"\nsize = \"fill\"\n\n[[bar.layout.end]]\nmodule = \"tray\"\nsize = 120\n\n[[bar]]\n\n[bar.panel]\nname = \"Two\"\nedge = \"top\"\nthickness = 48\n",
+        );
+        // The tray works on one bar only, so it stays out of the copy.
+        assert!(copy_bar(&path, 0, 1).unwrap());
+        let c = Config::load(&path).unwrap();
+        // The edge and the name stay with bar 2.
+        assert_eq!(c.bars[1].panel.edge, Edge::Top);
+        assert_eq!(c.bars[1].panel.name, "Two");
+        // Everything else comes over.
+        let p = &c.bars[1].panel;
+        assert_eq!(p.mode, Mode::Dock);
+        assert_eq!(p.thickness, 80);
+        assert_eq!(p.dock_max_length, 600);
+        assert_eq!(p.dock_margin, 20);
+        assert_eq!(p.padding, 14);
+        assert_eq!(p.spacing, 10);
+        assert_eq!(p.background, "#112233");
+        assert_eq!(p.text_color, "#FFCC00");
+        assert_eq!(p.font, "Arial");
+        assert_eq!(p.hide_native_taskbar, TaskbarMode::Autohide);
+        // The modules' own options come over too.
+        assert!(c.bars[1].clock.format.is_24h());
+        assert_eq!(c.bars[1].tasks.text, TasksText::Never);
+        assert_eq!(c.bars[1].tasks.spacing, 7);
+        assert_eq!(c.bars[1].tasks.order, vec!["a.exe".to_string()]);
+        assert_eq!(c.bars[1].launcher.max_rows, 9);
+        assert_eq!(c.bars[1].layout.start[0].module, "launcher");
+        assert_eq!(c.bars[1].layout.center[0].resolved_size(), Size::Fill);
+        assert!(c.bars[1].layout.end.is_empty());
+        // The bar that gave the layout keeps its own.
+        assert_eq!(c.bars[0].layout.end[0].module, "tray");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_tray_lists_are_shared_and_follow_it_to_another_bar() {
+        let path = temp_config(
+            "officiumsera_test_tray_shared.toml",
+            "[[bar]]\n\n[bar.panel]\nname = \"One\"\nedge = \"bottom\"\n\n[bar.tray]\norder = [\"a\"]\nhidden = [\"b\"]\n\n[[bar]]\n\n[bar.panel]\nname = \"Two\"\nedge = \"top\"\n",
+        );
+        // The tray is one, so its lists move out of the bar and every bar reads
+        // them: a new tray on another bar keeps the hidden icons.
+        let c = Config::load(&path).unwrap();
+        assert_eq!(c.bars[0].tray.hidden, vec!["b".to_string()]);
+        assert_eq!(c.bars[1].tray.hidden, vec!["b".to_string()]);
+        assert_eq!(c.bars[1].tray.order, vec!["a".to_string()]);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("[tray]"), "{text}");
+        set_shared_lists(&path, "tray", &[("hidden", vec!["c".to_string()])]).unwrap();
+        let c = Config::load(&path).unwrap();
+        assert_eq!(c.bars[0].tray.hidden, vec!["c".to_string()]);
+        assert_eq!(c.bars[1].tray.hidden, vec!["c".to_string()]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_task_lists_share_one_pin_list() {
+        let path = temp_config(
+            "officiumsera_test_task_pins.toml",
+            "[[bar]]\n\n[bar.panel]\nname = \"One\"\nedge = \"bottom\"\n\n[bar.tasks]\npinned = [\"a.exe\"]\ntext = \"never\"\n\n[[bar]]\n\n[bar.panel]\nname = \"Two\"\nedge = \"top\"\n\n[bar.tasks]\npinned = [\"b.exe\"]\n",
+        );
+        let c = Config::load(&path).unwrap();
+        let both = vec!["a.exe".to_string(), "b.exe".to_string()];
+        assert_eq!(c.bars[0].tasks.pinned, both);
+        assert_eq!(c.bars[1].tasks.pinned, both);
+        // The rest of the task list settings stay with their bar.
+        assert_eq!(c.bars[0].tasks.text, TasksText::Never);
+        assert_eq!(c.bars[1].tasks.text, TasksText::Running);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("[task_pins]"), "{text}");
+        assert!(!text.contains("[\"a.exe\"]"), "{text}");
+        // One pin list, written once, for every task list.
+        set_task_pins(&path, &["c.exe".to_string()]).unwrap();
+        let c = Config::load(&path).unwrap();
+        assert_eq!(c.bars[0].tasks.pinned, vec!["c.exe".to_string()]);
+        assert_eq!(c.bars[1].tasks.pinned, vec!["c.exe".to_string()]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_bars_share_one_launcher_list() {
+        let path = temp_config(
+            "officiumsera_test_pin_bars.toml",
+            "[[bar]]\n\n[bar.panel]\nname = \"One\"\nedge = \"bottom\"\n\n[bar.launcher]\npinned = [\"a.exe\"]\ncategories = [\"Games\"]\n\n[[bar]]\n\n[bar.panel]\nname = \"Two\"\nedge = \"top\"\n\n[bar.launcher]\npinned = [\"b.exe\"]\n",
+        );
+        // Loading moves both pins into one table that both bars read.
+        let c = Config::load(&path).unwrap();
+        let both = vec!["a.exe".to_string(), "b.exe".to_string()];
+        assert_eq!(c.bars[0].launcher.pinned, both);
+        assert_eq!(c.bars[1].launcher.pinned, both);
+        assert_eq!(c.bars[1].launcher.categories, vec!["Games".to_string()]);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("[launcher]"), "{text}");
+        assert!(
+            !text.contains("[\"a.exe\"]"),
+            "the bar's list is emptied: {text}"
+        );
+        // A pin written once shows on every bar.
+        set_launcher_list(&path, "pinned", &["c.exe".to_string()]).unwrap();
+        let c = Config::load(&path).unwrap();
+        assert_eq!(c.bars[0].launcher.pinned, vec!["c.exe".to_string()]);
+        assert_eq!(c.bars[1].launcher.pinned, vec!["c.exe".to_string()]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn set_pinned_replaces_a_multi_line_array() {
         let path = temp_config(
-            "plasma_test_pin3.toml",
-            "[tasks]\npinned = [\n  \"a\",\n  \"b\",\n]\nsize = 3\n",
+            "officiumsera_test_pin3.toml",
+            "[[bar]]\n\n[bar.tasks]\npinned = [\n  \"a\",\n  \"b\",\n]\nsize = 3\n",
         );
-        set_pinned(&path, "tasks", &[]).unwrap();
+        set_list(&path, 0, "tasks", "pinned", &[]).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("pinned = []"), "{text}");
         assert!(text.contains("size = 3"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn an_old_file_becomes_one_bar_with_its_settings() {
+        let old = "[panel]\nedge = \"top\"\nthickness = 60\n\n[[layout.end]]\nmodule = \"clock\"\nsize = 90\n\n[tasks]\npinned = [\"notepad\"]\n";
+        let new = upgrade_to_bars(old).unwrap();
+        assert!(new.contains("[[bar]]"), "{new}");
+        assert!(new.contains("[bar.panel]"), "{new}");
+        let c = Config::parse(&new).unwrap();
+        assert_eq!(c.bars.len(), 1);
+        assert_eq!(c.panel.edge, Edge::Top);
+        assert_eq!(c.panel.thickness, 60);
+        assert_eq!(c.layout.end[0].module, "clock");
+        assert_eq!(c.tasks.pinned, vec!["notepad".to_string()]);
+        // A file in the new shape is left alone.
+        assert!(upgrade_to_bars(&new).is_none());
+    }
+
+    #[test]
+    fn saving_the_layout_twice_keeps_one_comment_block() {
+        let path = temp_config("officiumsera_test_layout2.toml", DEFAULT_CONFIG);
+        let modules = vec![("clock".to_string(), "90".to_string())];
+        set_layout(&path, 0, &modules, &[], &[]).unwrap();
+        set_layout(&path, 0, &modules, &[], &[]).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            text.matches("# Modules are placed in three regions")
+                .count(),
+            1,
+            "{text}"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn repeated_layout_comments_are_cleaned() {
+        let comment = "# Modules are placed in three regions. size is logical pixels or \"fill\".";
+        let text = format!(
+            "[[bar]]\n\n{comment}\n{comment}\n\n[[bar.layout.end]]\nmodule = \"clock\"\nsize = 90\n"
+        );
+        let fixed = tidy_layout_comments(&text).unwrap();
+        assert_eq!(fixed.matches(comment).count(), 1, "{fixed}");
+        assert!(Config::parse(&fixed).is_ok());
+        assert!(tidy_layout_comments(&fixed).is_none());
+    }
+
+    #[test]
+    fn an_old_file_in_any_order_still_reads() {
+        // A file can list its module tables before the bar table.
+        let old = "[tasks]\npinned = [\"notepad\"]\n\n[panel]\nedge = \"left\"\n";
+        let new = upgrade_to_bars(old).unwrap();
+        let c = Config::parse(&new).unwrap();
+        assert_eq!(c.panel.edge, Edge::Left);
+        assert_eq!(c.tasks.pinned, vec!["notepad".to_string()]);
+    }
+
+    #[test]
+    fn a_bar_can_be_added_and_removed() {
+        let path = temp_config("officiumsera_test_bars2.toml", DEFAULT_CONFIG);
+        add_bar(&path, "Bar 2", Edge::Top).unwrap();
+        let c = Config::load(&path).unwrap();
+        assert_eq!(c.bars.len(), 2);
+        assert_eq!(c.bars[0].panel.name, "Bar 1");
+        assert_eq!(c.bars[1].panel.name, "Bar 2");
+        // The new bar can open the settings window.
+        assert!(c.bars[1].layout.end.iter().any(|i| i.module == "system"));
+        // The first bar keeps its modules and its name.
+        assert_eq!(c.bars[0].layout.center[0].module, "tasks");
+        remove_bar(&path, 1).unwrap();
+        let c = Config::load(&path).unwrap();
+        assert_eq!(c.bars.len(), 1);
+        // The last bar stays.
+        assert!(remove_bar(&path, 0).is_err());
+        assert!(Config::load(&path).is_ok());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn two_bars_hold_their_own_settings() {
+        let text = "[[bar]]\n\n[bar.panel]\nname = \"Top\"\nedge = \"top\"\n\n[[bar]]\n\n[bar.panel]\nname = \"Bottom\"\nedge = \"bottom\"\nthickness = 60\n";
+        let c = Config::parse(text).unwrap();
+        assert_eq!(c.bars.len(), 2);
+        assert_eq!(c.bars[0].panel.name, "Top");
+        assert_eq!(c.bars[0].panel.thickness, 48);
+        assert_eq!(c.bars[1].panel.name, "Bottom");
+        assert_eq!(c.bars[1].panel.edge, Edge::Bottom);
+        assert_eq!(c.bars[1].panel.thickness, 60);
+        // The code that is not bar aware yet sees the first bar.
+        assert_eq!(c.bar().panel.name, "Top");
+    }
+
+    #[test]
+    fn a_value_goes_into_the_first_bar_only() {
+        let path = temp_config(
+            "officiumsera_test_bars1.toml",
+            "[[bar]]\n\n[bar.panel]\nname = \"Top\"\n\n[[bar]]\n\n[bar.panel]\nname = \"Bottom\"\n",
+        );
+        set_value(&path, 0, "panel", "thickness", "64").unwrap();
+        let c = Config::load(&path).unwrap();
+        assert_eq!(c.bars[0].panel.thickness, 64);
+        assert_eq!(c.bars[1].panel.thickness, 48);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn two_bars_cannot_share_an_edge() {
+        let path = temp_config(
+            "officiumsera_test_edges.toml",
+            "[[bar]]\n\n[bar.panel]\nname = \"Low\"\nedge = \"bottom\"\n\n[[bar]]\n\n[bar.panel]\nname = \"Also low\"\nedge = \"bottom\"\n",
+        );
+        let c = Config::load(&path).unwrap();
+        assert_eq!(c.bars[0].panel.edge, Edge::Bottom);
+        assert_ne!(c.bars[1].panel.edge, Edge::Bottom);
+        // The file says where the second bar went, so the settings show it.
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("edge = \"top\""), "{text}");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_new_bar_takes_a_free_edge() {
+        let path = temp_config(
+            "officiumsera_test_add_bar.toml",
+            "[[bar]]\n\n[bar.panel]\nname = \"One\"\nedge = \"bottom\"\n",
+        );
+        let c = Config::load(&path).unwrap();
+        assert_eq!(c.free_edge(), Some(Edge::Top));
+        add_bar(&path, "Bar 2", Edge::Top).unwrap();
+        let c = Config::load(&path).unwrap();
+        assert_eq!(c.bars[1].panel.edge, Edge::Top);
+        assert_eq!(c.free_edge(), Some(Edge::Left));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_bare_clock_table_moves_into_its_bar() {
+        let path = temp_config(
+            "officiumsera_test_stray.toml",
+            "[[bar]]\n\n[bar.panel]\nname = \"One\"\nedge = \"bottom\"\n\n[[bar.layout.end]]\nmodule = \"clock\"\nsize = 90\n\n[clock]\nformat = \"24h\"\n\n[[bar]]\n\n[bar.panel]\nname = \"Two\"\nedge = \"top\"\n",
+        );
+        let c = Config::load(&path).unwrap();
+        assert!(c.bars[0].clock.format.is_24h());
+        assert!(!c.bars[1].clock.format.is_24h());
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("[bar.clock]"), "{text}");
+        assert!(!text.lines().any(|l| l.trim() == "[clock]"), "{text}");
+        assert!(repair_stray_tables(&text).is_none());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_pin_and_a_hidden_icon_save_in_a_half_upgraded_file() {
+        // The shape of a real file: two bars, and a bare `[clock]` table
+        // between them.
+        let path = temp_config(
+            "officiumsera_test_pin_hidden.toml",
+            "[[bar]]\n\n[bar.panel]\nname = \"One\"\nedge = \"bottom\"\n\n[[bar.layout.end]]\nmodule = \"tray\"\nsize = 120\n\n[clock]\nformat = \"12h\"\n\n[[bar]]\n\n[bar.panel]\nname = \"Two\"\nedge = \"top\"\n",
+        );
+        set_list(
+            &path,
+            0,
+            "launcher",
+            "pinned",
+            &["C:\\Windows\\notepad.exe".to_string()],
+        )
+        .unwrap();
+        set_list(&path, 0, "tray", "hidden", &["key:one".to_string()]).unwrap();
+        let c = Config::load(&path).unwrap();
+        assert_eq!(
+            c.bars[0].launcher.pinned,
+            vec!["C:\\Windows\\notepad.exe".to_string()]
+        );
+        assert_eq!(c.bars[0].tray.hidden, vec!["key:one".to_string()]);
+        // The launcher list is one list for every bar.
+        assert_eq!(
+            c.bars[1].launcher.pinned,
+            vec!["C:\\Windows\\notepad.exe".to_string()]
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_bar_without_a_clock_table_gets_it_inside_the_bar() {
+        let path = temp_config(
+            "officiumsera_test_clock_bar.toml",
+            "[[bar]]\n\n[bar.panel]\nname = \"One\"\n",
+        );
+        let c = Config::load(&path).unwrap();
+        assert!(!c.bars[0].clock.format.is_24h());
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("[bar.clock]"), "{text}");
+        assert!(!text.lines().any(|l| l.trim() == "[clock]"), "{text}");
         let _ = std::fs::remove_file(&path);
     }
 }

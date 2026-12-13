@@ -13,6 +13,9 @@
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+};
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
 use windows::Win32::UI::Shell::*;
@@ -74,10 +77,17 @@ fn is_ours(hwnd: HWND) -> bool {
     pid == unsafe { GetCurrentProcessId() }
 }
 
-unsafe extern "system" fn find_taskbar(hwnd: HWND, lparam: LPARAM) -> BOOL {
+fn class_name_of(hwnd: HWND) -> String {
     let mut buf = [0u16; 64];
-    let n = GetClassNameW(hwnd, &mut buf);
-    if n > 0 && String::from_utf16_lossy(&buf[..n as usize]) == "Shell_TrayWnd" && !is_ours(hwnd) {
+    let n = unsafe { GetClassNameW(hwnd, &mut buf) };
+    if n <= 0 {
+        return String::new();
+    }
+    String::from_utf16_lossy(&buf[..n as usize])
+}
+
+unsafe extern "system" fn find_taskbar(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    if class_name_of(hwnd) == "Shell_TrayWnd" && !is_ours(hwnd) {
         *(lparam.0 as *mut isize) = hwnd.0 as isize;
         return FALSE;
     }
@@ -96,12 +106,7 @@ fn primary_taskbar() -> HWND {
 }
 
 fn is_tray_window(hwnd: HWND) -> bool {
-    let mut buf = [0u16; 64];
-    let n = unsafe { GetClassNameW(hwnd, &mut buf) };
-    if n <= 0 {
-        return false;
-    }
-    let name = String::from_utf16_lossy(&buf[..n as usize]);
+    let name = class_name_of(hwnd);
     name == "Shell_TrayWnd" || name == "Shell_SecondaryTrayWnd"
 }
 
@@ -135,7 +140,9 @@ fn set_state(state: usize) {
         lParam: LPARAM(state as isize),
         ..Default::default()
     };
-    unsafe { SHAppBarMessage(ABM_SETSTATE, &mut abd) };
+    unsafe {
+        SHAppBarMessage(ABM_SETSTATE, &mut abd);
+    }
 }
 
 /// Remember the pre-change state once, in memory and on disk.
@@ -190,17 +197,122 @@ fn ensure_hook() {
     }
 }
 
+fn window_title(hwnd: HWND) -> String {
+    let mut buf = [0u16; 128];
+    let n = unsafe { GetWindowTextW(hwnd, &mut buf) };
+    if n <= 0 {
+        return String::new();
+    }
+    String::from_utf16_lossy(&buf[..n as usize])
+}
+
+/// A recording tool, an overlay or a widget can cover the screen and still be
+/// see-through. Such a window is no app the panel has to make room for.
+fn is_see_through(hwnd: HWND) -> bool {
+    let mut alpha = 0u8;
+    let mut flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS::default();
+    let ok = unsafe { GetLayeredWindowAttributes(hwnd, None, Some(&mut alpha), Some(&mut flags)) };
+    ok.is_ok() && flags.contains(LWA_ALPHA) && alpha < 255
+}
+
+unsafe extern "system" fn find_fullscreen(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+        return TRUE;
+    }
+    if is_ours(hwnd) || is_tray_window(hwnd) {
+        return TRUE;
+    }
+    let class = class_name_of(hwnd);
+    // The desktop and the shell cover their monitor too, but they are no app.
+    if matches!(class.as_str(), "Progman" | "WorkerW") {
+        return TRUE;
+    }
+    // Windows keeps a window of this class over the whole screen for the input
+    // panel, the Start menu and other shell pieces. None of them is an app.
+    if class == "Windows.UI.Core.CoreWindow" {
+        return TRUE;
+    }
+    let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+    // A maximized window that still has a title bar can fill the whole screen
+    // when the native taskbar is out of the way, but it is no fullscreen app.
+    // A game in "windowed fullscreen" is maximized too, and it has no title bar.
+    if IsZoomed(hwnd).as_bool() && style & WS_CAPTION.0 != 0 {
+        return TRUE;
+    }
+    let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+    // Tool windows, overlays and click-through windows are helpers, not apps.
+    let skip = WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0 | WS_EX_TRANSPARENT.0;
+    if ex & skip != 0 || is_see_through(hwnd) {
+        return TRUE;
+    }
+    let title = window_title(hwnd);
+    // Every app the user opens has a title. An overlay often has none.
+    if title.is_empty() {
+        return TRUE;
+    }
+    let mut rc = RECT::default();
+    if GetWindowRect(hwnd, &mut rc).is_err() {
+        return TRUE;
+    }
+    let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if !GetMonitorInfoW(mon, &mut info).as_bool() {
+        return TRUE;
+    }
+    // Only the monitor with the bars counts.
+    if info.dwFlags & MONITORINFOF_PRIMARY == 0 {
+        return TRUE;
+    }
+    let m = info.rcMonitor;
+    if rc.left <= m.left && rc.top <= m.top && rc.right >= m.right && rc.bottom >= m.bottom {
+        *(lparam.0 as *mut Option<String>) = Some(format!("{class}: {title}"));
+        return FALSE;
+    }
+    TRUE
+}
+
+/// The window that covers all of the main monitor, as class and title, if there
+/// is one: a game or another app in fullscreen. The panel leaves the desktop
+/// alone then: hiding the taskbar or reserving space changes the work area
+/// under that window, and Windows can move the window in answer.
+///
+/// This looks at every window, not at the one in front. A game keeps its
+/// fullscreen window when the user clicks another screen, and the panel must
+/// stay out of the way then too.
+pub fn fullscreen_app_details() -> Option<String> {
+    let mut found: Option<String> = None;
+    unsafe {
+        let _ = EnumWindows(
+            Some(find_fullscreen),
+            LPARAM(&mut found as *mut Option<String> as isize),
+        );
+    }
+    found
+}
+
+pub fn fullscreen_app_present() -> bool {
+    fullscreen_app_details().is_some()
+}
+
 /// Apply a mode. Idempotent; safe to call again after config reloads or an
 /// Explorer restart.
 pub fn apply(mode: TaskbarMode) {
+    // The screen belongs to the fullscreen app: leave the taskbar alone. The
+    // panel asks again when the app is gone (see `main::fullscreen_tick`).
+    if fullscreen_app_present() {
+        return;
+    }
     match mode {
         TaskbarMode::Off => restore(),
         TaskbarMode::Autohide => {
             record_original();
             record_autohide(get_state());
             HIDE_FULL.store(false, Ordering::SeqCst);
-            set_state(get_state() | ABS_AUTOHIDE);
             set_tray_windows_visible(true);
+            set_state(get_state() | ABS_AUTOHIDE);
         }
         TaskbarMode::Full => {
             record_original();

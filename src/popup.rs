@@ -15,7 +15,7 @@ use std::rc::Rc;
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
 use slint::platform::{PointerEventButton, WindowEvent};
-use slint::{ComponentHandle, LogicalPosition, Model, PhysicalSize};
+use slint::{ComponentHandle, LogicalPosition, Model, ModelRc, PhysicalSize};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -26,10 +26,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::config::{config_path, Config, Edge, Mode, TaskbarMode};
+use crate::apps;
+use crate::config::{config_path, BarCfg, Config, Edge, ItemCfg, Mode, SizeSpec, TaskbarMode};
 use crate::ui::{
-    AppItem, LauncherPopup, MenuEntry, PanelMenu, PopupTheme, SettingsState, SettingsWindow,
-    SystemPopup, TaskEntry, TasksPopup, TrayItem, TrayPopup,
+    AppItem, LauncherPopup, MenuEntry, MiniItem, PanelMenu, PopupTheme, SettingsState,
+    SettingsWindow, SystemPopup, TaskEntry, TasksPopup, TrayItem, TrayPopup,
 };
 
 /// Not exported by the windows-crate modules we import.
@@ -50,8 +51,8 @@ const TIMER_TASKS_POLL: usize = 29;
 const TIMER_SETTINGS: usize = 30;
 /// The settings window, logical pixels. Must match SettingsWindow in
 /// panel.slint.
-const SETTINGS_W: i32 = 470;
-const SETTINGS_H: i32 = 620;
+const SETTINGS_W: i32 = 600;
+const SETTINGS_H: i32 = 720;
 /// The task overflow list, logical pixels. Must match TasksPopup in
 /// panel.slint.
 const TASKS_W: i32 = 240;
@@ -115,6 +116,9 @@ struct Popup {
     /// The list has the keyboard, so the search box is in use. While it does,
     /// a shrinking list must not close itself under the pointer.
     focused: Cell<bool>,
+    /// The bar whose launcher opened the list. Its pins and categories are the
+    /// ones a right-click menu changes, whatever bar pumped last.
+    bar: Cell<usize>,
 }
 
 /// The right-click menu window.
@@ -123,6 +127,8 @@ struct Menu {
     ui: PanelMenu,
     /// Checks in a row with the pointer away from the menu.
     outside: Cell<u8>,
+    /// The bar whose module opened it, so its actions reach that bar.
+    bar: Cell<usize>,
 }
 
 /// The window with the hidden tray icons.
@@ -135,6 +141,8 @@ struct TrayOverflow {
     press: Cell<Option<(usize, i32, i32)>>,
     /// The same for the right button.
     press_right: Cell<Option<(usize, i32, i32)>>,
+    /// The bar whose module opened it.
+    bar: Cell<usize>,
     /// The last left click: (time, index), to spot a double click.
     last_click: Cell<(u32, usize)>,
     /// The chevron on the bar. The pointer may rest there without closing the
@@ -199,6 +207,20 @@ thread_local! {
     static TASKS_ACTION: RefCell<Option<Rc<dyn Fn(usize)>>> = RefCell::new(None);
     static TASKS_CONTEXT: RefCell<Option<Rc<dyn Fn(usize)>>> = RefCell::new(None);
     static TASKS_CLOSE: RefCell<Option<Rc<dyn Fn(usize)>>> = RefCell::new(None);
+    /// Every app the launcher has read, loaded once.
+    static APP_LIST: RefCell<Option<Vec<apps::App>>> = RefCell::new(None);
+    /// The apps the page lists now, each with its category.
+    static APP_ROWS: RefCell<Vec<(apps::App, String)>> = RefCell::new(Vec::new());
+    /// The categories the "Move" list offers.
+    static PICKER_CATS: RefCell<Vec<String>> = RefCell::new(Vec::new());
+    /// The text the app list is filtered by.
+    static APP_FILTER: RefCell<String> = RefCell::new(String::new());
+    /// The pinned entries the page shows, in the same order.
+    static PINNED: RefCell<Vec<String>> = RefCell::new(Vec::new());
+    /// The config keys of the tray rows, in the same order.
+    static TRAY_KEYS: RefCell<Vec<String>> = RefCell::new(Vec::new());
+    /// The pinned task programs the page shows, in the same order.
+    static TASK_PINNED: RefCell<Vec<String>> = RefCell::new(Vec::new());
 }
 
 fn current() -> Option<Rc<Popup>> {
@@ -318,8 +340,8 @@ fn create_window(
 /// window in creation order: 0 = panel, 1 = app list, 2 = menu.
 pub fn init() {
     let hwnd = match create_window(
-        w!("PlasmaPopupWindow"),
-        w!("Plasma Panel"),
+        w!("OfficiumseraPopupWindow"),
+        w!("Officiumsera Panel"),
         Some(popup_wnd_proc),
         false,
     ) {
@@ -337,7 +359,7 @@ pub fn init() {
         }
     };
     let _ = ui.show();
-    let Some(surface) = Surface::new(hwnd, 1, TIMER_POPUP) else {
+    let Some(surface) = Surface::new(hwnd, TIMER_POPUP) else {
         eprintln!("popup: Slint did not create a window");
         return;
     };
@@ -347,12 +369,13 @@ pub fn init() {
             ui,
             previous: Cell::new(0),
             focused: Cell::new(false),
+            bar: Cell::new(0),
         }))
     });
 
     let hwnd = match create_window(
-        w!("PlasmaMenuWindow"),
-        w!("Plasma Menu"),
+        w!("OfficiumseraMenuWindow"),
+        w!("Officiumsera Menu"),
         Some(menu_wnd_proc),
         true,
     ) {
@@ -370,7 +393,7 @@ pub fn init() {
         }
     };
     let _ = ui.show();
-    let Some(surface) = Surface::new(hwnd, 2, TIMER_MENU) else {
+    let Some(surface) = Surface::new(hwnd, TIMER_MENU) else {
         eprintln!("menu: Slint did not create a window");
         return;
     };
@@ -379,12 +402,13 @@ pub fn init() {
             surface,
             ui,
             outside: Cell::new(0),
+            bar: Cell::new(0),
         }))
     });
 
     let hwnd = match create_window(
-        w!("PlasmaTrayWindow"),
-        w!("Plasma Tray"),
+        w!("OfficiumseraTrayWindow"),
+        w!("Officiumsera Tray"),
         Some(tray_wnd_proc),
         true,
     ) {
@@ -402,7 +426,7 @@ pub fn init() {
         }
     };
     let _ = ui.show();
-    let Some(surface) = Surface::new(hwnd, 3, TIMER_TRAY) else {
+    let Some(surface) = Surface::new(hwnd, TIMER_TRAY) else {
         eprintln!("tray popup: Slint did not create a window");
         return;
     };
@@ -413,6 +437,7 @@ pub fn init() {
             outside: Cell::new(0),
             press: Cell::new(None),
             press_right: Cell::new(None),
+            bar: Cell::new(0),
             last_click: Cell::new((0, usize::MAX)),
             keep: Cell::new(RECT::default()),
         }))
@@ -421,8 +446,8 @@ pub fn init() {
     // The system panel is made last, so the adapters keep the order: 0 panel,
     // 1 app list, 2 menu, 3 hidden icons, 4 system panel.
     let hwnd = match create_window(
-        w!("PlasmaSystemWindow"),
-        w!("Plasma System"),
+        w!("OfficiumseraSystemWindow"),
+        w!("Officiumsera System"),
         Some(system_wnd_proc),
         true,
     ) {
@@ -459,7 +484,7 @@ pub fn init() {
         _ => hide_system(),
     });
     let _ = ui.show();
-    let Some(surface) = Surface::new(hwnd, 4, TIMER_SYSTEM) else {
+    let Some(surface) = Surface::new(hwnd, TIMER_SYSTEM) else {
         eprintln!("system panel: Slint did not create a window");
         return;
     };
@@ -476,8 +501,8 @@ pub fn init() {
     // the order: 0 panel, 1 app list, 2 menu, 3 hidden icons, 4 system panel,
     // 5 task overflow.
     let hwnd = match create_window(
-        w!("PlasmaTasksWindow"),
-        w!("Plasma Tasks"),
+        w!("OfficiumseraTasksWindow"),
+        w!("Officiumsera Tasks"),
         Some(tasks_wnd_proc),
         true,
     ) {
@@ -511,7 +536,7 @@ pub fn init() {
         }
     });
     let _ = ui.show();
-    let Some(surface) = Surface::new(hwnd, 5, TIMER_TASKS) else {
+    let Some(surface) = Surface::new(hwnd, TIMER_TASKS) else {
         eprintln!("task overflow: Slint did not create a window");
         return;
     };
@@ -545,8 +570,29 @@ pub fn init() {
     values.on_choose(|key, value| choose_option(&key, value));
     values.on_pick_color(|key| pick_color(&key));
     values.on_restore(restore_defaults);
+    values.on_rename(|name| rename_bar(&name));
+    values.on_select_bar(select_bar);
+    values.on_add_bar(add_bar);
+    values.on_remove_bar(remove_bar);
+    values.on_layout_drop(|kind, zone, at, from_zone, from_index| {
+        layout_drop(&kind, zone, at, from_zone, from_index)
+    });
+    values.on_open_module(|kind| open_module(&kind));
+    values.on_layout_remove(|zone, index| layout_remove(zone, index));
+    values.on_set_spacer_size(|size| set_spacer_size(size));
+    values.on_toggle_pin(toggle_pin);
+    values.on_move_app(move_app);
+    values.on_refresh_apps(refresh_apps);
+    values.on_unpin_app(unpin_app);
+    values.on_filter_apps(|text| filter_apps(&text));
+    values.on_add_category(|name| add_category(&name));
+    values.on_remove_category(remove_category);
+    values.on_toggle_tray(toggle_tray);
+    values.on_unpin_task(unpin_task);
+    values.on_refresh_lists(refresh_lists);
+    values.on_copy_bar(copy_bar_from);
     let _ = ui.show();
-    let Some(surface) = Surface::new(hwnd, 6, TIMER_SETTINGS) else {
+    let Some(surface) = Surface::new(hwnd, TIMER_SETTINGS) else {
         eprintln!("settings: Slint did not create a window");
         return;
     };
@@ -619,7 +665,7 @@ fn create_settings_window() -> Result<HWND, String> {
             style: CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(settings_wnd_proc),
             hInstance: hinstance.into(),
-            lpszClassName: w!("PlasmaSettingsWindow"),
+            lpszClassName: w!("OfficiumseraSettingsWindow"),
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             // The gear the bar shows, so the window is easy to tell apart.
             hIcon: gear_icon(32).unwrap_or_default(),
@@ -629,8 +675,8 @@ fn create_settings_window() -> Result<HWND, String> {
         let _ = RegisterClassExW(&wc);
         CreateWindowExW(
             SETTINGS_EX_STYLE,
-            w!("PlasmaSettingsWindow"),
-            w!("Plasma Panel Settings"),
+            w!("OfficiumseraSettingsWindow"),
+            w!("Officiumsera Panel Settings"),
             SETTINGS_STYLE,
             0,
             0,
@@ -867,18 +913,29 @@ fn push_values() {
     let Some(s) = current_settings() else {
         return;
     };
-    let cfg = Config::load(&config_path()).unwrap_or_else(|_| crate::current_config());
-    let p = &cfg.panel;
+    let all = Config::load(&config_path()).unwrap_or_else(|_| crate::current_config());
     let g = s.ui.global::<SettingsState>();
-    g.set_edge(match p.edge {
-        Edge::Top => 0,
-        Edge::Bottom => 1,
-        Edge::Left => 2,
-        Edge::Right => 3,
-    });
+    // A message from the last change stays until the next one.
+    g.set_bar_note("".into());
+    // The sidebar lists every bar; the pages show the chosen one.
+    g.set_bar_names(strings(all.bars.iter().map(|b| b.panel.name.clone())));
+    let sel = (g.get_bar().max(0) as usize).min(all.bars.len().saturating_sub(1));
+    g.set_bar(sel as i32);
+    // "Copy layout from" offers every other bar, in file order.
+    let others: Vec<String> = all
+        .bars
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != sel)
+        .map(|(_, b)| b.panel.name.clone())
+        .collect();
+    g.set_copy_bars(strings(others.into_iter()));
+    let cfg = all.bars.get(sel).cloned().unwrap_or_default();
+    let p = &cfg.panel;
+    g.set_edge(p.edge.choice());
     g.set_dock(p.mode == Mode::Dock);
+    g.set_autohide(p.autohide);
     g.set_thickness(p.thickness);
-    g.set_dock_length(p.dock_length);
     g.set_dock_max_length(p.dock_max_length);
     g.set_dock_margin(p.dock_margin);
     g.set_padding(p.padding);
@@ -893,19 +950,928 @@ fn push_values() {
         "Verdana" => 3,
         _ => 0,
     });
-    g.set_taskbar(match p.hide_native_taskbar {
+    // The taskbar belongs to the program: one choice for every bar, the
+    // strictest one wins.
+    let taskbar = all
+        .bars
+        .iter()
+        .map(|b| b.panel.hide_native_taskbar)
+        .fold(TaskbarMode::Off, crate::strictest);
+    g.set_taskbar(match taskbar {
         TaskbarMode::Off => 0,
         TaskbarMode::Autohide => 1,
         TaskbarMode::Full => 2,
     });
+    // Not a config value: Windows holds this one.
+    g.set_autostart(if crate::autostart::enabled() { 1 } else { 0 });
+
+    // The sidebar: the bar's name, then one row per module in use. The label
+    // says which bar the module is on, so two bars read apart.
+    g.set_bar_name(p.name.clone().into());
+    let mut labels: Vec<slint::SharedString> = Vec::new();
+    let mut kinds: Vec<slint::SharedString> = Vec::new();
+    for item in cfg
+        .layout
+        .start
+        .iter()
+        .chain(&cfg.layout.center)
+        .chain(&cfg.layout.end)
+    {
+        // A spacer has no options of its own: it is set on the mini bar.
+        if item.module == "spacer" || kinds.iter().any(|k| k.as_str() == item.module) {
+            continue;
+        }
+        kinds.push(item.module.clone().into());
+        labels.push(format!("{} ({})", module_title(&item.module), p.name).into());
+    }
+    g.set_modules(slint::ModelRc::new(slint::VecModel::from(labels)));
+    g.set_module_kinds(slint::ModelRc::new(slint::VecModel::from(kinds)));
+    // A page that no longer exists (a module was removed) goes back to the bar.
+    // Page 0 is the program, page 1 the bar, then one page per module.
+    if g.get_page() < 0 || g.get_page() > g.get_modules().row_count() as i32 + 1 {
+        g.set_page(1);
+    }
+
+    // The mini bar: the modules of each region, in order.
+    g.set_layout_start(slint::ModelRc::new(slint::VecModel::from(mini_items(
+        &cfg.layout.start,
+    ))));
+    g.set_layout_center(slint::ModelRc::new(slint::VecModel::from(mini_items(
+        &cfg.layout.center,
+    ))));
+    g.set_layout_end(slint::ModelRc::new(slint::VecModel::from(mini_items(
+        &cfg.layout.end,
+    ))));
+    // The modules that are not on the bar can be dragged onto it.
+    let used: Vec<&str> = cfg
+        .layout
+        .start
+        .iter()
+        .chain(&cfg.layout.center)
+        .chain(&cfg.layout.end)
+        .map(|i| i.module.as_str())
+        .collect();
+    // A bar can hold several spacers, so that one is always offered. The tray
+    // works on one bar only, so a second bar cannot offer it.
+    let tray_taken = tray_on_other_bar(&all, sel);
+    let palette: Vec<MiniItem> = KNOWN_MODULES
+        .iter()
+        .filter(|kind| **kind == "spacer" || !used.contains(kind))
+        .filter(|kind| !(**kind == "tray" && tray_taken))
+        .map(|kind| MiniItem {
+            kind: (*kind).into(),
+            label: module_title(kind).into(),
+            index: -1,
+        })
+        .collect();
+    g.set_palette(slint::ModelRc::new(slint::VecModel::from(palette)));
+
+    // The spacer the user picked shows its size. A place that no longer holds a
+    // spacer clears the choice.
+    if g.get_spacer_zone() >= 0 {
+        let list = match g.get_spacer_zone() {
+            0 => &cfg.layout.start,
+            1 => &cfg.layout.center,
+            _ => &cfg.layout.end,
+        };
+        match list.get(g.get_spacer_index().max(0) as usize) {
+            Some(item) if item.module == "spacer" => {
+                if let crate::layout::Size::Fixed(v) = item.resolved_size() {
+                    g.set_spacer_size(v);
+                }
+            }
+            _ => {
+                g.set_spacer_zone(-1);
+                g.set_spacer_index(-1);
+            }
+        }
+    }
+
+    // The module options that the config file holds now.
+    g.set_launcher_rows(cfg.launcher.max_rows);
+    g.set_clock_format(if cfg.clock.format.is_24h() { 1 } else { 0 });
+    g.set_tasks_text(if cfg.tasks.text == crate::config::TasksText::Running {
+        0
+    } else {
+        1
+    });
+    g.set_tasks_spacing(cfg.tasks.spacing);
+
+    // The module pages: pinned apps, categories and the tray icons.
+    fill_lists(&all);
+
     // The window's own colours follow the bar too.
     refresh_theme();
+    // The bars read the file again, so a change shows at once. The watcher does
+    // this too; this call makes sure our own saves are never missed.
+    crate::request_reload();
+}
+
+/// A short line in the sidebar: why a change did not happen, or where a bar
+/// moved. The next change clears it.
+fn note(text: &str) {
+    if let Some(s) = current_settings() {
+        s.ui.global::<SettingsState>().set_bar_note(text.into());
+        // Show the line before the next mouse move would.
+        s.surface.pump();
+        s.surface.paint_now();
+    }
+}
+
+/// True when a bar other than `bar` holds the tray module. The tray works on
+/// one bar only.
+fn tray_on_other_bar(cfg: &Config, bar: usize) -> bool {
+    cfg.bars.iter().enumerate().any(|(i, b)| {
+        i != bar
+            && b.layout
+                .start
+                .iter()
+                .chain(&b.layout.center)
+                .chain(&b.layout.end)
+                .any(|item| item.module == "tray")
+    })
+}
+
+/// The modules the bar knows. The mini bar offers the ones that are not on the
+/// bar yet.
+const KNOWN_MODULES: [&str; 6] = ["launcher", "tasks", "tray", "clock", "system", "spacer"];
+
+/// One module on the mini bar, or in the list of modules to add. `index` is the
+/// place in its region, so a spacer is known apart from other spacers.
+fn mini_items(items: &[ItemCfg]) -> Vec<MiniItem> {
+    items
+        .iter()
+        .enumerate()
+        .map(|(i, item)| MiniItem {
+            kind: item.module.clone().into(),
+            label: mini_label(item).into(),
+            index: i as i32,
+        })
+        .collect()
+}
+
+/// The name a module block shows. A spacer shows its size too, because several
+/// spacers can be on the bar.
+fn mini_label(item: &ItemCfg) -> String {
+    let title = module_title(&item.module);
+    if item.module != "spacer" {
+        return title;
+    }
+    match item.resolved_size() {
+        crate::layout::Size::Fixed(v) => format!("{title} {v}"),
+        crate::layout::Size::Fill => format!("{title} fill"),
+    }
+}
+
+/// The three module lists of the config file, as the file writes them.
+type Tables = (
+    Vec<(String, String)>,
+    Vec<(String, String)>,
+    Vec<(String, String)>,
+);
+
+fn layout_tables(cfg: &BarCfg) -> Tables {
+    let conv = |items: &Vec<ItemCfg>| {
+        items
+            .iter()
+            .map(|item| (item.module.clone(), size_literal(item)))
+            .collect()
+    };
+    (
+        conv(&cfg.layout.start),
+        conv(&cfg.layout.center),
+        conv(&cfg.layout.end),
+    )
+}
+
+/// A module's size as the config file writes it.
+fn size_literal(item: &ItemCfg) -> String {
+    match &item.size {
+        Some(SizeSpec::Px(v)) => v.to_string(),
+        Some(SizeSpec::Keyword(k)) => quoted(k),
+        None => "48".to_string(),
+    }
+}
+
+/// A module that is new to the bar: a size that suits it.
+fn default_item(kind: &str) -> (String, String) {
+    let size = match kind {
+        "tasks" => "\"fill\"",
+        "tray" => "120",
+        "clock" => "90",
+        "system" => "36",
+        "spacer" => "24",
+        _ => "48",
+    };
+    (kind.to_string(), size.to_string())
+}
+
+/// Take a module out of one region.
+fn take_out(list: &mut Vec<(String, String)>, kind: &str) {
+    list.retain(|(name, _)| name != kind);
+}
+
+/// A module was dropped on the mini bar: 0 start, 1 middle, 2 end, at the
+/// place `at` in that region. A module that was already on the bar moves; a
+/// new one keeps its own size.
+fn layout_drop(kind: &str, zone: i32, at: i32, from_zone: i32, from_index: i32) {
+    let all = file_config();
+    if kind == "tray" && tray_on_other_bar(&all, settings_bar()) {
+        note("The tray can be on one bar only.");
+        return;
+    }
+    let cfg = settings_bar_cfg(&all);
+    let (mut start, mut center, mut end) = layout_tables(&cfg);
+    drop_into(
+        &mut start,
+        &mut center,
+        &mut end,
+        kind,
+        zone,
+        at,
+        from_zone,
+        from_index,
+    );
+    save_layout(&start, &center, &end);
+}
+
+/// Copy another bar onto the one the page shows: its modules, and every setting
+/// that its look depends on, but not its edge. The buttons of "Copy bar from"
+/// list the other bars, in file order.
+fn copy_bar_from(source: i32) {
+    let all = file_config();
+    let to = settings_bar();
+    let others: Vec<usize> = (0..all.bars.len()).filter(|i| *i != to).collect();
+    let Some(&from) = others.get(source.max(0) as usize) else {
+        return;
+    };
+    let path = config_path();
+    match crate::config::copy_bar(&path, from, to) {
+        Ok(tray_left) => {
+            push_values();
+            if tray_left {
+                note("Bar copied. The tray stays on one bar, so it was not copied.");
+            }
+        }
+        Err(e) => eprintln!("settings: could not copy the bar: {e}"),
+    }
+}
+
+/// Show the settings page of a module the user clicked on the mini bar.
+fn open_module(kind: &str) {
+    let Some(s) = current_settings() else {
+        return;
+    };
+    let g = s.ui.global::<SettingsState>();
+    let kinds = g.get_module_kinds();
+    for i in 0..kinds.row_count() {
+        if kinds.row_data(i).is_some_and(|k| k.as_str() == kind) {
+            g.set_page(i as i32 + 2);
+            refresh_lists();
+            return;
+        }
+    }
+}
+
+/// Every app the launcher knows, loaded once. The launcher reads them at
+/// startup, so the settings window does not read the Start menu again.
+fn all_apps() -> Vec<apps::App> {
+    APP_LIST.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        cache
+            .get_or_insert_with(|| {
+                crate::modules::launcher::apps_for_settings().unwrap_or_else(apps::all_apps)
+            })
+            .clone()
+    })
+}
+
+/// The category the launcher puts an app in: a move of yours, or its own
+/// guess. A move wins, so a hidden app comes back when it is moved.
+fn category_of(cfg: &BarCfg, app: &apps::App) -> String {
+    for entry in &cfg.launcher.moves {
+        if let Some((name, category)) = apps::parse_move(entry) {
+            if name.eq_ignore_ascii_case(&app.title) {
+                return category;
+            }
+        }
+    }
+    apps::category(app).title().to_string()
+}
+
+/// A pinned entry or a tray key as a list shows it: its file name.
+fn short_label(entry: &str) -> String {
+    let name = entry.rsplit(['\\', '/']).next().unwrap_or(entry);
+    let name = name
+        .strip_suffix(".lnk")
+        .or_else(|| name.strip_suffix(".exe"))
+        .unwrap_or(name);
+    name.to_string()
+}
+
+fn strings(items: impl Iterator<Item = String>) -> ModelRc<slint::SharedString> {
+    ModelRc::new(slint::VecModel::from(
+        items
+            .map(|s| s.into())
+            .collect::<Vec<slint::SharedString>>(),
+    ))
+}
+
+/// The config as the file holds it now, so a quick series of changes does not
+/// lose one.
+fn file_config() -> Config {
+    crate::config::file_config()
+}
+
+/// The bar the settings window shows. Clamped to the bars the file holds.
+fn settings_bar() -> usize {
+    let last = file_config().bars.len().saturating_sub(1);
+    let chosen = current_settings()
+        .map(|s| s.ui.global::<SettingsState>().get_bar())
+        .unwrap_or(0)
+        .max(0) as usize;
+    chosen.min(last)
+}
+
+/// The settings of that bar.
+fn settings_bar_cfg(cfg: &Config) -> BarCfg {
+    cfg.bars.get(settings_bar()).cloned().unwrap_or_default()
+}
+
+/// Fill the launcher page: the pinned apps, every app with its category, and
+/// the categories of your own.
+fn fill_launcher_lists(cfg: &BarCfg) {
+    let Some(s) = current_settings() else {
+        return;
+    };
+    let g = s.ui.global::<SettingsState>();
+    let pinned = cfg.launcher.pinned.clone();
+    // A pinned entry shows its app name: a Store app is saved by an id, which
+    // is not a name.
+    let apps = all_apps();
+    let label = |entry: &String| -> String {
+        apps.iter()
+            .find(|app| app.path.to_string_lossy() == entry.as_str())
+            .map(|app| app.title.clone())
+            .unwrap_or_else(|| short_label(entry))
+    };
+    g.set_pinned(strings(pinned.iter().map(label)));
+    PINNED.with(|p| *p.borrow_mut() = pinned.clone());
+    g.set_picker_app(-1);
+    fill_app_rows(&g, cfg);
+    g.set_categories(strings(cfg.launcher.categories.iter().cloned()));
+    // The categories the "Move" list offers, "Hidden" at the end.
+    let names = apps::move_names(&cfg.launcher.categories);
+    g.set_picker_categories(strings(names.iter().cloned()));
+    PICKER_CATS.with(|c| *c.borrow_mut() = names);
+}
+
+/// The app list: every app, kept to the search text and the "hidden only"
+/// switch.
+fn fill_app_rows(g: &SettingsState, cfg: &BarCfg) {
+    let query = APP_FILTER.with(|f| f.borrow().clone());
+    let query = query.trim().to_lowercase();
+    let hidden_only = g.get_hidden_only();
+    let pinned = &cfg.launcher.pinned;
+    let mut rows: Vec<(apps::App, String)> = Vec::new();
+    for app in all_apps() {
+        let category = category_of(cfg, &app);
+        if hidden_only && !category.eq_ignore_ascii_case(apps::HIDDEN) {
+            continue;
+        }
+        if !query.is_empty() && !app.title.to_lowercase().contains(&query) {
+            continue;
+        }
+        rows.push((app, category));
+    }
+    g.set_app_rows(strings(rows.iter().map(|(app, _)| app.title.clone())));
+    g.set_app_cats(strings(rows.iter().map(|(_, category)| category.clone())));
+    let flags: Vec<bool> = rows
+        .iter()
+        .map(|(app, _)| pinned.iter().any(|p| *p == app.path.to_string_lossy()))
+        .collect();
+    g.set_app_pinned(ModelRc::new(slint::VecModel::from(flags)));
+    APP_ROWS.with(|r| *r.borrow_mut() = rows);
+}
+
+/// Fill the tray page: every icon the tray holds, and whether it is hidden.
+fn fill_tray_rows(cfg: &BarCfg) {
+    let Some(s) = current_settings() else {
+        return;
+    };
+    let g = s.ui.global::<SettingsState>();
+    let mut labels: Vec<String> = Vec::new();
+    let mut hidden: Vec<bool> = Vec::new();
+    let mut keys: Vec<String> = Vec::new();
+    for (label, key, _) in crate::modules::tray::icons_for_settings() {
+        hidden.push(cfg.tray.hidden.iter().any(|k| *k == key));
+        labels.push(label);
+        keys.push(key);
+    }
+    // A key that is hidden in the file but not in the tray right now still
+    // gets a row, so it can come back.
+    for key in &cfg.tray.hidden {
+        if keys.iter().any(|k| k == key) {
+            continue;
+        }
+        labels.push(short_label(key));
+        hidden.push(true);
+        keys.push(key.clone());
+    }
+    // Sort by name, so hiding an icon does not move the rows around.
+    let mut rows: Vec<(String, bool, String)> = labels
+        .into_iter()
+        .zip(hidden.into_iter())
+        .zip(keys.into_iter())
+        .map(|((label, hidden), key)| (label, hidden, key))
+        .collect();
+    rows.sort_by_key(|(label, _, _)| label.to_lowercase());
+    let labels: Vec<String> = rows.iter().map(|(label, _, _)| label.clone()).collect();
+    let hidden: Vec<bool> = rows.iter().map(|(_, hidden, _)| *hidden).collect();
+    let keys: Vec<String> = rows.into_iter().map(|(_, _, key)| key).collect();
+    g.set_tray_rows(strings(labels.into_iter()));
+    g.set_tray_hidden(ModelRc::new(slint::VecModel::from(hidden)));
+    TRAY_KEYS.with(|k| *k.borrow_mut() = keys);
+}
+
+/// Fill every module list from one config.
+fn fill_lists(cfg: &Config) {
+    // The module pages belong to the chosen bar.
+    let bar = settings_bar_cfg(cfg);
+    fill_launcher_lists(&bar);
+    fill_tray_rows(&bar);
+    fill_task_rows(&bar);
+}
+
+/// Refresh both lists. The sidebar and the mini bar call this when a module
+/// page opens, because the tray icons change while the window is open.
+fn refresh_lists() {
+    fill_lists(&file_config());
+}
+
+/// True while the settings window is on screen.
+fn settings_visible() -> bool {
+    current_settings().is_some_and(|s| s.surface.visible())
+}
+
+/// Refresh the module pages after a change outside the settings window: a pin
+/// from the app list or the task list, a tray drag.
+pub fn refresh_module_lists() {
+    if !settings_visible() {
+        return;
+    }
+    // The page shows the chosen bar, whatever bar made the change.
+    fill_lists(&file_config());
+    // Draw the new rows at once: the mouse is on the bar or the list that made
+    // the change, so no move over the settings window would follow.
+    if let Some(s) = current_settings() {
+        s.surface.pump();
+        s.surface.paint_now();
+    }
+}
+
+/// Fill the tasks page: the pinned task buttons.
+fn fill_task_rows(cfg: &BarCfg) {
+    let Some(s) = current_settings() else {
+        return;
+    };
+    let g = s.ui.global::<SettingsState>();
+    let pinned = cfg.tasks.pinned.clone();
+    g.set_task_pinned(strings(pinned.iter().map(|entry| short_label(entry))));
+    TASK_PINNED.with(|p| *p.borrow_mut() = pinned);
+}
+
+/// Take one pinned program off the task list.
+fn unpin_task(index: i32) {
+    let entry = TASK_PINNED.with(|p| p.borrow().get(index.max(0) as usize).cloned());
+    let Some(entry) = entry else {
+        return;
+    };
+    let cfg = settings_bar_cfg(&file_config());
+    let mut pinned = cfg.tasks.pinned.clone();
+    pinned.retain(|p| *p != entry);
+    let path = config_path();
+    // The task list's pins are shared by every bar.
+    if let Err(e) = crate::config::set_task_pins(&path, &pinned) {
+        eprintln!("settings: could not save the pinned task buttons: {e}");
+        return;
+    }
+    push_values();
+}
+
+/// Pin or unpin one of the apps the page lists.
+fn toggle_pin(index: i32) {
+    let Some((app, _)) = APP_ROWS.with(|r| r.borrow().get(index.max(0) as usize).cloned()) else {
+        return;
+    };
+    let path = app.path.to_string_lossy().into_owned();
+    let cfg = settings_bar_cfg(&file_config());
+    let mut pinned = cfg.launcher.pinned.clone();
+    if let Some(at) = pinned.iter().position(|p| *p == path) {
+        pinned.remove(at);
+    } else {
+        pinned.push(path);
+    }
+    save_launcher_list("pinned", &pinned);
+}
+
+/// Move one of the apps the page lists to a category. "Hidden" sends it to
+/// the hidden list; any other category brings a hidden app back.
+fn move_app(index: i32, category: i32) {
+    let Some((app, _)) = APP_ROWS.with(|r| r.borrow().get(index.max(0) as usize).cloned()) else {
+        return;
+    };
+    let Some(category) = PICKER_CATS.with(|c| c.borrow().get(category.max(0) as usize).cloned())
+    else {
+        return;
+    };
+    let cfg = settings_bar_cfg(&file_config());
+    let mut moves = cfg.launcher.moves.clone();
+    moves.retain(|entry| match apps::parse_move(entry) {
+        Some((name, _)) => !name.eq_ignore_ascii_case(&app.title),
+        None => true,
+    });
+    moves.push(format!("{} = {category}", app.title));
+    let path = config_path();
+    if let Err(e) = crate::config::set_launcher_list(&path, "moves", &moves) {
+        eprintln!("settings: could not move {}: {e}", app.title);
+        return;
+    }
+    push_values();
+}
+
+/// Take one pinned app off the bar.
+fn unpin_app(index: i32) {
+    let entry = PINNED.with(|p| p.borrow().get(index.max(0) as usize).cloned());
+    let Some(entry) = entry else {
+        return;
+    };
+    let cfg = settings_bar_cfg(&file_config());
+    let mut pinned = cfg.launcher.pinned.clone();
+    pinned.retain(|p| *p != entry);
+    save_launcher_list("pinned", &pinned);
+}
+
+/// The text the app list is filtered by.
+fn filter_apps(query: &str) {
+    APP_FILTER.with(|f| *f.borrow_mut() = query.to_string());
+    refresh_apps();
+}
+
+/// Show the app list again, after a search or the "hidden only" switch.
+fn refresh_apps() {
+    let Some(s) = current_settings() else {
+        return;
+    };
+    let cfg = settings_bar_cfg(&file_config());
+    fill_app_rows(&s.ui.global::<SettingsState>(), &cfg);
+}
+
+/// Add a category of your own to the app list.
+fn add_category(name: &str) {
+    let name = name.trim();
+    if name.is_empty() {
+        return;
+    }
+    let cfg = settings_bar_cfg(&file_config());
+    let mut categories = cfg.launcher.categories.clone();
+    if !categories.iter().any(|c| c.eq_ignore_ascii_case(name)) {
+        categories.push(name.to_string());
+    }
+    save_launcher_list("categories", &categories);
+}
+
+/// Remove a category of your own. Its apps go back to their own group.
+fn remove_category(index: i32) {
+    let cfg = settings_bar_cfg(&file_config());
+    let Some(name) = cfg.launcher.categories.get(index.max(0) as usize).cloned() else {
+        return;
+    };
+    let mut categories = cfg.launcher.categories.clone();
+    categories.retain(|c| !c.eq_ignore_ascii_case(&name));
+    let mut moves = cfg.launcher.moves.clone();
+    moves.retain(|entry| match apps::parse_move(entry) {
+        Some((_, category)) => !category.eq_ignore_ascii_case(&name),
+        None => true,
+    });
+    save_launcher_list("categories", &categories);
+    let path = config_path();
+    if let Err(e) = crate::config::set_launcher_list(&path, "moves", &moves) {
+        eprintln!("settings: could not reset the apps of {name}: {e}");
+        return;
+    }
+    push_values();
+}
+
+/// Hide or show one tray icon.
+fn toggle_tray(index: i32) {
+    let key = TRAY_KEYS.with(|k| k.borrow().get(index.max(0) as usize).cloned());
+    let Some(key) = key else {
+        return;
+    };
+    let cfg = settings_bar_cfg(&file_config());
+    let mut hidden = cfg.tray.hidden.clone();
+    if hidden.iter().any(|k| *k == key) {
+        hidden.retain(|k| *k != key);
+    } else {
+        hidden.push(key);
+    }
+    let path = config_path();
+    // The tray is one, so its hidden list is shared by the whole program.
+    if let Err(e) = crate::config::set_shared_lists(&path, "tray", &[("hidden", hidden)]) {
+        eprintln!("settings: could not save the hidden icons: {e}");
+        return;
+    }
+    push_values();
+}
+
+/// Save one `[launcher]` list, then show the values the file now holds.
+fn save_launcher_list(key: &str, entries: &[String]) {
+    let path = config_path();
+    // The launcher's lists are shared by every bar.
+    if let Err(e) = crate::config::set_launcher_list(&path, key, entries) {
+        eprintln!("settings: could not save the launcher {key}: {e}");
+        return;
+    }
+    push_values();
+}
+
+/// One region of the bar.
+fn region_mut<'a>(
+    start: &'a mut Vec<(String, String)>,
+    center: &'a mut Vec<(String, String)>,
+    end: &'a mut Vec<(String, String)>,
+    zone: i32,
+) -> &'a mut Vec<(String, String)> {
+    match zone {
+        0 => start,
+        1 => center,
+        _ => end,
+    }
+}
+
+/// Put a module in one region, taking it out of the others first. A module that
+/// is already on the bar keeps its size; a new one gets a size that suits it.
+/// Any region can hold a module that fills the bar.
+fn drop_into(
+    start: &mut Vec<(String, String)>,
+    center: &mut Vec<(String, String)>,
+    end: &mut Vec<(String, String)>,
+    kind: &str,
+    zone: i32,
+    at: i32,
+    from_zone: i32,
+    from_index: i32,
+) {
+    // Take the module out of its old place. A spacer is known by its place,
+    // because several can be on the bar; every other module by its name.
+    let mut entry = None;
+    if from_zone >= 0 && from_index >= 0 {
+        let from = region_mut(&mut *start, &mut *center, &mut *end, from_zone);
+        let at = from_index as usize;
+        if at < from.len() && from[at].0 == kind {
+            entry = Some(from.remove(at));
+        }
+    }
+    if kind != "spacer" {
+        for list in [&mut *start, &mut *center, &mut *end] {
+            take_out(list, kind);
+        }
+    }
+    let entry = entry.unwrap_or_else(|| default_item(kind));
+    // The module lands where the pointer is, not at the end of the region. A
+    // module that moves right inside its own region shifts one place left when
+    // it leaves, so the place it was given moves with it.
+    let mut at = at.max(0) as usize;
+    if from_zone == zone && from_index >= 0 && (from_index as usize) < at {
+        at -= 1;
+    }
+    let list = region_mut(start, center, end, zone);
+    let at = at.min(list.len());
+    list.insert(at, entry);
+}
+
+/// A module was dragged off the mini bar.
+fn layout_remove(zone: i32, index: i32) {
+    let all = file_config();
+    let cfg = settings_bar_cfg(&all);
+    let (mut start, mut center, mut end) = layout_tables(&cfg);
+    let list = region_mut(&mut start, &mut center, &mut end, zone);
+    let at = index.max(0) as usize;
+    // The gear opens this window. The last one stays on a bar, or there would
+    // be no way back to the settings.
+    if list.get(at).is_some_and(|(name, _)| name == "system") && system_modules(&all) <= 1 {
+        eprintln!("settings: the last System module stays; it opens this window");
+        return;
+    }
+    if at < list.len() {
+        list.remove(at);
+    }
+    save_layout(&start, &center, &end);
+}
+
+/// How many gear (System) modules the bars show, all bars together. The
+/// settings window opens from that module, so one must always stay.
+fn system_modules(cfg: &Config) -> usize {
+    cfg.bars
+        .iter()
+        .map(|bar| {
+            bar.layout
+                .start
+                .iter()
+                .chain(&bar.layout.center)
+                .chain(&bar.layout.end)
+                .filter(|item| item.module == "system")
+                .count()
+        })
+        .sum()
+}
+
+/// The size of the spacer the user picked on the mini bar.
+fn set_spacer_size(size: i32) {
+    let Some(s) = current_settings() else {
+        return;
+    };
+    let g = s.ui.global::<SettingsState>();
+    let (zone, index) = (g.get_spacer_zone(), g.get_spacer_index());
+    let cfg = settings_bar_cfg(&file_config());
+    let (mut start, mut center, mut end) = layout_tables(&cfg);
+    let list = region_mut(&mut start, &mut center, &mut end, zone);
+    if let Some(entry) = list.get_mut(index.max(0) as usize) {
+        if entry.0 == "spacer" {
+            entry.1 = size.clamp(0, 4000).to_string();
+        }
+    }
+    save_layout(&start, &center, &end);
+}
+
+/// Write the three regions, then show what the file now holds. The bar reloads
+/// the file on its own, so the change shows at once.
+fn save_layout(start: &[(String, String)], center: &[(String, String)], end: &[(String, String)]) {
+    let path = config_path();
+    if let Err(e) = crate::config::set_layout(&path, settings_bar(), start, center, end) {
+        eprintln!("settings: could not save the layout: {e}");
+        return;
+    }
+    push_values();
+}
+
+/// A module's name as the sidebar shows it: the config word, capitalised.
+fn module_title(kind: &str) -> String {
+    let mut title = kind.to_string();
+    if let Some(first) = kind.get(0..1) {
+        title.replace_range(0..1, &first.to_uppercase());
+    }
+    title
+}
+
+/// The settings window shows another bar.
+fn select_bar(index: i32) {
+    let last = file_config().bars.len().saturating_sub(1) as i32;
+    if let Some(s) = current_settings() {
+        s.ui.global::<SettingsState>().set_bar(index.clamp(0, last));
+    }
+    push_values();
+}
+
+/// Add a bar after the last one, on an edge no bar uses: a launcher, a clock
+/// and a gear.
+fn add_bar() {
+    let all = file_config();
+    let Some(edge) = all.free_edge() else {
+        note("Every screen edge has a bar. Remove one to add another.");
+        return;
+    };
+    let name = format!("Bar {}", all.bars.len() + 1);
+    let path = config_path();
+    if let Err(e) = crate::config::add_bar(&path, &name, edge) {
+        eprintln!("settings: could not add a bar: {e}");
+        return;
+    }
+    // Show the new bar at once.
+    if let Some(s) = current_settings() {
+        s.ui.global::<SettingsState>()
+            .set_bar(all.bars.len() as i32);
+    }
+    push_values();
+    note(&format!("{} is on the {}.", name, edge.title()));
+}
+
+/// Remove the bar the page shows. The last bar stays, and so does the bar that
+/// holds the only gear.
+fn remove_bar() {
+    let all = file_config();
+    if all.bars.len() <= 1 {
+        return;
+    }
+    let index = settings_bar();
+    let Some(bar) = all.bars.get(index) else {
+        return;
+    };
+    let gear_here = bar
+        .layout
+        .start
+        .iter()
+        .chain(&bar.layout.center)
+        .chain(&bar.layout.end)
+        .any(|item| item.module == "system");
+    if gear_here && system_modules(&all) <= 1 {
+        eprintln!("settings: the last System module stays; it opens this window");
+        return;
+    }
+    let path = config_path();
+    if let Err(e) = crate::config::remove_bar(&path, index) {
+        eprintln!("settings: could not remove the bar: {e}");
+        return;
+    }
+    if let Some(s) = current_settings() {
+        s.ui.global::<SettingsState>()
+            .set_bar(index.saturating_sub(1) as i32);
+    }
+    push_values();
+}
+
+/// The bar's new name, from the name field. An empty name is not allowed.
+fn rename_bar(name: &str) {
+    let name = name.trim();
+    let name = if name.is_empty() { "Bar 1" } else { name };
+    write_option("panel", "name", &quoted(name));
+}
+
+/// Pick the screen edge of the bar the page shows. Two bars may not share an
+/// edge, so a bar that holds it moves to the edge this one leaves.
+fn choose_edge(value: i32) {
+    let all = file_config();
+    let index = settings_bar();
+    let Some(bar) = all.bars.get(index) else {
+        return;
+    };
+    let old = bar.panel.edge;
+    let new = Edge::from_choice(value);
+    if old == new {
+        return;
+    }
+    let path = config_path();
+    let other = all
+        .bars
+        .iter()
+        .enumerate()
+        .find(|(i, b)| *i != index && b.panel.edge == new)
+        .map(|(i, b)| (i, b.panel.name.clone()));
+    if let Some((other, _)) = &other {
+        if let Err(e) =
+            crate::config::set_value(&path, *other, "panel", "edge", &quoted(old.word()))
+        {
+            eprintln!("settings: could not move the other bar: {e}");
+            return;
+        }
+    }
+    write_panel_option("edge", &quoted(new.word()));
+    if let Some((_, name)) = other {
+        note(&format!("{name} moved to the {}.", old.title()));
+    }
+}
+
+/// The Windows taskbar belongs to the program: the choice goes into every bar,
+/// so all bars hide it the same way.
+fn choose_taskbar(value: i32) {
+    let text = match value {
+        0 => "off",
+        1 => "autohide",
+        _ => "full",
+    };
+    let value = quoted(text);
+    let path = config_path();
+    let count = file_config().bars.len();
+    for bar in 0..count {
+        if let Err(e) = crate::config::set_value(&path, bar, "panel", "hide_native_taskbar", &value)
+        {
+            eprintln!("settings: could not save the taskbar setting: {e}");
+            return;
+        }
+    }
+    push_values();
+}
+
+/// A string as the config file writes it.
+fn quoted(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// Save one value in one section, then show the values the file now holds.
+fn write_option(section: &str, key: &str, value: &str) {
+    let path = config_path();
+    if let Err(e) = crate::config::set_value(&path, settings_bar(), section, key, value) {
+        eprintln!("settings: could not save {key}: {e}");
+        return;
+    }
+    push_values();
 }
 
 /// Save one `[panel]` value, then show the values the file now holds.
 fn write_panel_option(key: &str, value: &str) {
     let path = config_path();
-    if let Err(e) = crate::config::set_value(&path, "panel", key, value) {
+    if let Err(e) = crate::config::set_value(&path, settings_bar(), "panel", key, value) {
         eprintln!("settings: could not save {key}: {e}");
         return;
     }
@@ -914,31 +1880,32 @@ fn write_panel_option(key: &str, value: &str) {
 
 /// A number went up or down. The limits are the ones the bar clamps to.
 fn step_option(key: &str, delta: i32) {
-    let cfg = crate::current_config();
+    let cfg = settings_bar_cfg(&file_config());
+    // Module options: their own sections of the file.
+    if key == "tasks.spacing" {
+        let next = (cfg.tasks.spacing + delta).clamp(0, 24);
+        if next != cfg.tasks.spacing {
+            write_option("tasks", "spacing", &next.to_string());
+        }
+        return;
+    }
+    if key == "launcher.max_rows" {
+        let next = (cfg.launcher.max_rows + delta).clamp(3, 40);
+        if next != cfg.launcher.max_rows {
+            write_option("launcher", "max_rows", &next.to_string());
+        }
+        return;
+    }
     let p = &cfg.panel;
-    // The shortest length that still shows the bar's own modules.
-    let least = cfg.least_dock_length();
     let (value, min, max) = match key {
         "thickness" => (
             p.thickness,
             crate::config::THICKNESS_MIN,
             crate::config::THICKNESS_MAX,
         ),
-        // The smallest length cannot go below the modules, and cannot pass the
-        // largest length.
-        "dock_length" => (
-            p.dock_length,
-            least,
-            if p.dock_max_length > 0 {
-                p.dock_max_length
-            } else {
-                10_000
-            },
-        ),
-        // 0 is "no limit", the largest size there is: it cannot go down.
+        // 0 means "one third of the edge", which is also the smallest value.
         "dock_max_length" if p.dock_max_length == 0 && delta < 0 => return,
-        // The largest length never goes below the smallest one.
-        "dock_max_length" => (p.dock_max_length, p.dock_length, 10_000),
+        "dock_max_length" => (p.dock_max_length, 0, 10_000),
         "dock_margin" => (p.dock_margin, 0, 200),
         "padding" => (p.padding, 0, 200),
         "spacing" => (p.spacing, 0, 200),
@@ -952,17 +1919,49 @@ fn step_option(key: &str, delta: i32) {
 
 /// A choice was picked: write the key and the word the config file uses.
 fn choose_option(key: &str, value: i32) {
+    // The start with Windows switch lives in the registry, not the file.
+    if key == "autostart" {
+        crate::autostart::set_enabled(value != 0);
+        // Show what Windows holds now: the change can fail.
+        push_values();
+        return;
+    }
+    // Module options: their own sections of the file.
+    if key == "tasks.text" {
+        write_option(
+            "tasks",
+            "text",
+            if value == 0 {
+                "\"running\""
+            } else {
+                "\"never\""
+            },
+        );
+        return;
+    }
+    if key == "clock.format" {
+        write_option(
+            "clock",
+            "format",
+            if value == 0 { "\"12h\"" } else { "\"24h\"" },
+        );
+        return;
+    }
+    // Two bars may not share an edge, so this one may have to move another.
+    if key == "edge" {
+        choose_edge(value);
+        return;
+    }
+    // The taskbar belongs to the program, not to one bar.
+    if key == "taskbar" {
+        choose_taskbar(value);
+        return;
+    }
     let (name, text) = match (key, value) {
-        ("edge", 0) => ("edge", "\"top\""),
-        ("edge", 1) => ("edge", "\"bottom\""),
-        ("edge", 2) => ("edge", "\"left\""),
-        ("edge", 3) => ("edge", "\"right\""),
         ("mode", 0) => ("mode", "\"full\""),
         ("mode", 1) => ("mode", "\"dock\""),
-        // The row says "Windows taskbar"; the config key is longer.
-        ("taskbar", 0) => ("hide_native_taskbar", "\"off\""),
-        ("taskbar", 1) => ("hide_native_taskbar", "\"autohide\""),
-        ("taskbar", 2) => ("hide_native_taskbar", "\"full\""),
+        ("autohide", 0) => ("autohide", "false"),
+        ("autohide", 1) => ("autohide", "true"),
         ("font", 0) => ("font", "\"Segoe UI\""),
         ("font", 1) => ("font", "\"Arial\""),
         ("font", 2) => ("font", "\"Tahoma\""),
@@ -977,27 +1976,16 @@ fn choose_option(key: &str, value: i32) {
 fn restore_defaults() {
     // The values of the default config file, not the bare struct: the taskbar
     // mode differs (the file hides the native taskbar).
-    let d = crate::config::Config::builtin().panel;
-    let edge = match d.edge {
-        Edge::Top => "\"top\"",
-        Edge::Bottom => "\"bottom\"",
-        Edge::Left => "\"left\"",
-        Edge::Right => "\"right\"",
-    };
+    let d = crate::config::Config::builtin().panel.clone();
     let mode = match d.mode {
         Mode::Full => "\"full\"",
         Mode::Dock => "\"dock\"",
     };
-    let taskbar = match d.hide_native_taskbar {
-        TaskbarMode::Off => "\"off\"",
-        TaskbarMode::Autohide => "\"autohide\"",
-        TaskbarMode::Full => "\"full\"",
-    };
-    let writes: [(&str, String); 12] = [
-        ("edge", edge.to_string()),
+    let writes: [(&str, String); 11] = [
+        ("name", quoted(&d.name)),
         ("mode", mode.to_string()),
+        ("autohide", d.autohide.to_string()),
         ("thickness", d.thickness.to_string()),
-        ("dock_length", d.dock_length.to_string()),
         ("dock_max_length", d.dock_max_length.to_string()),
         ("dock_margin", d.dock_margin.to_string()),
         ("padding", d.padding.to_string()),
@@ -1005,16 +1993,21 @@ fn restore_defaults() {
         ("background", format!("\"{}\"", d.background)),
         ("text_color", format!("\"{}\"", d.text_color)),
         ("font", format!("\"{}\"", d.font)),
-        ("hide_native_taskbar", taskbar.to_string()),
     ];
+    // The edge stays as it is: another bar may hold the default edge.
     let path = config_path();
     for (key, value) in writes {
-        if let Err(e) = crate::config::set_value(&path, "panel", key, &value) {
+        if let Err(e) = crate::config::set_value(&path, settings_bar(), "panel", key, &value) {
             eprintln!("settings: could not save {key}: {e}");
             return;
         }
     }
-    push_values();
+    // The taskbar choice is the program's, not the bar's.
+    choose_taskbar(match d.hide_native_taskbar {
+        TaskbarMode::Off => 0,
+        TaskbarMode::Autohide => 1,
+        TaskbarMode::Full => 2,
+    });
 }
 
 /// A colour from Windows' own colour picker, for the background or for the
@@ -1023,7 +2016,7 @@ fn pick_color(key: &str) {
     let Some(s) = current_settings() else {
         return;
     };
-    let cfg = crate::current_config();
+    let cfg = settings_bar_cfg(&file_config());
     let current = match key {
         "background" => &cfg.panel.background,
         "text_color" => &cfg.panel.text_color,
@@ -1083,17 +2076,96 @@ unsafe extern "system" fn settings_wnd_proc(
         }
         WM_MOUSEMOVE => {
             let (x, y) = mouse_pos(lparam);
+            // A module drag follows the real pointer, and the place is set
+            // before the frame is drawn: the block's own touch area stops at
+            // the block's edges, and a late set would draw the chip one move
+            // behind the pointer.
+            let g = s.ui.global::<SettingsState>();
+            let dragging = !g.get_drag_kind().is_empty();
+            if dragging {
+                let p = surface.logical(x, y);
+                g.set_drag_x(p.x);
+                g.set_drag_y(p.y);
+            }
             surface.pointer_moved(x, y);
+            if dragging {
+                // A stream of mouse moves keeps WM_PAINT waiting, so draw the
+                // frame at once: the chip follows the pointer without a jump.
+                surface.paint_now();
+            }
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
             let (x, y) = mouse_pos(lparam);
+            // Hold the mouse while the button is down: a module drag must
+            // still hear the release outside the window, or it never ends.
+            SetCapture(hwnd);
             surface.pointer_button(x, y, PointerEventButton::Left, true);
+            LRESULT(0)
+        }
+        // Keys go to the text box that has focus (the bar name and the search
+        // boxes). Printable characters arrive as WM_CHAR.
+        WM_CHAR => {
+            if let Some(c) = char::from_u32(wparam.0 as u32) {
+                if !c.is_control() {
+                    surface.key_pressed(c.to_string());
+                }
+            }
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            let vk = wparam.0 as u32;
+            if let Some(key) = special_key(vk) {
+                surface.key_pressed(key);
+            }
+            LRESULT(0)
+        }
+        WM_KEYUP => {
+            let vk = wparam.0 as u32;
+            if let Some(key) = special_key(vk) {
+                surface.key_released(key);
+            }
             LRESULT(0)
         }
         WM_LBUTTONUP => {
             let (x, y) = mouse_pos(lparam);
-            surface.pointer_button(x, y, PointerEventButton::Left, false);
+            // The page starts 150 logical pixels in. A release over the
+            // sidebar or outside the window puts the module back: the UI is
+            // told the button came up over the sidebar, where it does
+            // nothing. Then the drag ends as usual.
+            let scale = surface.dpi().max(96) as f32 / 96.0;
+            let page = (150.0 * scale).round() as i32;
+            let dragging = !s.ui.global::<SettingsState>().get_drag_kind().is_empty();
+            if dragging && !(surface.inside(x, y) && x >= page) {
+                let side = (6.0 * scale).round() as i32;
+                surface.pointer_button(side, side, PointerEventButton::Left, false);
+            } else {
+                surface.pointer_button(x, y, PointerEventButton::Left, false);
+            }
+            surface.release_capture();
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            // The wheel scrolls the list under the pointer.
+            let notches = ((wparam.0 >> 16) as u16 as i16 as i32) / 120;
+            if notches != 0 {
+                let (sx, sy) = mouse_pos(lparam);
+                let mut pt = POINT { x: sx, y: sy };
+                let _ = ScreenToClient(hwnd, &mut pt);
+                surface.pointer_scrolled(pt.x, pt.y, notches);
+            }
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            // Another window took the mouse (Alt+Tab, a system window): the
+            // drag is over and the module stays where it was.
+            if lparam.0 != 0 {
+                if let Some(s) = current_settings() {
+                    let g = s.ui.global::<SettingsState>();
+                    g.set_drag_kind("".into());
+                    g.set_drag_moved(false);
+                }
+            }
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -1419,6 +2491,7 @@ pub fn show_tray(items: Vec<TrayItem>, anchor: i32, dpi: i32) {
     let Some(t) = current_tray() else {
         return;
     };
+    t.bar.set(crate::active_bar());
     if items.is_empty() {
         return;
     }
@@ -1501,6 +2574,7 @@ pub fn show(anchor: i32, width: i32, height: i32) {
     let Some(p) = current() else {
         return;
     };
+    p.bar.set(crate::active_bar());
     // Remember who had focus, so it can get it back when the list closes.
     let foreground = unsafe { GetForegroundWindow() };
     if foreground != p.surface.hwnd {
@@ -1518,6 +2592,7 @@ pub fn show_menu(entries: Vec<MenuEntry>, width: i32, height: i32) {
     let Some(m) = current_menu() else {
         return;
     };
+    m.bar.set(crate::active_bar());
     m.ui.set_menu(slint::ModelRc::new(slint::VecModel::from(entries)));
     m.surface.resize(width, height, m.surface.dpi());
     m.outside.set(0);
@@ -1608,6 +2683,14 @@ pub fn is_open() -> bool {
 }
 
 /// True while a right-click menu is on screen.
+/// True while a popup of the bar is on screen. An auto-hide bar stays out then:
+/// the pointer leaves the bar to use the popup, and the bar must not go away
+/// under it. The settings window does not count: it is a window of its own, so
+/// the bar hides and comes back as usual while it is open.
+pub fn any_open() -> bool {
+    is_open() || menu_open()
+}
+
 pub fn menu_open() -> bool {
     match current_menu() {
         Some(m) => m.surface.visible(),
@@ -1653,9 +2736,10 @@ pub fn hide_if_cursor_outside() {
 }
 
 impl Surface {
-    /// The Slint surface for the window just created, at `adapter` (its index
-    /// in creation order).
-    fn new(hwnd: HWND, adapter: usize, timer: usize) -> Option<Surface> {
+    /// The Slint surface for the component window just created. That window is
+    /// the newest adapter, whatever the bars made before it.
+    fn new(hwnd: HWND, timer: usize) -> Option<Surface> {
+        let adapter = crate::host::adapter_count().checked_sub(1)?;
         let window = crate::host::adapter(adapter)?;
         Some(Surface {
             hwnd,
@@ -1842,38 +2926,57 @@ impl Surface {
         unsafe {
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(self.hwnd, &mut ps);
-            let (w, h) = self.size.get();
-            let dib = self.dib.borrow();
-            if w > 0 && h > 0 && dib.len() == (w as usize) * (h as usize) {
-                let bmi = BITMAPINFO {
-                    bmiHeader: BITMAPINFOHEADER {
-                        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                        biWidth: w,
-                        biHeight: -h, // negative = top-down rows
-                        biPlanes: 1,
-                        biBitCount: 32,
-                        biCompression: 0, // BI_RGB
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                };
-                StretchDIBits(
-                    hdc,
-                    0,
-                    0,
-                    w,
-                    h,
-                    0,
-                    0,
-                    w,
-                    h,
-                    Some(dib.as_ptr() as *const c_void),
-                    &bmi,
-                    DIB_RGB_COLORS,
-                    SRCCOPY,
-                );
-            }
+            self.paint(hdc);
             let _ = EndPaint(self.hwnd, &ps);
+        }
+    }
+
+    /// Paint the last frame at once, without waiting for WM_PAINT. A stream of
+    /// mouse moves keeps the paint message waiting, so a drag would stutter.
+    fn paint_now(&self) {
+        unsafe {
+            let hdc = GetDC(self.hwnd);
+            if !hdc.is_invalid() {
+                self.paint(hdc);
+                let _ = ReleaseDC(self.hwnd, hdc);
+            }
+        }
+    }
+
+    fn paint(&self, hdc: HDC) {
+        let (w, h) = self.size.get();
+        let dib = self.dib.borrow();
+        if w <= 0 || h <= 0 || dib.len() != (w as usize) * (h as usize) {
+            return;
+        }
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h, // negative = top-down rows
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: 0, // BI_RGB
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        unsafe {
+            StretchDIBits(
+                hdc,
+                0,
+                0,
+                w,
+                h,
+                0,
+                0,
+                w,
+                h,
+                Some(dib.as_ptr() as *const c_void),
+                &bmi,
+                DIB_RGB_COLORS,
+                SRCCOPY,
+            );
         }
     }
 
@@ -1957,6 +3060,113 @@ fn button_for(msg: u32) -> PointerEventButton {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn table(items: &[(&str, &str)]) -> Vec<(String, String)> {
+        items
+            .iter()
+            .map(|(k, s)| (k.to_string(), s.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn a_module_dropped_on_the_bar_changes_region() {
+        let mut start = table(&[("launcher", "48")]);
+        let mut center = table(&[("tasks", "\"fill\"")]);
+        let mut end = table(&[("clock", "90")]);
+
+        // The clock goes to the start, and keeps its size.
+        drop_into(&mut start, &mut center, &mut end, "clock", 0, 2, 2, 0);
+        assert_eq!(start, table(&[("launcher", "48"), ("clock", "90")]));
+        assert!(end.is_empty());
+
+        // The task list leaves the middle. It still fills, so it grows across
+        // the space between the start and the end.
+        drop_into(&mut start, &mut center, &mut end, "tasks", 2, 99, 1, 0);
+        assert!(center.is_empty());
+        assert_eq!(end, table(&[("tasks", "\"fill\"")]));
+    }
+
+    #[test]
+    fn several_spacers_live_side_by_side() {
+        let mut start = table(&[("spacer", "24"), ("clock", "90"), ("spacer", "60")]);
+        let mut center = Vec::new();
+        let mut end = Vec::new();
+        // The second spacer moves to the end, and the first one stays.
+        drop_into(&mut start, &mut center, &mut end, "spacer", 2, 99, 0, 2);
+        assert_eq!(start, table(&[("spacer", "24"), ("clock", "90")]));
+        assert_eq!(end, table(&[("spacer", "60")]));
+    }
+
+    #[test]
+    fn a_new_module_gets_a_size_that_suits_it() {
+        let mut start = Vec::new();
+        let mut center = table(&[("tasks", "\"fill\"")]);
+        let mut end = Vec::new();
+        drop_into(&mut start, &mut center, &mut end, "tray", 1, 99, -1, -1);
+        assert_eq!(center, table(&[("tasks", "\"fill\""), ("tray", "120")]));
+        drop_into(&mut start, &mut center, &mut end, "system", 0, 99, -1, -1);
+        assert_eq!(start, table(&[("system", "36")]));
+    }
+
+    #[test]
+    fn a_module_lands_at_the_place_the_pointer_names() {
+        let mut start = table(&[("launcher", "48"), ("system", "36")]);
+        let mut center = Vec::new();
+        let mut end = Vec::new();
+        drop_into(&mut start, &mut center, &mut end, "clock", 0, 1, -1, -1);
+        assert_eq!(
+            start,
+            table(&[("launcher", "48"), ("clock", "90"), ("system", "36")])
+        );
+    }
+
+    #[test]
+    fn a_module_moves_to_the_slot_it_was_dropped_on() {
+        let mut start = table(&[("launcher", "48"), ("clock", "90"), ("system", "36")]);
+        let mut center = Vec::new();
+        let mut end = Vec::new();
+        // The launcher goes between the clock and the system button.
+        drop_into(&mut start, &mut center, &mut end, "launcher", 0, 2, 0, 0);
+        assert_eq!(
+            start,
+            table(&[("clock", "90"), ("launcher", "48"), ("system", "36")])
+        );
+    }
+
+    #[test]
+    fn gear_modules_are_counted_over_all_bars() {
+        // The default file has one, at the end of the bar.
+        assert_eq!(system_modules(&crate::config::Config::builtin()), 1);
+        // A bar without one counts zero, whatever its other modules are.
+        let text = "[[bar]]\n\n[bar.panel]\nname = \"Empty\"\n\n[[bar.layout.start]]\nmodule = \"clock\"\nsize = 90\n";
+        let cfg = crate::config::Config::parse(text).unwrap();
+        assert_eq!(system_modules(&cfg), 0);
+    }
+
+    #[test]
+    fn a_broken_config_is_not_written() {
+        let dir = std::env::temp_dir().join("officiumsera-write-test");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("config.toml");
+        std::fs::write(&path, crate::config::DEFAULT_CONFIG).unwrap();
+
+        // A layout edit that still parses is written as usual.
+        assert!(crate::config::set_layout(
+            &path,
+            0,
+            &[("clock".to_string(), "90".to_string())],
+            &[],
+            &[]
+        )
+        .is_ok());
+        assert!(crate::config::Config::load(&path).is_ok());
+
+        // A value that breaks the file is refused, and the old text stays.
+        let before = std::fs::read_to_string(&path).unwrap();
+        assert!(crate::config::set_value(&path, 0, "panel", "thickness", "not a number").is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     const SCREEN: RECT = RECT {
         left: 0,
@@ -2063,6 +3273,8 @@ unsafe extern "system" fn popup_wnd_proc(
     let Some(p) = current() else {
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     };
+    // The list acts on the bar that opened it, not on the bar that pumped last.
+    crate::set_active_bar(p.bar.get());
     let surface = &p.surface;
     match msg {
         WM_PAINT => {
@@ -2185,6 +3397,8 @@ unsafe extern "system" fn menu_wnd_proc(
     let Some(m) = current_menu() else {
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     };
+    // The menu acts on the bar whose module opened it.
+    crate::set_active_bar(m.bar.get());
     let surface = &m.surface;
     match msg {
         WM_PAINT => {
@@ -2305,6 +3519,8 @@ unsafe extern "system" fn tray_wnd_proc(
     let Some(t) = current_tray() else {
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     };
+    // The icons belong to the bar whose tray module opened them.
+    crate::set_active_bar(t.bar.get());
     let surface = &t.surface;
     match msg {
         WM_PAINT => {

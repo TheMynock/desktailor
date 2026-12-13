@@ -532,7 +532,8 @@ fn stored_title(data: &[u8]) -> String {
     static COUNT: AtomicU32 = AtomicU32::new(0);
 
     let n = COUNT.fetch_add(1, Ordering::Relaxed);
-    let temp = std::env::temp_dir().join(format!("plasma-task-{}-{n}.lnk", std::process::id()));
+    let temp =
+        std::env::temp_dir().join(format!("officiumsera-task-{}-{n}.lnk", std::process::id()));
     if std::fs::write(&temp, data).is_err() {
         return String::new();
     }

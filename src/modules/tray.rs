@@ -191,6 +191,37 @@ fn parse(code: u32, bytes: &[u8]) -> Option<Notice> {
 thread_local! {
     /// Notifications from the tray window, picked up by `poll`.
     static INBOX: RefCell<Vec<Notice>> = const { RefCell::new(Vec::new()) };
+    /// The tray's icon lists, so the settings window can show them.
+    static LIVE: RefCell<Option<Rc<RefCell<State>>>> = const { RefCell::new(None) };
+}
+
+/// The icons the tray holds now, for the settings window: the name to show,
+/// the key the config file saves, and whether the icon is in the hidden list.
+pub fn icons_for_settings() -> Vec<(String, String, bool)> {
+    let Some(state) = LIVE.with(|live| live.borrow().as_ref().cloned()) else {
+        return Vec::new();
+    };
+    let st = state.borrow();
+    let label = |icon: &Icon| -> String {
+        let tip = icon.tip.trim();
+        if !tip.is_empty() {
+            return tip.to_string();
+        }
+        icon.key
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or(&icon.key)
+            .to_string()
+    };
+    st.icons
+        .iter()
+        .map(|icon| (label(icon), icon.key.clone(), false))
+        .chain(
+            st.hidden
+                .iter()
+                .map(|icon| (label(icon), icon.key.clone(), true)),
+        )
+        .collect()
 }
 
 /// Put our tray window back in front of Explorer's.
@@ -319,10 +350,30 @@ unsafe extern "system" fn tray_proc(
 
 static REGISTER: Once = Once::new();
 
+thread_local! {
+    /// The program's one tray window. Icons are registered with a window, so
+    /// this one lives as long as the program: a new window would not get the
+    /// icons that programs already registered.
+    static WINDOW: RefCell<Option<TrayWindow>> = const { RefCell::new(None) };
+}
+
 /// Our own `Shell_TrayWnd` window. Dropping it removes it again.
 struct TrayWindow(HWND);
 
 impl TrayWindow {
+    /// The window, made the first time it is needed.
+    fn get() -> Option<HWND> {
+        WINDOW.with(|w| {
+            if let Some(t) = w.borrow().as_ref() {
+                return Some(t.0);
+            }
+            let made = TrayWindow::create()?;
+            let hwnd = made.0;
+            *w.borrow_mut() = Some(made);
+            Some(hwnd)
+        })
+    }
+
     fn create() -> Option<TrayWindow> {
         unsafe {
             REGISTER.call_once(|| {
@@ -345,7 +396,7 @@ impl TrayWindow {
             let hwnd = CreateWindowExW(
                 WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
                 w!("Shell_TrayWnd"),
-                w!("Plasma Panel tray"),
+                w!("Officiumsera Panel tray"),
                 WS_POPUP,
                 -32000,
                 -32000,
@@ -614,11 +665,14 @@ fn save_state(st: &State) {
         .map(|i| i.key.clone())
         .collect();
     let hidden = st.hidden_keys.clone();
-    if let Err(e) = crate::config::set_list(&path, "tray", "order", &order) {
-        eprintln!("could not save the tray order: {e}");
-    }
-    if let Err(e) = crate::config::set_list(&path, "tray", "hidden", &hidden) {
-        eprintln!("could not save the hidden icons: {e}");
+    // Both lists in one write. Two writes would let the config watcher reload
+    // the file between them, and that reload would put a hidden icon back on
+    // the bar before its key was saved. The tray is one, so the lists are
+    // shared: they follow it to another bar.
+    if let Err(e) =
+        crate::config::set_shared_lists(&path, "tray", &[("order", order), ("hidden", hidden)])
+    {
+        eprintln!("could not save the tray icons: {e}");
     }
 }
 
@@ -654,7 +708,6 @@ fn icon_at(start: f32, cell: f32, gap: f32, count: usize, along: f32) -> Option<
 }
 
 pub struct TrayModule {
-    window: Option<TrayWindow>,
     state: Rc<RefCell<State>>,
     /// Icon size in device pixels.
     px: i32,
@@ -662,6 +715,8 @@ pub struct TrayModule {
     raise: slint::Timer,
     /// One more request for icons, after Explorer has settled.
     again: slint::Timer,
+    /// A last request, for the programs that answer late.
+    late: slint::Timer,
     hwnd: Rc<std::cell::Cell<isize>>,
     /// Where the host put this module, in device pixels along the bar.
     slot_offset: i32,
@@ -674,12 +729,33 @@ pub struct TrayModule {
 
 impl TrayModule {
     pub fn new() -> Self {
+        // Only one tray module is allowed, so a new one takes over the icons
+        // the bar had before (another bar, or a bar that was made again). Its
+        // window may be gone, but the icons are still ours to draw and click.
+        let state = LIVE
+            .with(|live| live.borrow().clone())
+            .unwrap_or_else(|| Rc::new(RefCell::new(State::default())));
+        {
+            let mut st = state.borrow_mut();
+            st.drag = None;
+            st.press = None;
+            st.suppress_click = false;
+            st.over_more = false;
+            // The new bar's window shows nothing yet. Forget what the old one
+            // showed, or `poll` would see no change and never fill it: the
+            // icons and the chevron stayed off the new bar.
+            st.shown.clear();
+            st.hidden_shown.clear();
+            st.show_more = false;
+            st.items_dirty = true;
+        }
+        LIVE.with(|live| *live.borrow_mut() = Some(state.clone()));
         TrayModule {
-            window: None,
-            state: Rc::new(RefCell::new(State::default())),
+            state,
             px: ICON,
             raise: slint::Timer::default(),
             again: slint::Timer::default(),
+            late: slint::Timer::default(),
             hwnd: Rc::new(std::cell::Cell::new(0)),
             slot_offset: 0,
             slot_length: 0,
@@ -786,7 +862,7 @@ impl Module for TrayModule {
         "tray"
     }
 
-    fn configure(&mut self, cfg: &crate::config::Config) {
+    fn configure(&mut self, cfg: &crate::config::BarCfg) {
         self.vertical = !cfg.panel.edge.is_horizontal();
         let mut st = self.state.borrow_mut();
         st.order = cfg.tray.order.clone();
@@ -968,12 +1044,11 @@ impl Module for TrayModule {
         self.dpi = dpi;
         self.ui = Some(ui.as_weak());
         self.px = (ICON * dpi / 96).clamp(ICON, 64);
-        self.window = TrayWindow::create();
-        let Some(window) = &self.window else {
+        let Some(window) = TrayWindow::get() else {
             eprintln!("tray: could not make the tray window");
             return;
         };
-        self.hwnd.set(window.0 .0 as isize);
+        self.hwnd.set(window.0 as isize);
 
         // Explorer raises its taskbar now and then. Staying topmost keeps the
         // shell's lookup ("first window of this class") on our window.
@@ -1101,6 +1176,17 @@ impl Module for TrayModule {
         self.again.start(
             slint::TimerMode::SingleShot,
             std::time::Duration::from_secs(1),
+            move || {
+                raise(hwnd.get());
+                ask_programs_to_register();
+            },
+        );
+        // Some programs take their time to start. One more request, well after
+        // the others, finds the ones that answered too late.
+        let hwnd = self.hwnd.clone();
+        self.late.start(
+            slint::TimerMode::SingleShot,
+            std::time::Duration::from_secs(5),
             move || {
                 raise(hwnd.get());
                 ask_programs_to_register();
@@ -1270,6 +1356,27 @@ impl Module for TrayModule {
         };
         let hidden_list = hidden_items(&st);
         let now = st.icons.len();
+        // A line in the log when the set changes, so an icon that is missing at
+        // startup can be told apart from one that is hidden.
+        let tray_log = (was != now).then(|| {
+            let names: Vec<String> = st
+                .icons
+                .iter()
+                .map(|i| {
+                    if i.tip.is_empty() {
+                        i.key.clone()
+                    } else {
+                        i.tip.clone()
+                    }
+                })
+                .collect();
+            format!(
+                "tray: {} on the bar, {} hidden: {}",
+                now,
+                st.hidden.len(),
+                names.join(", ")
+            )
+        });
         drop(st);
 
         let global = ui.global::<TrayState>();
@@ -1283,6 +1390,9 @@ impl Module for TrayModule {
         // in the icons on the bar counts: the hidden ones take no room. Asking
         // for a layout on every poll would loop forever and freeze the bar.
         if was != now {
+            if let Some(line) = tray_log {
+                eprintln!("{line}");
+            }
             crate::host::request_relayout();
         }
         if hidden_changed || crate::popup::tray_open() {

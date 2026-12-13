@@ -2792,6 +2792,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "officiumsera"
+version = "0.4.0"
+dependencies = [
+ "notify",
+ "serde",
+ "slint",
+ "slint-build",
+ "toml 0.8.23",
+ "windows 0.58.0",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2990,18 +3002,6 @@ name = "plain"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
-
-[[package]]
-name = "plasma-panel"
-version = "0.3.0"
-dependencies = [
- "notify",
- "serde",
- "slint",
- "slint-build",
- "toml 0.8.23",
- "windows 0.58.0",
-]
 
 [[package]]
 name = "png"

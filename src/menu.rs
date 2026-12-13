@@ -4,7 +4,7 @@
 //! menu needs no extra window. The rows are built here, and the action behind
 //! each row is run here, so both modules show the same menu.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 
 use windows::core::{w, HSTRING};
@@ -14,7 +14,7 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SW_SHOWNORMAL, WM_CLOSE};
 
 use crate::apps;
-use crate::config::{self, Config};
+use crate::config;
 use crate::jumplist;
 use crate::ui::MenuEntry;
 
@@ -102,6 +102,10 @@ impl Target {
 thread_local! {
     /// The action behind each row of the open menu.
     static ACTIONS: RefCell<Vec<Option<Action>>> = const { RefCell::new(Vec::new()) };
+    /// The bar the open menu belongs to. The menu is a window of its own, so
+    /// its click runs with no bar active; a pin or a move must still reach the
+    /// bar the user opened the menu on.
+    static MENU_BAR: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Connect the menu window's callback. Call it from a module's `start()`.
@@ -111,20 +115,22 @@ pub fn wire() {
             let action = ACTIONS.with(|a| a.borrow().get(index as usize).cloned().flatten());
             crate::popup::hide_menu();
             if let Some(action) = action {
-                run(action);
+                let bar = MENU_BAR.with(|b| b.get());
+                crate::with_bar(bar, || run(action));
             }
         });
     });
 }
 
 /// Build the menu for `target` and show it at the cursor.
-pub fn show(target: Target, cfg: &Config) {
+pub fn show(target: Target, cfg: &crate::config::BarCfg) {
     let (entries, actions) = build(&target, cfg);
     let scale = dpi() as f32 / 96.0;
     let width = (WIDTH_LOGICAL as f32 * scale) as i32;
     let height = ((entries.len() as i32 * ROW_LOGICAL + PAD_LOGICAL) as f32 * scale) as i32;
 
     ACTIONS.with(|a| *a.borrow_mut() = actions);
+    MENU_BAR.with(|b| b.set(crate::active_bar()));
     crate::popup::show_menu(entries, width, height);
 }
 
@@ -132,7 +138,7 @@ fn dpi() -> i32 {
     (unsafe { GetDpiForSystem() } as i32).max(96)
 }
 
-fn build(target: &Target, cfg: &Config) -> (Vec<MenuEntry>, Vec<Option<Action>>) {
+fn build(target: &Target, cfg: &crate::config::BarCfg) -> (Vec<MenuEntry>, Vec<Option<Action>>) {
     let mut entries: Vec<MenuEntry> = Vec::new();
     let mut actions: Vec<Option<Action>> = Vec::new();
     let mut row = |label: &str, kind: i32, action: Option<Action>| {
@@ -272,6 +278,7 @@ pub fn show_category(name: String) {
         },
     ];
     let actions = vec![None, None, Some(Action::DeleteCategory(name))];
+    MENU_BAR.with(|b| b.set(crate::active_bar()));
 
     let scale = dpi() as f32 / 96.0;
     let width = (WIDTH_LOGICAL as f32 * scale) as i32;
@@ -283,7 +290,7 @@ pub fn show_category(name: String) {
 /// Show the list of categories, as a menu at the cursor. It replaces the menu
 /// the user clicked, so it looks like a submenu that opened in place.
 fn show_move_menu(app: &str) {
-    let cfg = crate::current_config();
+    let cfg = bar_of_file();
     let mut entries = vec![MenuEntry {
         label: app.into(),
         kind: 1,
@@ -319,47 +326,66 @@ fn show_move_menu(app: &str) {
     let width = (WIDTH_LOGICAL as f32 * scale) as i32;
     let height = ((entries.len() as i32 * ROW_LOGICAL + PAD_LOGICAL) as f32 * scale) as i32;
     ACTIONS.with(|a| *a.borrow_mut() = actions);
+    MENU_BAR.with(|b| b.set(crate::active_bar()));
     crate::popup::show_menu(entries, width, height);
+}
+
+/// The active bar as the config file holds it now. A change from a menu builds
+/// on the file, not on the copy the bars loaded: two quick changes must not
+/// lose one, and the watcher can reload between them.
+fn bar_of_file() -> crate::config::BarCfg {
+    config::file_config()
+        .bars
+        .get(crate::active_bar())
+        .cloned()
+        .unwrap_or_default()
 }
 
 /// Write where the user put an app. The panel reloads the config on its own.
 fn set_category(app: &str, category: &str) {
-    let cfg = crate::current_config();
+    let cfg = bar_of_file();
     let mut moves: Vec<String> = cfg.launcher.moves.clone();
     moves.retain(|entry| match apps::parse_move(entry) {
         Some((name, _)) => !name.eq_ignore_ascii_case(app),
         None => true,
     });
     moves.push(format!("{app} = {category}"));
-    if let Err(e) = config::set_list(&config::config_path(), "launcher", "moves", &moves) {
+    let path = config::config_path();
+    if let Err(e) = config::set_launcher_list(&path, "moves", &moves) {
         eprintln!("could not save the app category: {e}");
+        return;
     }
+    crate::request_reload();
 }
 
 /// Forget where the user put an app. The app goes back to its guessed
 /// category, and the panel reloads the config on its own.
 fn reset_move(app: &str) {
-    let cfg = crate::current_config();
+    let cfg = bar_of_file();
     let mut moves: Vec<String> = cfg.launcher.moves.clone();
     moves.retain(|entry| match apps::parse_move(entry) {
         Some((name, _)) => !name.eq_ignore_ascii_case(app),
         None => true,
     });
-    if let Err(e) = config::set_list(&config::config_path(), "launcher", "moves", &moves) {
+    let path = config::config_path();
+    if let Err(e) = config::set_launcher_list(&path, "moves", &moves) {
         eprintln!("could not undo the app category: {e}");
+        return;
     }
+    crate::request_reload();
 }
 
 /// Delete a category of the user's own. The apps you put in it go back to
 /// their guessed category, so the list loses nothing.
 fn delete_category(name: &str) {
-    let cfg = crate::current_config();
+    let cfg = bar_of_file();
     let path = config::config_path();
 
     let mut categories: Vec<String> = cfg.launcher.categories.clone();
     categories.retain(|c| !c.eq_ignore_ascii_case(name));
-    if let Err(e) = config::set_list(&path, "launcher", "categories", &categories) {
+    if let Err(e) = config::set_launcher_list(&path, "categories", &categories) {
         eprintln!("could not delete the category: {e}");
+        return;
     }
 
     let mut moves: Vec<String> = cfg.launcher.moves.clone();
@@ -367,19 +393,21 @@ fn delete_category(name: &str) {
         Some((_, category)) => !category.eq_ignore_ascii_case(name),
         None => true,
     });
-    if let Err(e) = config::set_list(&path, "launcher", "moves", &moves) {
+    if let Err(e) = config::set_launcher_list(&path, "moves", &moves) {
         eprintln!("could not reset the apps of the category: {e}");
+        return;
     }
+    crate::request_reload();
 }
 
 /// Write the new list to the config file. The running panel reloads it on its
 /// own: the config watcher sees the change.
 fn set_pinned(section: &str, command: &str, pin: bool) {
-    let cfg = crate::current_config();
+    let cfg = bar_of_file();
     let mut list = if section == "tasks" {
-        cfg.tasks.pinned
+        cfg.tasks.pinned.clone()
     } else {
-        cfg.launcher.pinned
+        cfg.launcher.pinned.clone()
     };
     let path = PathBuf::from(command);
 
@@ -391,7 +419,19 @@ fn set_pinned(section: &str, command: &str, pin: bool) {
         list.retain(|entry| !apps::entry_matches(entry, &path));
     }
 
-    if let Err(e) = config::set_pinned(&config::config_path(), section, &list) {
+    let path = config::config_path();
+    let saved = if section == "tasks" {
+        // The task list's pins are shared by every bar.
+        config::set_task_pins(&path, &list)
+    } else {
+        // The launcher's lists are shared by every bar.
+        config::set_launcher_list(&path, "pinned", &list)
+    };
+    if let Err(e) = saved {
         eprintln!("could not save pinned apps: {e}");
+        return;
     }
+    // Do not wait for the config watcher: the bar and the settings window
+    // must show the new pin now.
+    crate::request_reload();
 }

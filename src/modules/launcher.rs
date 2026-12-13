@@ -15,7 +15,7 @@ use windows::Win32::UI::HiDpi::GetDpiForSystem;
 
 use super::{icons, Module};
 use crate::apps::{self, App};
-use crate::config::{self, Config};
+use crate::config::{self, BarCfg};
 use crate::power;
 use crate::ui::{AppItem, LauncherState, PanelWindow};
 
@@ -76,7 +76,7 @@ struct State {
     open: bool,
     max_rows: i32,
     /// The config, for the right-click menu (pin labels, jump lists).
-    cfg: Config,
+    cfg: BarCfg,
     /// Where the bar put this module, in device pixels along its main axis.
     /// The popup opens next to it.
     slot_offset: i32,
@@ -143,14 +143,27 @@ fn popup_size(state: &State) -> (i32, i32) {
     (width, height)
 }
 
+thread_local! {
+    /// The apps the launcher has read, so the settings window can list them
+    /// without reading the Start menu a second time.
+    static LIVE_APPS: RefCell<Option<Vec<App>>> = const { RefCell::new(None) };
+}
+
+/// The apps the launcher has read, for the settings window.
+pub fn apps_for_settings() -> Option<Vec<App>> {
+    LIVE_APPS.with(|apps| apps.borrow().clone())
+}
+
 /// Read the Start menu and build the list model, once.
 fn prepare(state: &Rc<RefCell<State>>) {
-    {
+    let loaded = {
         let mut st = state.borrow_mut();
         if st.apps.is_empty() {
             st.apps = apps::all_apps();
         }
-    }
+        st.apps.clone()
+    };
+    LIVE_APPS.with(|apps| *apps.borrow_mut() = Some(loaded));
     filter_apps(state);
 }
 
@@ -363,6 +376,9 @@ fn open_list(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
 
     let rows = {
         let mut st = state.borrow_mut();
+        // The Start menu is ready by now, so a pin that could not be found
+        // earlier gets its place back here.
+        read_pinned(&mut st);
         let pinned = st.pinned.clone();
         st.pinned_items = make_items(&mut st, &pinned, icon_px(PINNED_ICON_LOGICAL));
         st.max_rows as usize
@@ -566,12 +582,14 @@ fn add_category(state: &Rc<RefCell<State>>, name: &str) {
         crate::host::request_pump();
         return;
     }
-    let cfg = crate::current_config();
+    let cfg = crate::current_bar();
     let mut list = cfg.launcher.categories.clone();
     if !list.iter().any(|c| c.eq_ignore_ascii_case(name)) {
         list.push(name.to_string());
     }
-    if let Err(e) = config::set_list(&config::config_path(), "launcher", "categories", &list) {
+    let path = config::config_path();
+    // The launcher's lists are shared by every bar.
+    if let Err(e) = config::set_launcher_list(&path, "categories", &list) {
         eprintln!("could not save the new category: {e}");
     }
     {
@@ -603,6 +621,33 @@ fn finish(panel: &slint::Weak<PanelWindow>) {
     }
 }
 
+/// Read the pinned apps from their config entries. `apps::resolve` needs the
+/// Start menu index, which may not be ready yet when the config is applied at
+/// startup. So the list is built again whenever it is needed: a pin is never
+/// lost just because it could not be found that early.
+fn read_pinned(st: &mut State) {
+    st.pinned.clear();
+    for entry in st.cfg.launcher.pinned.clone() {
+        // "Name|command" gives the button a friendly name.
+        let (title, command) = match entry.split_once('|') {
+            Some((t, c)) => (Some(t.trim()), c.trim()),
+            None => (None, entry.trim()),
+        };
+        match apps::resolve(command) {
+            Some(path) => {
+                let mut app = App::from_path(path);
+                if let Some(t) = title {
+                    if !t.is_empty() {
+                        app.title = t.to_string();
+                    }
+                }
+                st.pinned.push(app);
+            }
+            None => eprintln!("launcher: cannot find pinned app \"{command}\""),
+        }
+    }
+}
+
 fn toggle(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
     // The popup can close itself (pointer leave), so ask it, not our flag.
     if crate::popup::is_open() {
@@ -617,7 +662,7 @@ impl Module for LauncherModule {
         "launcher"
     }
 
-    fn configure(&mut self, cfg: &Config) {
+    fn configure(&mut self, cfg: &BarCfg) {
         let mut st = self.state.borrow_mut();
         st.cfg = cfg.clone();
         st.max_rows = cfg.launcher.max_rows;
@@ -632,26 +677,7 @@ impl Module for LauncherModule {
             .filter_map(|entry| apps::parse_move(entry))
             .filter(|(_, category)| known.iter().any(|name| name.eq_ignore_ascii_case(category)))
             .collect();
-        st.pinned.clear();
-        for entry in &cfg.launcher.pinned {
-            // "Name|command" gives the button a friendly name.
-            let (title, command) = match entry.split_once('|') {
-                Some((t, c)) => (Some(t.trim()), c.trim()),
-                None => (None, entry.trim()),
-            };
-            match apps::resolve(command) {
-                Some(path) => {
-                    let mut app = App::from_path(path);
-                    if let Some(t) = title {
-                        if !t.is_empty() {
-                            app.title = t.to_string();
-                        }
-                    }
-                    st.pinned.push(app);
-                }
-                None => eprintln!("launcher: cannot find pinned app \"{command}\""),
-            }
-        }
+        read_pinned(&mut st);
         let pinned = st.pinned.clone();
         st.pinned_items = make_items(&mut st, &pinned, icon_px(PINNED_ICON_LOGICAL));
         let ready = st.apps_model.is_some();

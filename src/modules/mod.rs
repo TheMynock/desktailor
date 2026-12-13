@@ -17,12 +17,12 @@
 
 mod clock;
 mod icons;
-mod launcher;
+pub mod launcher;
 mod system;
 mod tasks;
-mod tray;
+pub mod tray;
 
-use crate::config::Config;
+use crate::config::BarCfg;
 use crate::layout::Size;
 use crate::ui::PanelWindow;
 
@@ -31,7 +31,7 @@ pub trait Module {
     fn kind(&self) -> &'static str;
     /// Called at startup and on every config reload, before `start()` the
     /// first time. Re-read anything the module takes from the config here.
-    fn configure(&mut self, _cfg: &Config) {}
+    fn configure(&mut self, _cfg: &BarCfg) {}
     /// Size the module needs instead of the one in the config, in device
     /// pixels (already scaled by `dpi`). `None` keeps the configured size.
     fn preferred_size(&self, _dpi: i32) -> Option<Size> {

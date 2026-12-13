@@ -6,7 +6,7 @@ use slint::{ComponentHandle, Timer, TimerMode};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
 use super::Module;
-use crate::config::{ClockFormat, Config};
+use crate::config::{BarCfg, ClockFormat};
 use crate::ui::{ClockState, PanelWindow};
 
 const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -35,7 +35,7 @@ impl Module for ClockModule {
         "clock"
     }
 
-    fn configure(&mut self, cfg: &Config) {
+    fn configure(&mut self, cfg: &BarCfg) {
         self.format.set(cfg.clock.format);
     }
 

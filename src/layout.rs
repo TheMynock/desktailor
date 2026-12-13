@@ -158,8 +158,27 @@ pub fn compute(r: &Regions, m: Metrics) -> Vec<Placed> {
         };
         ((lo, left - gs), (left, left + c_w), (left + c_w + ge, hi))
     } else {
-        let e = (hi - e_w, hi);
-        ((lo, (e.0 - ge).max(lo)), (lo, lo), e)
+        // No center: the start and the end share the whole bar. A fill item in
+        // either one grows into the space between them, which is the usual case
+        // for a task list put at the start or at the end of the bar.
+        let gap = if r.start.is_empty() || r.end.is_empty() {
+            0
+        } else {
+            m.spacing
+        };
+        let free = (hi - lo - s_w - e_w - gap).max(0);
+        let fills_in = |items: &[Item]| items.iter().any(|i| i.size == Size::Fill);
+        let (s_fill, e_fill) = (fills_in(&r.start), fills_in(&r.end));
+        // Both fill: each gets half, so they meet in the middle.
+        let (s_extra, e_extra) = match (s_fill, e_fill) {
+            (true, true) => (free / 2, free - free / 2),
+            (true, false) => (free, 0),
+            (false, true) => (0, free),
+            (false, false) => (0, 0),
+        };
+        let s = (lo, lo + s_w + s_extra);
+        let e = ((hi - e_w - e_extra).max(s.1), hi);
+        (s, (lo, lo), e)
     };
 
     let mut out = Vec::new();
@@ -256,6 +275,48 @@ mod tests {
         );
         assert_eq!(get(&p, "a").length + get(&p, "b").length, 109);
         assert_eq!(get(&p, "b").offset, get(&p, "a").length);
+    }
+
+    #[test]
+    fn a_fill_at_the_end_takes_the_space_between() {
+        // Nothing in the middle: the task list at the end grows across the bar.
+        let r = Regions {
+            start: vec![item("launcher", Size::Fixed(48))],
+            center: vec![],
+            end: vec![item("tasks", Size::Fill), item("clock", Size::Fixed(90))],
+        };
+        let p = compute(&r, M);
+        assert_eq!(get(&p, "launcher").offset, 8);
+        assert_eq!(
+            (get(&p, "tasks").offset, get(&p, "tasks").length),
+            (62, 834)
+        );
+        assert_eq!(get(&p, "clock").offset, 902);
+    }
+
+    #[test]
+    fn a_fill_at_the_start_takes_the_space_between() {
+        let r = Regions {
+            start: vec![item("tasks", Size::Fill)],
+            center: vec![],
+            end: vec![item("clock", Size::Fixed(90))],
+        };
+        let p = compute(&r, M);
+        assert_eq!((get(&p, "tasks").offset, get(&p, "tasks").length), (8, 888));
+        assert_eq!(get(&p, "clock").offset, 902);
+    }
+
+    #[test]
+    fn two_fills_outside_the_center_meet_in_the_middle() {
+        let r = Regions {
+            start: vec![item("a", Size::Fill)],
+            center: vec![],
+            end: vec![item("b", Size::Fill)],
+        };
+        let p = compute(&r, M);
+        // 8..497 and 503..992, with one gap between them.
+        assert_eq!((get(&p, "a").offset, get(&p, "a").length), (8, 489));
+        assert_eq!((get(&p, "b").offset, get(&p, "b").length), (503, 489));
     }
 
     #[test]

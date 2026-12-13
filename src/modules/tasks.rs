@@ -33,7 +33,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::{icons, Module};
 use crate::apps::{self, App};
-use crate::config::{self, Config, Mode};
+use crate::config::{self, BarCfg, Mode, TasksText};
+use crate::layout::Size;
 use crate::ui::{PanelWindow, TaskEntry, TaskItem, TasksState};
 
 /// Task icons follow the bar's thickness: half of it, within these limits,
@@ -82,8 +83,8 @@ struct State {
     rows: Vec<Row>,
     /// What the UI currently shows, to skip no-op updates.
     last_snapshot: Vec<(isize, String, bool, bool, bool)>,
-    /// Config as last loaded, for the pin lists.
-    cfg: Config,
+    /// The bar's settings as last loaded, for the pin lists.
+    cfg: BarCfg,
     /// Saved display order (program paths), written when buttons are dragged.
     order: Vec<String>,
     /// The drag in progress, if any.
@@ -102,6 +103,9 @@ struct State {
     more: bool,
     /// A slot or config change that needs a fresh layout.
     layout_dirty: bool,
+    /// The length the buttons need, as last told to the host. A dock takes
+    /// exactly this much room.
+    dock_need: i32,
     /// Size the icons were loaded at, so a new bar thickness reloads them.
     icon_px: i32,
 }
@@ -112,8 +116,6 @@ struct Drag {
     target: usize,
 }
 
-/// Space between two buttons, logical pixels.
-const GAP: f32 = 4.0;
 /// An icon-only button is this much wider than its icon, so the hover shape
 /// keeps a little room around it.
 const ICON_PAD: f32 = 20.0;
@@ -155,7 +157,7 @@ impl Module for TasksModule {
         "tasks"
     }
 
-    fn configure(&mut self, cfg: &Config) {
+    fn configure(&mut self, cfg: &BarCfg) {
         let mut st = self.state.borrow_mut();
         st.cfg = cfg.clone();
         st.order = cfg.tasks.order.clone();
@@ -279,6 +281,18 @@ impl Module for TasksModule {
         }
     }
 
+    fn preferred_size(&self, dpi: i32) -> Option<Size> {
+        // In a dock, the buttons say how long the bar has to be.
+        let cfg = crate::current_bar();
+        if cfg.panel.mode != Mode::Dock {
+            return None;
+        }
+        let st = self.state.borrow();
+        let vertical = !cfg.panel.edge.is_horizontal();
+        let need = dock_need(&st.rows, vertical, metrics());
+        Some(Size::Fixed(need * dpi / 96))
+    }
+
     fn set_slot(&mut self, offset: i32, length: i32) {
         let mut st = self.state.borrow_mut();
         if st.slot_offset != offset || st.slot_length != length {
@@ -299,7 +313,8 @@ impl Module for TasksModule {
             y
         };
         let local = (main - st.slot_offset) as f32 / scale;
-        let under = index_at(&st.widths[..st.visible], local);
+        let gap = st.cfg.tasks.spacing.clamp(0, 24) as f32;
+        let under = index_at(&st.widths[..st.visible], local, gap);
 
         if let Some(drag) = st.drag {
             if let Some(target) = under {
@@ -326,7 +341,7 @@ impl Module for TasksModule {
                 .get(i)
                 .map(|r| r.1.clone())
                 .unwrap_or_default();
-            if let Some(offset) = row_offsets(&st.widths).get(i) {
+            if let Some(offset) = row_offsets(&st.widths, gap).get(i) {
                 let along = st.slot_offset + (offset * scale) as i32;
                 let (px, py) = if st.cfg.panel.edge.is_horizontal() {
                     (along, 0)
@@ -466,7 +481,7 @@ fn is_task_window(hwnd: HWND) -> bool {
                 | "Shell_TrayWnd"
                 | "Shell_SecondaryTrayWnd"
                 | "XamlExplorerHostIslandWindow"
-                | "PlasmaPanelWindow"
+                | "OfficiumseraPanelWindow"
         )
     }
 }
@@ -493,7 +508,7 @@ fn enumerate() -> Vec<isize> {
 // ----------------------------------------------------------- refresh -------
 
 fn icon_px() -> i32 {
-    let thickness = crate::current_config().panel.thickness as f32;
+    let thickness = crate::current_bar().panel.thickness as f32;
     (thickness * 0.5).clamp(ICON_MIN, ICON_MAX) as i32 * dpi() / 96
 }
 
@@ -547,7 +562,6 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
         last,
         layout_dirty,
         available,
-        slot_len,
         vertical,
         dock,
     ) = {
@@ -562,7 +576,6 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
             std::mem::take(&mut st.last_snapshot),
             std::mem::take(&mut st.layout_dirty),
             st.slot_length as f32 / scale,
-            st.slot_length,
             !st.cfg.panel.edge.is_horizontal(),
             st.cfg.panel.mode == Mode::Dock,
         )
@@ -674,30 +687,22 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
         visible,
         more,
     } = row_layout(&rows, available, vertical, m);
-    let offsets = row_offsets(&widths);
+    let offsets = row_offsets(&widths, m.gap);
 
-    // A dock is only as long as it must be: ask for a bar length that gives
-    // every button room for its title, up to the limit in the config. The
-    // space the other modules take does not change when the bar grows, so this
-    // number is the same whatever the bar is now: it settles at once instead
-    // of chasing its own result.
-    if dock && !vertical {
-        let need = needed(&rows, m.titles, m.icon_w) + DOCK_SLACK;
-        let target = match crate::bar_rect() {
-            Some(bar) => {
-                let fixed = (bar.right - bar.left) - slot_len;
-                if fixed < 0 || rows.is_empty() {
-                    0 // the bar is older than this layout, or there is nothing to show
-                } else {
-                    let scale = dpi() as f32 / 96.0;
-                    fixed + (need * scale).round() as i32
-                }
-            }
-            None => 0,
+    // A dock is only as long as its modules need, and `preferred_size` says
+    // how long this list is. When that changes, the bar must be laid out
+    // again: the host then adds up every module's length and resizes the dock.
+    if dock {
+        let need = dock_need(&rows, vertical, m);
+        let changed = {
+            let mut st = state.borrow_mut();
+            let changed = st.dock_need != need;
+            st.dock_need = need;
+            changed
         };
-        crate::set_dock_want(target);
-    } else {
-        crate::set_dock_want(0);
+        if changed {
+            crate::host::request_relayout();
+        }
     }
 
     let items: Option<Vec<TaskItem>> = changed.then(|| {
@@ -821,21 +826,26 @@ struct RowLayout {
 struct Metrics {
     icon_w: f32,
     titles: bool,
+    /// Space between two buttons, logical pixels.
+    gap: f32,
 }
 
 fn metrics() -> Metrics {
-    let thickness = crate::current_config().panel.thickness as f32;
+    let cfg = crate::current_bar();
+    let thickness = cfg.panel.thickness as f32;
     let icon = (thickness * 0.5).clamp(ICON_MIN, ICON_MAX);
     Metrics {
         icon_w: (icon + ICON_PAD).clamp(ICON_W_MIN, ICON_W_MAX),
-        // Same rule as `icon_px` and as the module height in host.rs.
-        titles: thickness - 8.0 >= TITLE_H,
+        // Same rule as `icon_px` and as the module height in host.rs, and the
+        // "icons only" option takes the titles away.
+        titles: cfg.tasks.text == TasksText::Running && thickness - 8.0 >= TITLE_H,
+        gap: cfg.tasks.spacing.clamp(0, 24) as f32,
     }
 }
 
 /// Length the buttons need along the bar. With `titles` every open window has
 /// room for its title; without it every button is icon sized.
-fn needed(rows: &[Row], titles: bool, icon_w: f32) -> f32 {
+fn needed(rows: &[Row], titles: bool, icon_w: f32, gap: f32) -> f32 {
     if rows.is_empty() {
         return 0.0;
     }
@@ -846,7 +856,22 @@ fn needed(rows: &[Row], titles: bool, icon_w: f32) -> f32 {
     } else {
         icon_w * n
     };
-    width + GAP * (n - 1.0)
+    width + gap * (n - 1.0)
+}
+
+/// The length the buttons need in a dock, logical pixels. A vertical bar
+/// stacks them, so their height is what counts there.
+fn dock_need(rows: &[Row], vertical: bool, m: Metrics) -> i32 {
+    if rows.is_empty() {
+        return 0;
+    }
+    let n = rows.len() as f32;
+    let px = if vertical {
+        VERTICAL_W * n + m.gap * (n - 1.0)
+    } else {
+        needed(rows, m.titles, m.icon_w, m.gap)
+    };
+    (px + DOCK_SLACK).ceil() as i32
 }
 
 /// Button sizes along the main axis. Open windows share the free space (up to
@@ -864,7 +889,7 @@ fn row_layout(rows: &[Row], available: f32, vertical: bool, m: Metrics) -> RowLa
     }
     if vertical {
         let n = rows.len();
-        let total = VERTICAL_W * n as f32 + GAP * (n - 1) as f32;
+        let total = VERTICAL_W * n as f32 + m.gap * (n - 1) as f32;
         if total <= available {
             return RowLayout {
                 widths: rows.iter().map(|_| VERTICAL_W).collect(),
@@ -876,7 +901,7 @@ fn row_layout(rows: &[Row], available: f32, vertical: bool, m: Metrics) -> RowLa
         // buttons stay within reach.
         let mut fit = 0;
         for k in 1..=n {
-            let used = VERTICAL_W * k as f32 + GAP * k as f32 + MORE_W;
+            let used = VERTICAL_W * k as f32 + m.gap * k as f32 + MORE_W;
             if used > available {
                 break;
             }
@@ -890,13 +915,13 @@ fn row_layout(rows: &[Row], available: f32, vertical: bool, m: Metrics) -> RowLa
     }
 
     let n = rows.len();
-    let least = needed(rows, false, m.icon_w);
-    let titles = needed(rows, true, m.icon_w);
+    let least = needed(rows, false, m.icon_w, m.gap);
+    let titles = needed(rows, true, m.icon_w, m.gap);
     // A thin bar shows icons only, so it asks for no title room.
     if m.titles && available >= titles && titles > least {
         let running = rows.iter().filter(|r| r.hwnd.is_some()).count() as f32;
         let icons = n as f32 - running;
-        let gaps = GAP * (n - 1) as f32;
+        let gaps = m.gap * (n - 1) as f32;
         let each = ((available - icons * m.icon_w - gaps) / running).clamp(MIN_W, MAX_W);
         return RowLayout {
             widths: rows
@@ -918,7 +943,7 @@ fn row_layout(rows: &[Row], available: f32, vertical: bool, m: Metrics) -> RowLa
     // Not even icon-only buttons fit. Keep as many as fit beside the chevron.
     let mut fit = 0;
     for k in 1..=n {
-        let used = m.icon_w * k as f32 + GAP * k as f32 + MORE_W;
+        let used = m.icon_w * k as f32 + m.gap * k as f32 + MORE_W;
         if used > available {
             break;
         }
@@ -931,24 +956,24 @@ fn row_layout(rows: &[Row], available: f32, vertical: bool, m: Metrics) -> RowLa
     }
 }
 
-fn row_offsets(widths: &[f32]) -> Vec<f32> {
+fn row_offsets(widths: &[f32], gap: f32) -> Vec<f32> {
     let mut out = Vec::with_capacity(widths.len());
     let mut x = 0.0;
     for w in widths {
         out.push(x);
-        x += w + GAP;
+        x += w + gap;
     }
     out
 }
 
 /// Which button sits at `local` (logical pixels from the module's start).
-fn index_at(widths: &[f32], local: f32) -> Option<usize> {
+fn index_at(widths: &[f32], local: f32, gap: f32) -> Option<usize> {
     let mut edge = 0.0;
     for (i, w) in widths.iter().enumerate() {
-        if local < edge + w + GAP / 2.0 {
+        if local < edge + w + gap / 2.0 {
             return Some(i);
         }
-        edge += w + GAP;
+        edge += w + gap;
     }
     widths.len().checked_sub(1)
 }
@@ -978,13 +1003,14 @@ fn sync_drag(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
         match st.drag {
             // Dropping the button back where it is: no line.
             Some(d) if d.target != d.from && d.target < st.visible => {
-                let offsets = row_offsets(&st.widths);
+                let gap = st.cfg.tasks.spacing.clamp(0, 24) as f32;
+                let offsets = row_offsets(&st.widths, gap);
                 let x = if d.target < d.from {
                     // Moves left: the line goes before the target button.
-                    offsets[d.target] - GAP / 2.0
+                    offsets[d.target] - gap / 2.0
                 } else {
                     // Moves right: the line goes after it.
-                    offsets[d.target] + st.widths[d.target] + GAP / 2.0
+                    offsets[d.target] + st.widths[d.target] + gap / 2.0
                 };
                 x.max(0.0)
             }
@@ -1028,7 +1054,8 @@ fn drag_end(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
     let order: Vec<String> = commands.into_iter().flatten().collect();
 
     state.borrow_mut().order = order.clone();
-    if let Err(e) = config::set_list(&config::config_path(), "tasks", "order", &order) {
+    let path = config::config_path();
+    if let Err(e) = config::set_list(&path, crate::active_bar(), "tasks", "order", &order) {
         eprintln!("could not save the task order: {e}");
     }
     refresh(state, ui);
@@ -1173,6 +1200,7 @@ mod tests {
         Metrics {
             icon_w: ICON_W_MAX,
             titles: true,
+            gap: 4.0,
         }
     }
 
@@ -1182,7 +1210,7 @@ mod tests {
         let rows = [row(true), row(true), row(false)];
         let widths = row_layout(&rows, 500.0, false, wide()).widths;
         assert_eq!(widths, vec![MAX_W, MAX_W, ICON_W_MAX]);
-        assert_eq!(row_offsets(&widths), vec![0.0, 184.0, 368.0]);
+        assert_eq!(row_offsets(&widths, 4.0), vec![0.0, 184.0, 368.0]);
     }
 
     #[test]
@@ -1199,9 +1227,11 @@ mod tests {
     #[test]
     fn a_dock_asks_for_the_length_its_titles_need() {
         let rows = [row(true), row(false)];
-        assert_eq!(needed(&rows, false, ICON_W_MAX), 92.0); // 44 + 4 + 44
-        assert_eq!(needed(&rows, true, ICON_W_MAX), 138.0); // 90 + 4 + 44
-        assert_eq!(needed(&[], true, ICON_W_MAX), 0.0);
+        assert_eq!(needed(&rows, false, ICON_W_MAX, 4.0), 92.0); // 44 + 4 + 44
+        assert_eq!(needed(&rows, true, ICON_W_MAX, 4.0), 138.0); // 90 + 4 + 44
+        assert_eq!(needed(&[], true, ICON_W_MAX, 4.0), 0.0);
+        // No gap: the buttons touch.
+        assert_eq!(needed(&rows, false, ICON_W_MAX, 0.0), 88.0);
     }
 
     #[test]
@@ -1234,12 +1264,12 @@ mod tests {
     #[test]
     fn pointer_lands_on_the_button_under_it() {
         let widths = vec![44.0, 180.0, 180.0];
-        assert_eq!(index_at(&widths, 0.0), Some(0));
-        assert_eq!(index_at(&widths, 40.0), Some(0));
-        assert_eq!(index_at(&widths, 60.0), Some(1));
-        assert_eq!(index_at(&widths, 250.0), Some(2));
-        assert_eq!(index_at(&widths, 900.0), Some(2));
-        assert_eq!(index_at(&[], 10.0), None);
+        assert_eq!(index_at(&widths, 0.0, 4.0), Some(0));
+        assert_eq!(index_at(&widths, 40.0, 4.0), Some(0));
+        assert_eq!(index_at(&widths, 60.0, 4.0), Some(1));
+        assert_eq!(index_at(&widths, 250.0, 4.0), Some(2));
+        assert_eq!(index_at(&widths, 900.0, 4.0), Some(2));
+        assert_eq!(index_at(&[], 10.0, 4.0), None);
     }
 
     #[test]
@@ -1249,11 +1279,12 @@ mod tests {
         let thin = Metrics {
             icon_w: (16.0 + ICON_PAD).clamp(ICON_W_MIN, ICON_W_MAX),
             titles: false,
+            gap: 4.0,
         };
         let rows = [row(true), row(true)];
         let lay = row_layout(&rows, 500.0, false, thin);
         assert_eq!(lay.widths, vec![36.0, 36.0]);
-        assert_eq!(needed(&rows, thin.titles, thin.icon_w), 76.0); // 36 + 4 + 36
+        assert_eq!(needed(&rows, thin.titles, thin.icon_w, thin.gap), 76.0); // 36 + 4 + 36
     }
 }
 
