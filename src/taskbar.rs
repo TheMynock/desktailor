@@ -3,8 +3,8 @@
 //! Modes:
 //!  * Off      - untouched
 //!  * Autohide - ABS_AUTOHIDE set (taskbar still appears on mouse-over)
-//!  * Full     - autohide + the taskbar windows themselves are hidden, and a
-//!               WinEvent hook re-hides them if Explorer shows them again.
+//!  * Full     - autohide + the taskbar windows hidden, and a WinEvent hook
+//!    re-hides them if Explorer shows them again.
 //!
 //! Crash safety: before changing anything we write the original state to
 //! `taskbar_state.txt`. If that file exists at startup, a previous run died

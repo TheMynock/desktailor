@@ -199,31 +199,34 @@ pub enum TrayAct {
 #[derive(Clone)]
 pub struct TrayAction(pub Rc<dyn Fn(usize, TrayAct)>);
 
+/// A click on a task button, reported by its index.
+type IndexFn = Rc<dyn Fn(usize)>;
+
 thread_local! {
-    static POPUP: RefCell<Option<Rc<Popup>>> = RefCell::new(None);
-    static MENU: RefCell<Option<Rc<Menu>>> = RefCell::new(None);
-    static TRAY: RefCell<Option<Rc<TrayOverflow>>> = RefCell::new(None);
-    static SYSTEM: RefCell<Option<Rc<SystemPanel>>> = RefCell::new(None);
-    static TASKS: RefCell<Option<Rc<TasksPanel>>> = RefCell::new(None);
-    static SETTINGS: RefCell<Option<Rc<Settings>>> = RefCell::new(None);
-    static TRAY_ACTION: RefCell<Option<TrayAction>> = RefCell::new(None);
-    static TASKS_ACTION: RefCell<Option<Rc<dyn Fn(usize)>>> = RefCell::new(None);
-    static TASKS_CONTEXT: RefCell<Option<Rc<dyn Fn(usize)>>> = RefCell::new(None);
-    static TASKS_CLOSE: RefCell<Option<Rc<dyn Fn(usize)>>> = RefCell::new(None);
+    static POPUP: RefCell<Option<Rc<Popup>>> = const { RefCell::new(None) };
+    static MENU: RefCell<Option<Rc<Menu>>> = const { RefCell::new(None) };
+    static TRAY: RefCell<Option<Rc<TrayOverflow>>> = const { RefCell::new(None) };
+    static SYSTEM: RefCell<Option<Rc<SystemPanel>>> = const { RefCell::new(None) };
+    static TASKS: RefCell<Option<Rc<TasksPanel>>> = const { RefCell::new(None) };
+    static SETTINGS: RefCell<Option<Rc<Settings>>> = const { RefCell::new(None) };
+    static TRAY_ACTION: RefCell<Option<TrayAction>> = const { RefCell::new(None) };
+    static TASKS_ACTION: RefCell<Option<IndexFn>> = RefCell::new(None);
+    static TASKS_CONTEXT: RefCell<Option<IndexFn>> = RefCell::new(None);
+    static TASKS_CLOSE: RefCell<Option<IndexFn>> = RefCell::new(None);
     /// Every app the launcher has read, loaded once.
-    static APP_LIST: RefCell<Option<Vec<apps::App>>> = RefCell::new(None);
+    static APP_LIST: RefCell<Option<Vec<apps::App>>> = const { RefCell::new(None) };
     /// The apps the page lists now, each with its category.
-    static APP_ROWS: RefCell<Vec<(apps::App, String)>> = RefCell::new(Vec::new());
+    static APP_ROWS: RefCell<Vec<(apps::App, String)>> = const { RefCell::new(Vec::new()) };
     /// The categories the "Move" list offers.
-    static PICKER_CATS: RefCell<Vec<String>> = RefCell::new(Vec::new());
+    static PICKER_CATS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     /// The text the app list is filtered by.
-    static APP_FILTER: RefCell<String> = RefCell::new(String::new());
+    static APP_FILTER: RefCell<String> = const { RefCell::new(String::new()) };
     /// The pinned entries the page shows, in the same order.
-    static PINNED: RefCell<Vec<String>> = RefCell::new(Vec::new());
+    static PINNED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     /// The config keys of the tray rows, in the same order.
-    static TRAY_KEYS: RefCell<Vec<String>> = RefCell::new(Vec::new());
+    static TRAY_KEYS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     /// The pinned task programs the page shows, in the same order.
-    static TASK_PINNED: RefCell<Vec<String>> = RefCell::new(Vec::new());
+    static TASK_PINNED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 fn current() -> Option<Rc<Popup>> {
@@ -587,8 +590,8 @@ pub fn init() {
         layout_drop(&kind, zone, at, from_zone, from_index)
     });
     values.on_open_module(|kind| open_module(&kind));
-    values.on_layout_remove(|zone, index| layout_remove(zone, index));
-    values.on_set_spacer_size(|size| set_spacer_size(size));
+    values.on_layout_remove(layout_remove);
+    values.on_set_spacer_size(set_spacer_size);
     values.on_toggle_pin(toggle_pin);
     values.on_move_app(move_app);
     values.on_refresh_apps(refresh_apps);
@@ -1174,13 +1177,7 @@ fn tray_on_other_bar(cfg: &Config, bar: usize) -> bool {
 /// The modules the bar knows. The mini bar offers the ones that are not on the
 /// bar yet.
 const KNOWN_MODULES: [&str; 7] = [
-    "launcher",
-    "tasks",
-    "tray",
-    "clock",
-    "system",
-    "title",
-    "spacer",
+    "launcher", "tasks", "tray", "clock", "system", "title", "spacer",
 ];
 
 /// One module on the mini bar, or in the list of modules to add. `index` is the
@@ -1542,7 +1539,7 @@ fn fill_tray_rows(cfg: &BarCfg) {
     let mut hidden: Vec<bool> = Vec::new();
     let mut keys: Vec<String> = Vec::new();
     for (label, key, _) in crate::modules::tray::icons_for_settings() {
-        hidden.push(cfg.tray.hidden.iter().any(|k| *k == key));
+        hidden.push(cfg.tray.hidden.contains(&key));
         labels.push(label);
         keys.push(key);
     }
@@ -1559,8 +1556,8 @@ fn fill_tray_rows(cfg: &BarCfg) {
     // Sort by name, so hiding an icon does not move the rows around.
     let mut rows: Vec<(String, bool, String)> = labels
         .into_iter()
-        .zip(hidden.into_iter())
-        .zip(keys.into_iter())
+        .zip(hidden)
+        .zip(keys)
         .map(|((label, hidden), key)| (label, hidden, key))
         .collect();
     rows.sort_by_key(|(label, _, _)| label.to_lowercase());
@@ -1749,7 +1746,7 @@ fn toggle_tray(index: i32) {
     };
     let cfg = settings_bar_cfg(&file_config());
     let mut hidden = cfg.tray.hidden.clone();
-    if hidden.iter().any(|k| *k == key) {
+    if hidden.contains(&key) {
         hidden.retain(|k| *k != key);
     } else {
         hidden.push(key);
@@ -1791,6 +1788,9 @@ fn region_mut<'a>(
 /// Put a module in one region, taking it out of the others first. A module that
 /// is already on the bar keeps its size; a new one gets a size that suits it.
 /// Any region can hold a module that fills the bar.
+// Nine values: the three regions, the module, its two places, and the two
+// numbers that say where it came from. A struct would only move them about.
+#[allow(clippy::too_many_arguments)]
 fn drop_into(
     start: &mut Vec<(String, String)>,
     center: &mut Vec<(String, String)>,
@@ -2167,8 +2167,9 @@ fn choose_option(key: &str, value: i32) {
         let word = match value {
             1 => "\"flag\"",
             2 => "\"apple\"",
-            3 => "\"search\"",
-            4 => "\"blue\"",
+            3 => "\"apple_black\"",
+            4 => "\"search\"",
+            5 => "\"blue\"",
             _ => "\"grid\"",
         };
         write_option("launcher", "icon", word);
@@ -3376,213 +3377,6 @@ fn button_for(msg: u32) -> PointerEventButton {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn table(items: &[(&str, &str)]) -> Vec<(String, String)> {
-        items
-            .iter()
-            .map(|(k, s)| (k.to_string(), s.to_string()))
-            .collect()
-    }
-
-    #[test]
-    fn a_module_dropped_on_the_bar_changes_region() {
-        let mut start = table(&[("launcher", "48")]);
-        let mut center = table(&[("tasks", "\"fill\"")]);
-        let mut end = table(&[("clock", "90")]);
-
-        // The clock goes to the start, and keeps its size.
-        drop_into(&mut start, &mut center, &mut end, "clock", 0, 2, 2, 0);
-        assert_eq!(start, table(&[("launcher", "48"), ("clock", "90")]));
-        assert!(end.is_empty());
-
-        // The task list leaves the middle. It still fills, so it grows across
-        // the space between the start and the end.
-        drop_into(&mut start, &mut center, &mut end, "tasks", 2, 99, 1, 0);
-        assert!(center.is_empty());
-        assert_eq!(end, table(&[("tasks", "\"fill\"")]));
-    }
-
-    #[test]
-    fn several_spacers_live_side_by_side() {
-        let mut start = table(&[("spacer", "24"), ("clock", "90"), ("spacer", "60")]);
-        let mut center = Vec::new();
-        let mut end = Vec::new();
-        // The second spacer moves to the end, and the first one stays.
-        drop_into(&mut start, &mut center, &mut end, "spacer", 2, 99, 0, 2);
-        assert_eq!(start, table(&[("spacer", "24"), ("clock", "90")]));
-        assert_eq!(end, table(&[("spacer", "60")]));
-    }
-
-    #[test]
-    fn a_new_module_gets_a_size_that_suits_it() {
-        let mut start = Vec::new();
-        let mut center = table(&[("tasks", "\"fill\"")]);
-        let mut end = Vec::new();
-        drop_into(&mut start, &mut center, &mut end, "tray", 1, 99, -1, -1);
-        assert_eq!(center, table(&[("tasks", "\"fill\""), ("tray", "120")]));
-        drop_into(&mut start, &mut center, &mut end, "system", 0, 99, -1, -1);
-        assert_eq!(start, table(&[("system", "36")]));
-    }
-
-    #[test]
-    fn a_module_lands_at_the_place_the_pointer_names() {
-        let mut start = table(&[("launcher", "48"), ("system", "36")]);
-        let mut center = Vec::new();
-        let mut end = Vec::new();
-        drop_into(&mut start, &mut center, &mut end, "clock", 0, 1, -1, -1);
-        assert_eq!(
-            start,
-            table(&[("launcher", "48"), ("clock", "90"), ("system", "36")])
-        );
-    }
-
-    #[test]
-    fn a_module_moves_to_the_slot_it_was_dropped_on() {
-        let mut start = table(&[("launcher", "48"), ("clock", "90"), ("system", "36")]);
-        let mut center = Vec::new();
-        let mut end = Vec::new();
-        // The launcher goes between the clock and the system button.
-        drop_into(&mut start, &mut center, &mut end, "launcher", 0, 2, 0, 0);
-        assert_eq!(
-            start,
-            table(&[("clock", "90"), ("launcher", "48"), ("system", "36")])
-        );
-    }
-
-    #[test]
-    fn gear_modules_are_counted_over_all_bars() {
-        // The default file has one, at the end of the bar.
-        assert_eq!(system_modules(&crate::config::Config::builtin()), 1);
-        // A bar without one counts zero, whatever its other modules are.
-        let text = "[[bar]]\n\n[bar.panel]\nname = \"Empty\"\n\n[[bar.layout.start]]\nmodule = \"clock\"\nsize = 90\n";
-        let cfg = crate::config::Config::parse(text).unwrap();
-        assert_eq!(system_modules(&cfg), 0);
-    }
-
-    #[test]
-    fn a_broken_config_is_not_written() {
-        let dir = std::env::temp_dir().join("officiumsera-write-test");
-        let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join("config.toml");
-        std::fs::write(&path, crate::config::DEFAULT_CONFIG).unwrap();
-
-        // A layout edit that still parses is written as usual.
-        assert!(crate::config::set_layout(
-            &path,
-            0,
-            &[("clock".to_string(), "90".to_string())],
-            &[],
-            &[]
-        )
-        .is_ok());
-        assert!(crate::config::Config::load(&path).is_ok());
-
-        // A value that breaks the file is refused, and the old text stays.
-        let before = std::fs::read_to_string(&path).unwrap();
-        assert!(crate::config::set_value(&path, 0, "panel", "thickness", "not a number").is_err());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    const SCREEN: RECT = RECT {
-        left: 0,
-        top: 0,
-        right: 1920,
-        bottom: 1080,
-    };
-
-    fn bar(edge: Edge) -> RECT {
-        match edge {
-            Edge::Bottom => RECT {
-                left: 0,
-                top: 1032,
-                right: 1920,
-                bottom: 1080,
-            },
-            Edge::Top => RECT {
-                left: 0,
-                top: 0,
-                right: 1920,
-                bottom: 48,
-            },
-            Edge::Left => RECT {
-                left: 0,
-                top: 0,
-                right: 48,
-                bottom: 1080,
-            },
-            Edge::Right => RECT {
-                left: 1872,
-                top: 0,
-                right: 1920,
-                bottom: 1080,
-            },
-        }
-    }
-
-    #[test]
-    fn bottom_bar_opens_upwards_by_its_button() {
-        assert_eq!(
-            place_in(bar(Edge::Bottom), Edge::Bottom, SCREEN, 8, 640, 400),
-            (8, 632)
-        );
-    }
-
-    #[test]
-    fn top_bar_opens_downwards() {
-        assert_eq!(
-            place_in(bar(Edge::Top), Edge::Top, SCREEN, 8, 640, 400),
-            (8, 48)
-        );
-    }
-
-    #[test]
-    fn vertical_bar_opens_sideways_by_its_button() {
-        assert_eq!(
-            place_in(bar(Edge::Left), Edge::Left, SCREEN, 100, 640, 400),
-            (48, 100)
-        );
-        assert_eq!(
-            place_in(bar(Edge::Right), Edge::Right, SCREEN, 100, 640, 400),
-            (1232, 100)
-        );
-    }
-
-    #[test]
-    fn a_button_near_the_end_slides_the_popup_back() {
-        // Bottom bar, button at x = 1600: the popup would end past 1920.
-        assert_eq!(
-            place_in(bar(Edge::Bottom), Edge::Bottom, SCREEN, 1600, 640, 400),
-            (1280, 632)
-        );
-        // Left bar, button low on the bar.
-        assert_eq!(
-            place_in(bar(Edge::Left), Edge::Left, SCREEN, 900, 640, 400),
-            (48, 680)
-        );
-    }
-
-    #[test]
-    fn a_monitor_with_an_offset_still_holds_the_popup() {
-        let mon = RECT {
-            left: -1920,
-            top: 0,
-            right: 0,
-            bottom: 1080,
-        };
-        let bar = RECT {
-            left: -1920,
-            top: 1032,
-            right: 0,
-            bottom: 1080,
-        };
-        assert_eq!(place_in(bar, Edge::Bottom, mon, 8, 640, 400), (-1912, 632));
-    }
-}
-
 unsafe extern "system" fn popup_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -3938,5 +3732,212 @@ unsafe extern "system" fn tray_wnd_proc(
         }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn table(items: &[(&str, &str)]) -> Vec<(String, String)> {
+        items
+            .iter()
+            .map(|(k, s)| (k.to_string(), s.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn a_module_dropped_on_the_bar_changes_region() {
+        let mut start = table(&[("launcher", "48")]);
+        let mut center = table(&[("tasks", "\"fill\"")]);
+        let mut end = table(&[("clock", "90")]);
+
+        // The clock goes to the start, and keeps its size.
+        drop_into(&mut start, &mut center, &mut end, "clock", 0, 2, 2, 0);
+        assert_eq!(start, table(&[("launcher", "48"), ("clock", "90")]));
+        assert!(end.is_empty());
+
+        // The task list leaves the middle. It still fills, so it grows across
+        // the space between the start and the end.
+        drop_into(&mut start, &mut center, &mut end, "tasks", 2, 99, 1, 0);
+        assert!(center.is_empty());
+        assert_eq!(end, table(&[("tasks", "\"fill\"")]));
+    }
+
+    #[test]
+    fn several_spacers_live_side_by_side() {
+        let mut start = table(&[("spacer", "24"), ("clock", "90"), ("spacer", "60")]);
+        let mut center = Vec::new();
+        let mut end = Vec::new();
+        // The second spacer moves to the end, and the first one stays.
+        drop_into(&mut start, &mut center, &mut end, "spacer", 2, 99, 0, 2);
+        assert_eq!(start, table(&[("spacer", "24"), ("clock", "90")]));
+        assert_eq!(end, table(&[("spacer", "60")]));
+    }
+
+    #[test]
+    fn a_new_module_gets_a_size_that_suits_it() {
+        let mut start = Vec::new();
+        let mut center = table(&[("tasks", "\"fill\"")]);
+        let mut end = Vec::new();
+        drop_into(&mut start, &mut center, &mut end, "tray", 1, 99, -1, -1);
+        assert_eq!(center, table(&[("tasks", "\"fill\""), ("tray", "120")]));
+        drop_into(&mut start, &mut center, &mut end, "system", 0, 99, -1, -1);
+        assert_eq!(start, table(&[("system", "36")]));
+    }
+
+    #[test]
+    fn a_module_lands_at_the_place_the_pointer_names() {
+        let mut start = table(&[("launcher", "48"), ("system", "36")]);
+        let mut center = Vec::new();
+        let mut end = Vec::new();
+        drop_into(&mut start, &mut center, &mut end, "clock", 0, 1, -1, -1);
+        assert_eq!(
+            start,
+            table(&[("launcher", "48"), ("clock", "90"), ("system", "36")])
+        );
+    }
+
+    #[test]
+    fn a_module_moves_to_the_slot_it_was_dropped_on() {
+        let mut start = table(&[("launcher", "48"), ("clock", "90"), ("system", "36")]);
+        let mut center = Vec::new();
+        let mut end = Vec::new();
+        // The launcher goes between the clock and the system button.
+        drop_into(&mut start, &mut center, &mut end, "launcher", 0, 2, 0, 0);
+        assert_eq!(
+            start,
+            table(&[("clock", "90"), ("launcher", "48"), ("system", "36")])
+        );
+    }
+
+    #[test]
+    fn gear_modules_are_counted_over_all_bars() {
+        // The default file has one, at the end of the bar.
+        assert_eq!(system_modules(&crate::config::Config::builtin()), 1);
+        // A bar without one counts zero, whatever its other modules are.
+        let text = "[[bar]]\n\n[bar.panel]\nname = \"Empty\"\n\n[[bar.layout.start]]\nmodule = \"clock\"\nsize = 90\n";
+        let cfg = crate::config::Config::parse(text).unwrap();
+        assert_eq!(system_modules(&cfg), 0);
+    }
+
+    #[test]
+    fn a_broken_config_is_not_written() {
+        let dir = std::env::temp_dir().join("officiumsera-write-test");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("config.toml");
+        std::fs::write(&path, crate::config::DEFAULT_CONFIG).unwrap();
+
+        // A layout edit that still parses is written as usual.
+        assert!(crate::config::set_layout(
+            &path,
+            0,
+            &[("clock".to_string(), "90".to_string())],
+            &[],
+            &[]
+        )
+        .is_ok());
+        assert!(crate::config::Config::load(&path).is_ok());
+
+        // A value that breaks the file is refused, and the old text stays.
+        let before = std::fs::read_to_string(&path).unwrap();
+        assert!(crate::config::set_value(&path, 0, "panel", "thickness", "not a number").is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    const SCREEN: RECT = RECT {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+    };
+
+    fn bar(edge: Edge) -> RECT {
+        match edge {
+            Edge::Bottom => RECT {
+                left: 0,
+                top: 1032,
+                right: 1920,
+                bottom: 1080,
+            },
+            Edge::Top => RECT {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 48,
+            },
+            Edge::Left => RECT {
+                left: 0,
+                top: 0,
+                right: 48,
+                bottom: 1080,
+            },
+            Edge::Right => RECT {
+                left: 1872,
+                top: 0,
+                right: 1920,
+                bottom: 1080,
+            },
+        }
+    }
+
+    #[test]
+    fn bottom_bar_opens_upwards_by_its_button() {
+        assert_eq!(
+            place_in(bar(Edge::Bottom), Edge::Bottom, SCREEN, 8, 640, 400),
+            (8, 632)
+        );
+    }
+
+    #[test]
+    fn top_bar_opens_downwards() {
+        assert_eq!(
+            place_in(bar(Edge::Top), Edge::Top, SCREEN, 8, 640, 400),
+            (8, 48)
+        );
+    }
+
+    #[test]
+    fn vertical_bar_opens_sideways_by_its_button() {
+        assert_eq!(
+            place_in(bar(Edge::Left), Edge::Left, SCREEN, 100, 640, 400),
+            (48, 100)
+        );
+        assert_eq!(
+            place_in(bar(Edge::Right), Edge::Right, SCREEN, 100, 640, 400),
+            (1232, 100)
+        );
+    }
+
+    #[test]
+    fn a_button_near_the_end_slides_the_popup_back() {
+        // Bottom bar, button at x = 1600: the popup would end past 1920.
+        assert_eq!(
+            place_in(bar(Edge::Bottom), Edge::Bottom, SCREEN, 1600, 640, 400),
+            (1280, 632)
+        );
+        // Left bar, button low on the bar.
+        assert_eq!(
+            place_in(bar(Edge::Left), Edge::Left, SCREEN, 900, 640, 400),
+            (48, 680)
+        );
+    }
+
+    #[test]
+    fn a_monitor_with_an_offset_still_holds_the_popup() {
+        let mon = RECT {
+            left: -1920,
+            top: 0,
+            right: 0,
+            bottom: 1080,
+        };
+        let bar = RECT {
+            left: -1920,
+            top: 1032,
+            right: 0,
+            bottom: 1080,
+        };
+        assert_eq!(place_in(bar, Edge::Bottom, mon, 8, 640, 400), (-1912, 632));
     }
 }

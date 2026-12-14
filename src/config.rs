@@ -386,6 +386,15 @@ pub enum FrameStyle {
 }
 
 impl FrameStyle {
+    /// The word the config file uses.
+    pub fn word(self) -> &'static str {
+        match self {
+            FrameStyle::Flat => "flat",
+            FrameStyle::Raised => "raised",
+            FrameStyle::Sunken => "sunken",
+        }
+    }
+
     /// 0 flat, 1 raised, 2 sunken: the number ui/panel.slint draws.
     pub fn code(self) -> i32 {
         match self {
@@ -413,6 +422,16 @@ pub enum TaskStyle {
     #[default]
     Flat,
     Raised,
+}
+
+impl TaskStyle {
+    /// The word the config file uses.
+    pub fn word(self) -> &'static str {
+        match self {
+            TaskStyle::Flat => "flat",
+            TaskStyle::Raised => "raised",
+        }
+    }
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -478,6 +497,9 @@ pub enum LauncherIcon {
     Flag,
     /// A rainbow apple, in the shape of the old System 7 mark.
     Apple,
+    /// A solid black apple, as the macOS menu bar shows it.
+    #[serde(rename = "apple_black")]
+    AppleBlack,
     /// A magnifying glass, for an "Applications" button.
     Search,
     /// The four panes in one shade of blue.
@@ -485,14 +507,28 @@ pub enum LauncherIcon {
 }
 
 impl LauncherIcon {
-    /// The number ui/panel.slint draws.
+    /// The word the config file uses.
+    pub fn word(self) -> &'static str {
+        match self {
+            LauncherIcon::Grid => "grid",
+            LauncherIcon::Flag => "flag",
+            LauncherIcon::Apple => "apple",
+            LauncherIcon::AppleBlack => "apple_black",
+            LauncherIcon::Search => "search",
+            LauncherIcon::Blue => "blue",
+        }
+    }
+
+    /// The number ui/panel.slint draws. It is also the place of the picture in
+    /// the settings list, so the two must stay in the same order.
     pub fn code(self) -> i32 {
         match self {
             LauncherIcon::Grid => 0,
             LauncherIcon::Flag => 1,
             LauncherIcon::Apple => 2,
-            LauncherIcon::Search => 3,
-            LauncherIcon::Blue => 4,
+            LauncherIcon::AppleBlack => 3,
+            LauncherIcon::Search => 4,
+            LauncherIcon::Blue => 5,
         }
     }
 }
@@ -1484,8 +1520,10 @@ pub fn copy_bar(path: &Path, from: usize, to: usize) -> Result<bool, String> {
         text = set_bar_key_in(&text, to, "panel", key, &value)?;
     }
     // The modules' own options too, so the copy is the same bar in every way
-    // that shows. The launcher's and the task list's pin lists are shared by
-    // the whole program, so only the per-bar options of a module are here.
+    // that shows: the launcher's picture, word and button, the task list's
+    // style, the frames, and the clock's sunken box. The launcher's and the
+    // task list's pin lists are shared by the whole program, so only the
+    // per-bar options of a module are here.
     let clock = if src.clock.format.is_24h() {
         "24h"
     } else {
@@ -1503,14 +1541,25 @@ pub fn copy_bar(path: &Path, from: usize, to: usize) -> Result<bool, String> {
     let modules = [
         ("clock", "format", toml_string(clock)),
         ("clock", "date", toml_string(date)),
+        ("clock", "sunken", src.clock.sunken.to_string()),
         ("clock", "background", toml_string(&src.clock.background)),
         ("tasks", "text", toml_string(text_mode)),
+        ("tasks", "style", toml_string(src.tasks.style.word())),
         ("tasks", "spacing", src.tasks.spacing.to_string()),
         ("tasks", "background", toml_string(&src.tasks.background)),
+        ("launcher", "label", toml_string(&src.launcher.label)),
+        ("launcher", "icon", toml_string(src.launcher.icon.word())),
+        ("launcher", "raised", src.launcher.raised.to_string()),
         ("launcher", "max_rows", src.launcher.max_rows.to_string()),
         ("launcher", "orb", src.launcher.orb.to_string()),
-        ("launcher", "background", toml_string(&src.launcher.background)),
+        (
+            "launcher",
+            "background",
+            toml_string(&src.launcher.background),
+        ),
+        ("tray", "style", toml_string(src.tray.style.word())),
         ("tray", "background", toml_string(&src.tray.background)),
+        ("system", "style", toml_string(src.system.style.word())),
         ("system", "background", toml_string(&src.system.background)),
         ("title", "background", toml_string(&src.title.background)),
     ];
@@ -1522,14 +1571,11 @@ pub fn copy_bar(path: &Path, from: usize, to: usize) -> Result<bool, String> {
     Ok(tray)
 }
 
+/// One region of a layout, as the file writes it: the module, then its size.
+type LayoutTable = Vec<(String, String)>;
+
 /// One bar's layout, in the shape the file writes it.
-fn layout_tables(
-    bar: &BarCfg,
-) -> (
-    Vec<(String, String)>,
-    Vec<(String, String)>,
-    Vec<(String, String)>,
-) {
+fn layout_tables(bar: &BarCfg) -> (LayoutTable, LayoutTable, LayoutTable) {
     let conv = |items: &Vec<ItemCfg>| -> Vec<(String, String)> {
         items
             .iter()
@@ -2270,7 +2316,7 @@ module = "system"
 size = 28
 
 [bar.launcher]
-icon = "apple"
+icon = "apple_black"
 
 [bar.clock]
 date = "below"
@@ -2805,6 +2851,22 @@ mod tests {
     }
 
     #[test]
+    fn the_macos_menu_bar_has_a_black_apple() {
+        let layout = |name: &str| {
+            BUILTIN_LAYOUTS
+                .iter()
+                .find(|(n, _)| *n == name)
+                .unwrap_or_else(|| panic!("no {name} layout"))
+                .1
+        };
+        let mac = Config::parse(layout("macOS")).unwrap();
+        assert_eq!(mac.bars[0].launcher.icon, LauncherIcon::AppleBlack);
+        // System 7 keeps the rainbow one.
+        let sys7 = Config::parse(layout("Apple System 7")).unwrap();
+        assert_eq!(sys7.bars[0].launcher.icon, LauncherIcon::Apple);
+    }
+
+    #[test]
     fn every_builtin_layout_reads() {
         for (name, text) in BUILTIN_LAYOUTS {
             let c = Config::parse(text).unwrap_or_else(|e| panic!("{name} does not read: {e}"));
@@ -3149,7 +3211,7 @@ moves = [\"Steam = Games\"]
     fn a_copy_brings_the_bar_over_but_keeps_its_edge() {
         let path = temp_config(
             "officiumsera_test_copy_layout.toml",
-            "[[bar]]\n\n[bar.panel]\nname = \"One\"\nedge = \"bottom\"\nmonitor = 1\nmode = \"dock\"\nthickness = 80\ndock_max_length = 600\ndock_margin = 20\npadding = 14\nspacing = 10\nbackground = \"#112233\"\ntext_color = \"#FFCC00\"\nfont = \"Arial\"\nhide_native_taskbar = \"autohide\"\n\n[bar.clock]\nformat = \"24h\"\n\n[bar.tasks]\ntext = \"never\"\nspacing = 7\norder = [\"a.exe\"]\n\n[bar.launcher]\nmax_rows = 9\n\n[[bar.layout.start]]\nmodule = \"launcher\"\nsize = 48\n\n[[bar.layout.center]]\nmodule = \"tasks\"\nsize = \"fill\"\n\n[[bar.layout.end]]\nmodule = \"tray\"\nsize = 120\n\n[[bar]]\n\n[bar.panel]\nname = \"Two\"\nedge = \"top\"\nmonitor = 2\nthickness = 48\n",
+            "[[bar]]\n\n[bar.panel]\nname = \"One\"\nedge = \"bottom\"\nmonitor = 1\nmode = \"dock\"\nthickness = 80\ndock_max_length = 600\ndock_margin = 20\npadding = 14\nspacing = 10\nbackground = \"#112233\"\ntext_color = \"#FFCC00\"\nfont = \"Arial\"\nhide_native_taskbar = \"autohide\"\n\n[bar.clock]\nformat = \"24h\"\nsunken = true\n\n[bar.tasks]\ntext = \"never\"\nstyle = \"raised\"\nspacing = 7\norder = [\"a.exe\"]\n\n[bar.system]\nstyle = \"raised\"\n\n[bar.launcher]\nlabel = \"Start\"\nicon = \"apple_black\"\nraised = true\nmax_rows = 9\n\n[[bar.layout.start]]\nmodule = \"launcher\"\nsize = 48\n\n[[bar.layout.center]]\nmodule = \"tasks\"\nsize = \"fill\"\n\n[[bar.layout.end]]\nmodule = \"tray\"\nsize = 120\n\n[[bar]]\n\n[bar.panel]\nname = \"Two\"\nedge = \"top\"\nmonitor = 2\nthickness = 48\n",
         );
         // The tray works on one bar only, so it stays out of the copy.
         assert!(copy_bar(&path, 0, 1).unwrap());
@@ -3175,6 +3237,13 @@ moves = [\"Steam = Games\"]
         assert_eq!(c.bars[1].tasks.text, TasksText::Never);
         assert_eq!(c.bars[1].tasks.spacing, 7);
         assert_eq!(c.bars[1].tasks.order, vec!["a.exe".to_string()]);
+        assert!(c.bars[1].clock.sunken);
+        assert_eq!(c.bars[1].tasks.style, TaskStyle::Raised);
+        assert_eq!(c.bars[1].system.style, FrameStyle::Raised);
+        // The launcher's picture and word come over with the rest.
+        assert_eq!(c.bars[1].launcher.icon, LauncherIcon::AppleBlack);
+        assert_eq!(c.bars[1].launcher.label, "Start");
+        assert!(c.bars[1].launcher.raised);
         assert_eq!(c.bars[1].launcher.max_rows, 9);
         assert_eq!(c.bars[1].layout.start[0].module, "launcher");
         assert_eq!(c.bars[1].layout.center[0].resolved_size(), Size::Fill);

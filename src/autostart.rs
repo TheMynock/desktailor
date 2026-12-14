@@ -93,7 +93,9 @@ fn command_line() -> Option<String> {
         data.truncate(len as usize);
         // REG_SZ is UTF-16 with a zero at the end.
         let mut units: Vec<u16> = data
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         while units.last() == Some(&0) {
@@ -158,7 +160,9 @@ mod tests {
     fn the_run_value_is_a_quoted_path_with_a_zero() {
         let bytes = crt_command("C:\\Program Files\\panel\\officiumsera.exe");
         let units: Vec<u16> = bytes
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         let text = String::from_utf16(&units[..units.len() - 1]).unwrap();

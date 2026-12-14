@@ -196,7 +196,9 @@ fn read_string(key: HKEY, name: PCWSTR) -> Option<String> {
     let data = read_value(key, name)?;
     // A string value is UTF-16 with a zero at the end.
     let mut units: Vec<u16> = data
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|c| u16::from_le_bytes([c[0], c[1]]))
         .collect();
     while units.last() == Some(&0) {

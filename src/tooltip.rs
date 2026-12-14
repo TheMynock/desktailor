@@ -248,7 +248,7 @@ fn tool_info(owner: HWND, text: PWSTR) -> TTTOOLINFOW {
 
 /// Make the tip window (or take the one already made). The window is never
 /// shown until a tip activates it.
-fn ensure<'a>(tip: &'a mut Option<Tip>) -> &'a mut Option<Tip> {
+fn ensure(tip: &mut Option<Tip>) -> &mut Option<Tip> {
     if tip.is_some() {
         return tip;
     }

@@ -161,7 +161,9 @@ fn parse(code: u32, bytes: &[u8]) -> Option<Notice> {
     let tip_at = start + at.tip;
     let tip = if bytes.len() >= tip_at + 256 {
         let units: Vec<u16> = bytes[tip_at..tip_at + 256]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .take_while(|u| *u != 0)
             .collect();
@@ -327,19 +329,15 @@ unsafe extern "system" fn tray_proc(
         if !cds.lpData.is_null() && cds.cbData >= 40 {
             let bytes = std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize);
             let code = cds.dwData as u32;
-            match parse(code, bytes) {
-                Some(notice) => {
-                    INBOX.with(|inbox| {
-                        if let Ok(mut inbox) = inbox.try_borrow_mut() {
-                            inbox.push(notice);
-                        }
-                    });
-                    crate::host::request_pump();
-                }
-                // Other programs send their own messages to a window of this
-                // class (Windhawk does). They are passed to Explorer and
-                // ignored here.
-                None => {}
+            // Other programs send their own messages to a window of this class
+            // (Windhawk does). They are passed to Explorer and ignored here.
+            if let Some(notice) = parse(code, bytes) {
+                INBOX.with(|inbox| {
+                    if let Ok(mut inbox) = inbox.try_borrow_mut() {
+                        inbox.push(notice);
+                    }
+                });
+                crate::host::request_pump();
             }
             forward_later(code, bytes);
         }

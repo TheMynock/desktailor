@@ -624,10 +624,7 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
     let mut rows: Vec<Row> = Vec::new();
     for (i, app) in pinned.iter().enumerate() {
         let owner = entries.iter().enumerate().position(|(j, e)| {
-            !claimed[j]
-                && e.path
-                    .as_deref()
-                    .map_or(false, |p| apps::same(p, &app.path))
+            !claimed[j] && e.path.as_deref().is_some_and(|p| apps::same(p, &app.path))
         });
         let hwnd = owner.map(|j| {
             claimed[j] = true;
@@ -1191,6 +1188,23 @@ fn popup_close(state: &Rc<RefCell<State>>, ui: &PanelWindow, index: usize) {
     refresh(state, ui);
 }
 
+// ----------------------------------------------------------- actions -------
+
+/// Taskbar-style click: restore if minimized, minimize if already active,
+/// otherwise bring to front.
+fn activate_window(hwnd: HWND) {
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+            let _ = SetForegroundWindow(hwnd);
+        } else if GetForegroundWindow() == hwnd {
+            let _ = ShowWindow(hwnd, SW_MINIMIZE);
+        } else {
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1293,22 +1307,5 @@ mod tests {
         let lay = row_layout(&rows, 500.0, false, thin);
         assert_eq!(lay.widths, vec![36.0, 36.0]);
         assert_eq!(needed(&rows, thin.titles, thin.icon_w, thin.gap), 76.0); // 36 + 4 + 36
-    }
-}
-
-// ----------------------------------------------------------- actions -------
-
-/// Taskbar-style click: restore if minimized, minimize if already active,
-/// otherwise bring to front.
-fn activate_window(hwnd: HWND) {
-    unsafe {
-        if IsIconic(hwnd).as_bool() {
-            let _ = ShowWindow(hwnd, SW_RESTORE);
-            let _ = SetForegroundWindow(hwnd);
-        } else if GetForegroundWindow() == hwnd {
-            let _ = ShowWindow(hwnd, SW_MINIMIZE);
-        } else {
-            let _ = SetForegroundWindow(hwnd);
-        }
     }
 }

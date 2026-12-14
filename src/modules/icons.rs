@@ -197,10 +197,10 @@ fn hbitmap_to_image(hbm: HBITMAP) -> Option<Image> {
 
         // Some sources give opaque pixels with alpha left at 0; treat those
         // as fully opaque instead of drawing nothing.
-        let no_alpha = data.chunks_exact(4).all(|p| p[3] == 0);
+        let no_alpha = data.as_chunks::<4>().0.iter().all(|p| p[3] == 0);
 
         let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(w as u32, h as u32);
-        for (dst, p) in buf.make_mut_slice().iter_mut().zip(data.chunks_exact(4)) {
+        for (dst, p) in buf.make_mut_slice().iter_mut().zip(data.as_chunks::<4>().0) {
             // memory order is B, G, R, A
             let a = if no_alpha { 255 } else { p[3] };
             *dst = Rgba8Pixel {

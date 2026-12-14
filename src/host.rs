@@ -19,13 +19,12 @@ use slint::{Color, ComponentHandle, LogicalPosition, ModelRc, PhysicalSize, VecM
 use windows::Win32::Foundation::{COLORREF, HANDLE, HWND, LPARAM, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, ClientToScreen, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject,
-    EndPaint, GetDC, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
-    DIB_RGB_COLORS, HDC, HBITMAP, HGDIOBJ, PAINTSTRUCT, AC_SRC_ALPHA, AC_SRC_OVER,
+    EndPaint, GetDC, ReleaseDC, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO,
+    BITMAPINFOHEADER, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, PAINTSTRUCT,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, KillTimer, PostMessageW, SetTimer, UpdateLayeredWindow,
-    ULW_ALPHA, WM_APP,
+    GetClientRect, KillTimer, PostMessageW, SetTimer, UpdateLayeredWindow, ULW_ALPHA, WM_APP,
 };
 
 use crate::config::{self, BarCfg};
@@ -112,7 +111,7 @@ pub fn request_relayout() {
 thread_local! {
     /// One Slint window per component window, in creation order:
     /// 0 = the panel, 1 = the launcher popup.
-    static ADAPTERS: RefCell<Vec<Rc<MinimalSoftwareWindow>>> = RefCell::new(Vec::new());
+    static ADAPTERS: RefCell<Vec<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The Slint window that belongs to the `index`-th created component window.
@@ -200,14 +199,14 @@ impl MemDib {
                 ..Default::default()
             };
             let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-            let bitmap = match CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, HANDLE::default(), 0)
-            {
-                Ok(b) => b,
-                Err(_) => {
-                    let _ = DeleteDC(dc);
-                    return None;
-                }
-            };
+            let bitmap =
+                match CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, HANDLE::default(), 0) {
+                    Ok(b) => b,
+                    Err(_) => {
+                        let _ = DeleteDC(dc);
+                        return None;
+                    }
+                };
             let old = SelectObject(dc, bitmap);
             Some(MemDib {
                 dc,
@@ -761,4 +760,3 @@ fn module_color(name: &str) -> Color {
     let (r, g, b) = PALETTE[(h as usize) % PALETTE.len()];
     Color::from_rgb_u8(r, g, b)
 }
-

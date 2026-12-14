@@ -100,7 +100,7 @@ thread_local! {
     /// The bars' windows, in config order.
     static WINDOWS: RefCell<Vec<BarWindow>> = const { RefCell::new(Vec::new()) };
     /// The Slint host of each bar, in the same order.
-    static HOSTS: RefCell<Vec<Option<Rc<Host>>>> = RefCell::new(Vec::new());
+    static HOSTS: RefCell<Vec<Option<Rc<Host>>>> = const { RefCell::new(Vec::new()) };
     /// The bar whose modules run now. A module, or a popup it opened, reads
     /// this to know which bar it belongs to.
     static ACTIVE_BAR: Cell<usize> = const { Cell::new(0) };

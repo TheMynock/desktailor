@@ -508,7 +508,7 @@ pub fn start_menu_apps() -> Vec<App> {
         apps.push(app);
     }
 
-    apps.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+    apps.sort_by_key(|a| a.title.to_lowercase());
     apps
 }
 
@@ -573,7 +573,7 @@ pub fn folder_apps() -> Vec<App> {
             });
         }
     }
-    apps.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+    apps.sort_by_key(|a| a.title.to_lowercase());
     apps
 }
 
@@ -587,7 +587,7 @@ pub fn all_apps() -> Vec<App> {
             apps.push(app);
         }
     }
-    apps.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+    apps.sort_by_key(|a| a.title.to_lowercase());
     // A runaway list is not useful. The limit is high enough for the hidden
     // items too.
     apps.truncate(600);
@@ -677,7 +677,7 @@ pub fn entry_matches(entry: &str, path: &Path) -> bool {
         .map(|(_, c)| c)
         .unwrap_or(entry)
         .trim();
-    resolve(command).map_or(false, |p| same(&p, path))
+    resolve(command).is_some_and(|p| same(&p, path))
 }
 
 /// Is `path` in this config list?

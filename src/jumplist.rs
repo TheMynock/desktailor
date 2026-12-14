@@ -273,7 +273,7 @@ pub(crate) fn take_string(raw: PWSTR) -> String {
     }
     let text = unsafe { raw.to_string() }.unwrap_or_default();
     unsafe {
-        let _ = CoTaskMemFree(Some(raw.0 as *const _));
+        CoTaskMemFree(Some(raw.0 as *const _));
     }
     text
 }
@@ -388,8 +388,7 @@ fn read_links(file: &Path) -> Vec<Item> {
         }
         let name = unsafe { stat[0].pwcsName.to_string() }.unwrap_or_default();
         unsafe {
-            let _ =
-                windows::Win32::System::Com::CoTaskMemFree(Some(stat[0].pwcsName.0 as *const _));
+            windows::Win32::System::Com::CoTaskMemFree(Some(stat[0].pwcsName.0 as *const _));
         }
         // 2 = stream. The DestList stream holds the order, not an entry.
         if stat[0].r#type == 2 && name != "DestList" {

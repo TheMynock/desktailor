@@ -219,8 +219,7 @@ fn read_store(arg: &str) {
         }
         let name = unsafe { stat[0].pwcsName.to_string() }.unwrap_or_default();
         unsafe {
-            let _ =
-                windows::Win32::System::Com::CoTaskMemFree(Some(stat[0].pwcsName.0 as *const _));
+            windows::Win32::System::Com::CoTaskMemFree(Some(stat[0].pwcsName.0 as *const _));
         }
         if stat[0].r#type == 2 {
             names.push(name);
@@ -441,7 +440,7 @@ fn window_aumid(hwnd: windows::Win32::Foundation::HWND) -> Option<String> {
     }
     let text = unsafe { raw.to_string() }.unwrap_or_default();
     unsafe {
-        let _ = windows::Win32::System::Com::CoTaskMemFree(Some(raw.0 as *const _));
+        windows::Win32::System::Com::CoTaskMemFree(Some(raw.0 as *const _));
     }
     (!text.is_empty()).then_some(text)
 }
@@ -535,7 +534,7 @@ fn pstr(p: PWSTR) -> String {
     }
     let s = unsafe { p.to_string() }.unwrap_or_default();
     unsafe {
-        let _ = windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const _));
+        windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const _));
     }
     s
 }

@@ -144,4 +144,3 @@ fn update(ui: &PanelWindow) {
         g.set_title(title.into());
     }
 }
-
