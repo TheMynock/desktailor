@@ -40,17 +40,14 @@ enum Action {
     UnpinTasks(String),
     PinLauncher(String),
     UnpinLauncher(String),
-    /// Open the list of categories, to move an app into one.
-    MoveMenu(String),
-    /// Put an app in the category the user picked.
-    MoveTo {
-        app: String,
-        category: String,
-    },
-    /// Forget where the user put an app: it goes back to its guessed category.
-    ResetMove(String),
-    /// Delete a category of the user's own. Its apps go back to their guesses.
-    DeleteCategory(String),
+    /// Read the weather again now.
+    WeatherRefresh,
+    /// Open the settings window on the weather page.
+    WeatherSettings,
+    /// Change the weather to a saved place. Every weather module follows.
+    WeatherPlace(String),
+    /// Sign out, sleep, restart, shut down or lock.
+    Power(crate::power::Power),
 }
 
 /// The button the menu belongs to.
@@ -67,8 +64,6 @@ pub struct Target {
     id: Option<String>,
     /// The window behind the button, when it is a running window.
     hwnd: Option<isize>,
-    /// The app is in the all-apps list, so it can be moved to a category.
-    in_list: bool,
 }
 
 impl Target {
@@ -80,7 +75,6 @@ impl Target {
             id: None,
             path,
             hwnd: Some(hwnd),
-            in_list: false,
         }
     }
 
@@ -94,7 +88,6 @@ impl Target {
             probe,
             id,
             hwnd: None,
-            in_list: true,
         }
     }
 }
@@ -222,15 +215,6 @@ fn build(target: &Target, cfg: &crate::config::BarCfg) -> (Vec<MenuEntry>, Vec<O
                 Action::PinLauncher(command)
             }),
         );
-
-        if target.in_list {
-            row("", 2, None);
-            row(
-                "Move to...",
-                0,
-                Some(Action::MoveMenu(target.title.clone())),
-            );
-        }
     }
 
     (entries, actions)
@@ -253,19 +237,27 @@ fn run(action: Action) {
         Action::UnpinTasks(cmd) => set_pinned("tasks", &cmd, false),
         Action::PinLauncher(cmd) => set_pinned("launcher", &cmd, true),
         Action::UnpinLauncher(cmd) => set_pinned("launcher", &cmd, false),
-        Action::MoveMenu(app) => show_move_menu(&app),
-        Action::MoveTo { app, category } => set_category(&app, &category),
-        Action::ResetMove(app) => reset_move(&app),
-        Action::DeleteCategory(name) => delete_category(&name),
+        Action::WeatherRefresh => crate::modules::weather::request_refresh(),
+        Action::WeatherSettings => crate::popup::show_module_page("weather"),
+        Action::WeatherPlace(city) => {
+            if let Err(e) = crate::popup::use_weather_place(&city) {
+                eprintln!("menu: could not change the weather place: {e}");
+            }
+        }
+        Action::Power(action) => {
+            if let Err(e) = crate::power::run(action) {
+                eprintln!("power: {e}");
+            }
+        }
     }
 }
 
-/// Show the menu of one category of the user's own, with the row that deletes
-/// it. It opens at the cursor, like the other menus.
-pub fn show_category(name: String) {
+/// The power menu of the launcher: sign out, sleep, restart, shut down and
+/// lock. The rows run the same actions the old power buttons did.
+pub fn show_power() {
     let entries = vec![
         MenuEntry {
-            label: name.as_str().into(),
+            label: "Power".into(),
             kind: 1,
         },
         MenuEntry {
@@ -273,11 +265,35 @@ pub fn show_category(name: String) {
             kind: 2,
         },
         MenuEntry {
-            label: "Delete category".into(),
+            label: "Sign out".into(),
+            kind: 0,
+        },
+        MenuEntry {
+            label: "Sleep".into(),
+            kind: 0,
+        },
+        MenuEntry {
+            label: "Restart".into(),
+            kind: 0,
+        },
+        MenuEntry {
+            label: "Shut down".into(),
+            kind: 0,
+        },
+        MenuEntry {
+            label: "Lock".into(),
             kind: 0,
         },
     ];
-    let actions = vec![None, None, Some(Action::DeleteCategory(name))];
+    let actions = vec![
+        None,
+        None,
+        Some(Action::Power(crate::power::Power::LogOut)),
+        Some(Action::Power(crate::power::Power::Sleep)),
+        Some(Action::Power(crate::power::Power::Restart)),
+        Some(Action::Power(crate::power::Power::ShutDown)),
+        Some(Action::Power(crate::power::Power::Lock)),
+    ];
     MENU_BAR.with(|b| b.set(crate::active_bar()));
 
     let scale = dpi() as f32 / 96.0;
@@ -287,46 +303,61 @@ pub fn show_category(name: String) {
     crate::popup::show_menu(entries, width, height);
 }
 
-/// Show the list of categories, as a menu at the cursor. It replaces the menu
-/// the user clicked, so it looks like a submenu that opened in place.
-fn show_move_menu(app: &str) {
-    let cfg = bar_of_file();
-    let mut entries = vec![MenuEntry {
-        label: app.into(),
-        kind: 1,
-    }];
-    let mut actions: Vec<Option<Action>> = vec![None];
-    entries.push(MenuEntry {
-        label: "".into(),
-        kind: 2,
-    });
-    actions.push(None);
-    for name in apps::move_names(&cfg.launcher.categories) {
-        entries.push(MenuEntry {
-            label: name.as_str().into(),
+/// Show the menu of the weather module at the cursor: read it again, change to
+/// a saved place, or open its settings page.
+pub fn show_weather() {
+    let mut entries = vec![
+        MenuEntry {
+            label: "Weather".into(),
+            kind: 1,
+        },
+        MenuEntry {
+            label: "".into(),
+            kind: 2,
+        },
+        MenuEntry {
+            label: "Refresh now".into(),
             kind: 0,
+        },
+        MenuEntry {
+            label: "Weather settings...".into(),
+            kind: 0,
+        },
+    ];
+    let mut actions = vec![
+        None,
+        None,
+        Some(Action::WeatherRefresh),
+        Some(Action::WeatherSettings),
+    ];
+    // The saved places: every weather module changes with one click, and the
+    // list stays short.
+    let places = crate::config::file_config().weather.locations;
+    if !places.is_empty() {
+        entries.push(MenuEntry {
+            label: "".into(),
+            kind: 2,
         });
-        actions.push(Some(Action::MoveTo {
-            app: app.to_string(),
-            category: name,
-        }));
+        entries.push(MenuEntry {
+            label: "Saved places".into(),
+            kind: 1,
+        });
+        actions.push(None);
+        actions.push(None);
+        for city in places.iter().take(crate::config::WEATHER_LOCATIONS_MAX) {
+            entries.push(MenuEntry {
+                label: city.as_str().into(),
+                kind: 0,
+            });
+            actions.push(Some(Action::WeatherPlace(city.clone())));
+        }
     }
-    entries.push(MenuEntry {
-        label: "".into(),
-        kind: 2,
-    });
-    actions.push(None);
-    entries.push(MenuEntry {
-        label: "Reset to automatic".into(),
-        kind: 0,
-    });
-    actions.push(Some(Action::ResetMove(app.to_string())));
+    MENU_BAR.with(|b| b.set(crate::active_bar()));
 
     let scale = dpi() as f32 / 96.0;
     let width = (WIDTH_LOGICAL as f32 * scale) as i32;
     let height = ((entries.len() as i32 * ROW_LOGICAL + PAD_LOGICAL) as f32 * scale) as i32;
     ACTIONS.with(|a| *a.borrow_mut() = actions);
-    MENU_BAR.with(|b| b.set(crate::active_bar()));
     crate::popup::show_menu(entries, width, height);
 }
 
@@ -339,65 +370,6 @@ fn bar_of_file() -> crate::config::BarCfg {
         .get(crate::active_bar())
         .cloned()
         .unwrap_or_default()
-}
-
-/// Write where the user put an app. The panel reloads the config on its own.
-fn set_category(app: &str, category: &str) {
-    let cfg = bar_of_file();
-    let mut moves: Vec<String> = cfg.launcher.moves.clone();
-    moves.retain(|entry| match apps::parse_move(entry) {
-        Some((name, _)) => !name.eq_ignore_ascii_case(app),
-        None => true,
-    });
-    moves.push(format!("{app} = {category}"));
-    let path = config::config_path();
-    if let Err(e) = config::set_launcher_list(&path, "moves", &moves) {
-        eprintln!("could not save the app category: {e}");
-        return;
-    }
-    crate::request_reload();
-}
-
-/// Forget where the user put an app. The app goes back to its guessed
-/// category, and the panel reloads the config on its own.
-fn reset_move(app: &str) {
-    let cfg = bar_of_file();
-    let mut moves: Vec<String> = cfg.launcher.moves.clone();
-    moves.retain(|entry| match apps::parse_move(entry) {
-        Some((name, _)) => !name.eq_ignore_ascii_case(app),
-        None => true,
-    });
-    let path = config::config_path();
-    if let Err(e) = config::set_launcher_list(&path, "moves", &moves) {
-        eprintln!("could not undo the app category: {e}");
-        return;
-    }
-    crate::request_reload();
-}
-
-/// Delete a category of the user's own. The apps you put in it go back to
-/// their guessed category, so the list loses nothing.
-fn delete_category(name: &str) {
-    let cfg = bar_of_file();
-    let path = config::config_path();
-
-    let mut categories: Vec<String> = cfg.launcher.categories.clone();
-    categories.retain(|c| !c.eq_ignore_ascii_case(name));
-    if let Err(e) = config::set_launcher_list(&path, "categories", &categories) {
-        eprintln!("could not delete the category: {e}");
-        return;
-    }
-
-    let mut moves: Vec<String> = cfg.launcher.moves.clone();
-    moves.retain(|entry| match apps::parse_move(entry) {
-        Some((_, category)) => !category.eq_ignore_ascii_case(name),
-        None => true,
-    });
-    if let Err(e) = config::set_launcher_list(&path, "moves", &moves) {
-        eprintln!("could not reset the apps of the category: {e}");
-        return;
-    }
-    crate::request_reload();
 }
 
 /// Write the new list to the config file. The running panel reloads it on its

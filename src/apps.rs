@@ -31,375 +31,41 @@ pub struct App {
     /// Path handed to the shell (a `.lnk`, `.exe`, ...).
     pub path: PathBuf,
     /// Windows puts more than apps in the Start menu: readme files,
-    /// uninstallers, shortcuts to documents. They do not show in the list, but
-    /// they are kept in the "Hidden" category, so nothing is lost.
+    /// uninstallers, shortcuts to documents. They do not show at the top of
+    /// the list; inside their Start menu folder they still show.
     pub hidden: bool,
 }
 
-/// The category that is kept out of the list. Move an app here to stop seeing
-/// it. Items Windows hides by default start here.
-pub const HIDDEN: &str = "Hidden";
-
-/// What an app is for. The list groups apps under these names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Category {
-    Internet,
-    Office,
-    Games,
-    Media,
-    Development,
-    Tools,
-    Other,
-    /// Not shown in the list; see `HIDDEN`.
-    Hidden,
+/// A folder of the Start menu, such as "7-Zip". Its row opens to show its
+/// shortcuts, help files and the rest.
+#[derive(Clone, Debug)]
+pub struct Folder {
+    /// The folder name, as the Start menu shows it.
+    pub name: String,
+    /// The folder itself, for its icon.
+    pub path: PathBuf,
+    /// Everything in the folder, subfolders included, sorted by name.
+    pub items: Vec<App>,
 }
 
-impl Category {
-    /// The groups, in the order the list shows them.
-    pub const ALL: [Category; 7] = [
-        Category::Internet,
-        Category::Office,
-        Category::Games,
-        Category::Media,
-        Category::Development,
-        Category::Tools,
-        Category::Other,
-    ];
+/// The Start menu as the list shows it: apps at the top, and folders.
+#[derive(Default)]
+pub struct List {
+    pub apps: Vec<App>,
+    pub folders: Vec<Folder>,
+}
 
-    pub fn title(self) -> &'static str {
-        match self {
-            Category::Internet => "Internet",
-            Category::Office => "Office",
-            Category::Games => "Games",
-            Category::Media => "Media",
-            Category::Development => "Development",
-            Category::Tools => "Tools",
-            Category::Other => "Other",
-            Category::Hidden => HIDDEN,
+impl List {
+    /// Every app, the folder items too, sorted. The settings window lists
+    /// them in one column.
+    pub fn all_apps(&self) -> Vec<App> {
+        let mut all = self.apps.clone();
+        for folder in &self.folders {
+            all.extend(folder.items.iter().cloned());
         }
+        all.sort_by_key(|a| a.title.to_lowercase());
+        all
     }
-}
-
-/// Words that mark a group. The first match wins, so narrow words come first.
-const CATEGORY_WORDS: &[(Category, &[&str])] = &[
-    (
-        Category::Games,
-        &[
-            "steam",
-            "epic games",
-            "epicgames",
-            "battle.net",
-            "gog",
-            "ubisoft",
-            "rockstar",
-            "minecraft",
-            "riot",
-            "valorant",
-            "league of legends",
-            "world of warcraft",
-            "cataclysm",
-            "diablo",
-            "overwatch",
-            "xbox",
-            "game bar",
-            "game pass",
-            "itch",
-            "playnite",
-            "artcraft",
-            "wowup",
-            "solitaire",
-            "minesweeper",
-            "chess",
-            "freecell",
-            "mahjong",
-            "poker",
-            "sudoku",
-            "zelda",
-            "pokemon",
-            "purble place",
-            "casual games",
-            "pubcraft",
-            "hearts",
-        ],
-    ),
-    (
-        Category::Office,
-        &[
-            "word",
-            "excel",
-            "powerpoint",
-            "onenote",
-            "outlook",
-            "office",
-            "libreoffice",
-            "onlyoffice",
-            "textmaker",
-            "planmaker",
-            "presentations",
-            "acrobat",
-            "pdf",
-            "obsidian",
-            "notion",
-            "joplin",
-            "evernote",
-            "bibisco",
-            "scrivener",
-            "xournal",
-            "calendar",
-            "sticky notes",
-            "to do",
-            "document",
-            "spreadsheet",
-            "presentation",
-            "phone link",
-            "power automate",
-        ],
-    ),
-    (
-        Category::Internet,
-        &[
-            "chrome",
-            "chromium",
-            "firefox",
-            "betterbird",
-            "thunderbird",
-            "seamonkey",
-            "edge",
-            "brave",
-            "opera",
-            "vivaldi",
-            "waterfox",
-            "floorp",
-            "zen",
-            "librewolf",
-            "pale moon",
-            "browser",
-            "discord",
-            "slack",
-            "teams",
-            "zoom",
-            "telegram",
-            "signal",
-            "whatsapp",
-            "skype",
-            "element",
-            "mumble",
-            "mail",
-            "ftp",
-            "pop peeper",
-            "downloader",
-        ],
-    ),
-    (
-        Category::Media,
-        &[
-            "vlc",
-            "potplayer",
-            "mpv",
-            "mpc-hc",
-            "spotify",
-            "itunes",
-            "music",
-            "photo",
-            "video",
-            "shotcut",
-            "obs studio",
-            "audacity",
-            "gimp",
-            "krita",
-            "blender",
-            "paint",
-            "player",
-            "media",
-            "cinema",
-            "davinci",
-            "kdenlive",
-            "handbrake",
-            "streamlabs",
-            "foobar",
-            "aimp",
-            "winamp",
-            "irfanview",
-            "jango radio",
-            "euphony",
-            "fxsound",
-            "sound recorder",
-            "voice recorder",
-            "imagine",
-            "comfy",
-        ],
-    ),
-    (
-        Category::Development,
-        &[
-            "visual studio",
-            "vs code",
-            "code",
-            "rider",
-            "pycharm",
-            "intellij",
-            "webstorm",
-            "eclipse",
-            "android studio",
-            "git",
-            "node",
-            "python",
-            "rust",
-            "cargo",
-            "terminal",
-            "powershell",
-            "command prompt",
-            "docker",
-            "postman",
-            "insomnia",
-            "sublime",
-            "dev home",
-            "windows kits",
-            "application verifier",
-            "sql",
-            "unity",
-            "godot",
-            "development kit",
-            "app cert kit",
-        ],
-    ),
-    (
-        Category::Tools,
-        &[
-            "settings",
-            "control panel",
-            "task manager",
-            "explorer",
-            "files",
-            "commander",
-            "q-dir",
-            "file pilot",
-            "file labs",
-            "deskbox",
-            "7-zip",
-            "winrar",
-            "zip",
-            "notepad",
-            "calculator",
-            "clock",
-            "alarms",
-            "administrative tools",
-            "windows tools",
-            "device manager",
-            "disk",
-            "defrag",
-            "registry editor",
-            "regedit",
-            "amd software",
-            "nvidia",
-            "armoury crate",
-            "razer synapse",
-            "command palette",
-            "snipping",
-            "get help",
-            "feedback",
-            "family",
-            "resource monitor",
-            "services",
-            "system information",
-            "system configuration",
-            "remote desktop",
-            "quick assist",
-            "virtual assistant",
-            "windows backup",
-            "windows security",
-            "recovery",
-            "memory diagnostics",
-            "character map",
-            "on-screen keyboard",
-            "magnify",
-            "narrator",
-            "steps recorder",
-            "odbc",
-            "iscsi",
-            "dns changer",
-            "rainmeter",
-            "powertoys",
-            "power toys",
-            "winaero",
-            "windhawk",
-            "wintoys",
-            "sharex",
-            "volume2",
-            "opus",
-            "captions",
-            "font",
-            "store",
-            "pc manager",
-            "profile manager",
-        ],
-    ),
-];
-
-/// Read an "App name = Category" line from the config.
-pub fn parse_move(entry: &str) -> Option<(String, String)> {
-    let (app, category) = entry.split_once('=')?;
-    let app = app.trim();
-    let category = category.trim();
-    if app.is_empty() || category.is_empty() {
-        return None;
-    }
-    Some((app.to_string(), category.to_string()))
-}
-
-/// The category names, in the order the list shows them: the built-in groups,
-/// then your own, with "Other" last. "Hidden" is never one of them.
-pub fn group_names(custom: &[String]) -> Vec<String> {
-    let mut names: Vec<String> = Category::ALL
-        .iter()
-        .filter(|category| **category != Category::Other)
-        .map(|category| category.title().to_string())
-        .collect();
-    for name in custom {
-        let name = name.trim();
-        // A name that is one of the built-in groups would appear twice.
-        let built_in = Category::ALL
-            .iter()
-            .any(|category| category.title().eq_ignore_ascii_case(name));
-        if !name.is_empty()
-            && !built_in
-            && !name.eq_ignore_ascii_case(HIDDEN)
-            && !names.iter().any(|n| n.eq_ignore_ascii_case(name))
-        {
-            names.push(name.to_string());
-        }
-    }
-    names.push(Category::Other.title().to_string());
-    names
-}
-
-/// The names the "Move to..." menu offers: the categories of the list, then
-/// "Hidden" at the end, out of the way.
-pub fn move_names(custom: &[String]) -> Vec<String> {
-    let mut names = group_names(custom);
-    names.push(HIDDEN.to_string());
-    names
-}
-
-/// Best guess at what an app is for, from its name and program file.
-pub fn category(app: &App) -> Category {
-    if app.hidden {
-        return Category::Hidden;
-    }
-    let mut name = app.title.to_lowercase();
-    let path = app.path.to_string_lossy();
-    if !path.starts_with("shell:") {
-        if let Some(stem) = app.path.file_stem().and_then(|s| s.to_str()) {
-            name.push(' ');
-            name.push_str(&stem.to_lowercase());
-        }
-    }
-    for (category, words) in CATEGORY_WORDS {
-        if words.iter().any(|w| name.contains(w)) {
-            return *category;
-        }
-    }
-    Category::Other
 }
 
 impl App {
@@ -480,38 +146,6 @@ fn is_app(link: &Path, title: &str) -> bool {
     }
 }
 
-/// All apps from the Start menu, sorted by name, one entry per name.
-pub fn start_menu_apps() -> Vec<App> {
-    let mut files = Vec::new();
-    for var in ["ProgramData", "APPDATA"] {
-        if let Some(base) = std::env::var_os(var) {
-            let dir = PathBuf::from(base)
-                .join("Microsoft")
-                .join("Windows")
-                .join("Start Menu")
-                .join("Programs");
-            collect_shortcuts(&dir, 0, &mut files);
-        }
-    }
-
-    // The same app can be listed for all users and for this user.
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut apps: Vec<App> = Vec::new();
-    for file in files {
-        let mut app = App::from_path(file);
-        if !seen.insert(app.title.to_lowercase()) {
-            continue;
-        }
-        // Not an app (a readme, an uninstaller, a document): kept, out of the
-        // list, in "Hidden".
-        app.hidden = !is_app(&app.path, &app.title);
-        apps.push(app);
-    }
-
-    apps.sort_by_key(|a| a.title.to_lowercase());
-    apps
-}
-
 /// Does this `AppsFolder` id name an app? That folder also lists help files,
 /// documents and uninstallers, whose ids are file paths or class ids, and the
 /// extra verbs of an app (Firefox's private browsing window) after a `;`.
@@ -577,21 +211,85 @@ pub fn folder_apps() -> Vec<App> {
     apps
 }
 
-/// Every app the launcher lists: Start menu shortcuts, then Store apps, one
-/// entry per name.
+/// Every app the launcher lists, the folder items too.
 pub fn all_apps() -> Vec<App> {
-    let mut apps = start_menu_apps();
-    let mut seen: HashSet<String> = apps.iter().map(|a| a.title.to_lowercase()).collect();
+    list().all_apps()
+}
+
+/// Read the Start menu: the shortcuts at its top, and one folder row for each
+/// of its folders. A folder row holds every shortcut below it, so "7-Zip"
+/// shows its help file and its file manager together.
+pub fn list() -> List {
+    let mut apps: Vec<App> = Vec::new();
+    let mut folders: Vec<Folder> = Vec::new();
+    for var in ["ProgramData", "APPDATA"] {
+        if let Some(base) = std::env::var_os(var) {
+            let dir = PathBuf::from(base)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs");
+            read_menu(&dir, &mut apps, &mut folders);
+        }
+    }
+
+    // The same app can sit in the menu of all users and of this user.
+    let mut seen: HashSet<String> = HashSet::new();
+    apps.retain(|a| seen.insert(a.title.to_lowercase()));
+    let mut seen_folders: HashSet<String> = HashSet::new();
+    folders.retain(|f| !f.items.is_empty() && seen_folders.insert(f.name.to_lowercase()));
+
+    // Store apps have no folder of their own.
     for app in folder_apps() {
-        if seen.insert(app.title.to_lowercase()) {
+        if !app.hidden && seen.insert(app.title.to_lowercase()) {
             apps.push(app);
         }
     }
+
+    // A readme or an uninstaller at the top of the menu is no app. Inside a
+    // folder it shows, so nothing is lost.
+    apps.retain(|a| !a.hidden);
     apps.sort_by_key(|a| a.title.to_lowercase());
-    // A runaway list is not useful. The limit is high enough for the hidden
-    // items too.
     apps.truncate(600);
-    apps
+    folders.sort_by_key(|f| f.name.to_lowercase());
+    List { apps, folders }
+}
+
+/// Read one Start menu folder: a `.lnk` here is an app, a directory here is a
+/// folder row.
+fn read_menu(dir: &Path, apps: &mut Vec<App>, folders: &mut Vec<Folder>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if path.is_dir() {
+            // Shortcuts here start programs at login; they are not apps.
+            if name.eq_ignore_ascii_case("Startup") {
+                continue;
+            }
+            let mut files = Vec::new();
+            collect_shortcuts(&path, 0, &mut files);
+            let mut items: Vec<App> = files
+                .into_iter()
+                .map(|file| {
+                    let mut app = App::from_path(file);
+                    app.hidden = !is_app(&app.path, &app.title);
+                    app
+                })
+                .collect();
+            items.sort_by_key(|a| a.title.to_lowercase());
+            items.dedup_by_key(|a| a.title.to_lowercase());
+            if !items.is_empty() {
+                folders.push(Folder { name, path, items });
+            }
+        } else if name.to_ascii_lowercase().ends_with(".lnk") {
+            let mut app = App::from_path(path);
+            app.hidden = !is_app(&app.path, &app.title);
+            apps.push(app);
+        }
+    }
 }
 
 /// Turn a config entry into a path: an absolute path, a relative path that
@@ -709,6 +407,22 @@ pub fn target(link: &Path) -> Option<PathBuf> {
 
 /// Start an app with the shell, which also handles `.lnk` files.
 pub fn launch(path: &Path) {
+    let text = path.to_string_lossy();
+    // A Control Panel item (or another shell address) opens through Explorer.
+    if text.starts_with("shell:::") {
+        let params = HSTRING::from(text.as_ref());
+        unsafe {
+            ShellExecuteW(
+                None,
+                w!("open"),
+                w!("explorer.exe"),
+                &params,
+                None,
+                SW_SHOWNORMAL,
+            );
+        }
+        return;
+    }
     let file = HSTRING::from(path.as_os_str());
     unsafe {
         // The return value is a HINSTANCE cast to a value; 32 and below means
@@ -727,68 +441,5 @@ pub fn launch(path: &Path) {
                 SW_SHOWNORMAL,
             );
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_move_line_names_an_app_and_a_category() {
-        assert_eq!(
-            parse_move("Steam = Games"),
-            Some(("Steam".to_string(), "Games".to_string()))
-        );
-        assert_eq!(
-            parse_move("  Steam=Games  "),
-            Some(("Steam".to_string(), "Games".to_string()))
-        );
-        assert_eq!(parse_move("Steam"), None);
-        assert_eq!(parse_move(" = Games"), None);
-        assert_eq!(parse_move("Steam = "), None);
-    }
-
-    #[test]
-    fn hidden_is_offered_but_never_in_the_list() {
-        let names = group_names(&[]);
-        assert!(!names.iter().any(|n| n.eq_ignore_ascii_case(HIDDEN)));
-        // A category you made with that name is ignored.
-        let names = group_names(&["hidden".to_string()]);
-        assert!(!names.iter().any(|n| n.eq_ignore_ascii_case(HIDDEN)));
-        // The move menu offers it, after every other name.
-        let moves = move_names(&[]);
-        assert_eq!(moves.last().map(String::as_str), Some(HIDDEN));
-    }
-
-    #[test]
-    fn a_hidden_app_has_no_guessed_category() {
-        let app = App {
-            title: "Steam".to_string(),
-            path: PathBuf::from("steam.lnk"),
-            hidden: true,
-        };
-        assert_eq!(category(&app), Category::Hidden);
-        let app = App {
-            hidden: false,
-            ..app
-        };
-        assert_eq!(category(&app), Category::Games);
-    }
-
-    #[test]
-    fn your_own_categories_come_before_other() {
-        let names = group_names(&["Work".to_string(), "other".to_string()]);
-        assert_eq!(names.first().map(String::as_str), Some("Internet"));
-        assert_eq!(names.last().map(String::as_str), Some("Other"));
-        assert!(names.contains(&"Work".to_string()));
-        // "other" does not appear twice, in any case.
-        assert_eq!(
-            names
-                .iter()
-                .filter(|n| n.eq_ignore_ascii_case("other"))
-                .count(),
-            1
-        );
     }
 }

@@ -16,12 +16,15 @@
 //!  3. add it to `create()` and `is_builtin()` below.
 
 mod clock;
+mod command;
 mod icons;
 pub mod launcher;
 mod system;
 mod tasks;
 pub mod title;
 pub mod tray;
+mod volume;
+pub mod weather;
 
 use crate::config::BarCfg;
 use crate::layout::Size;
@@ -58,11 +61,14 @@ pub trait Module {
 pub fn create(kind: &str) -> Option<Box<dyn Module>> {
     match kind {
         "clock" => Some(Box::new(clock::ClockModule::new())),
+        "command" => Some(Box::new(command::CommandModule::new())),
         "launcher" => Some(Box::new(launcher::LauncherModule::new())),
         "tasks" => Some(Box::new(tasks::TasksModule::new())),
         "tray" => Some(Box::new(tray::TrayModule::new())),
         "system" => Some(Box::new(system::SystemModule::new())),
         "title" => Some(Box::new(title::TitleModule::new())),
+        "volume" => Some(Box::new(volume::VolumeModule::new())),
+        "weather" => Some(Box::new(weather::WeatherModule::new())),
         _ => None, // unknown names are drawn as placeholders by the UI
     }
 }
@@ -72,6 +78,15 @@ pub fn create(kind: &str) -> Option<Box<dyn Module>> {
 pub fn is_builtin(kind: &str) -> bool {
     matches!(
         kind,
-        "clock" | "launcher" | "tasks" | "tray" | "system" | "title" | "spacer"
+        "clock"
+            | "command"
+            | "launcher"
+            | "tasks"
+            | "tray"
+            | "system"
+            | "title"
+            | "volume"
+            | "weather"
+            | "spacer"
     )
 }

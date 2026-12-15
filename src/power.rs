@@ -3,7 +3,7 @@
 //! Shutting down and restarting need the shutdown privilege, so we enable it
 //! for this process first. Logging out and sleeping need no privilege.
 
-use windows::core::{w, PCWSTR};
+use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, LUID};
 use windows::Win32::Security::{
     AdjustTokenPrivileges, LookupPrivilegeValueW, LUID_AND_ATTRIBUTES, SE_PRIVILEGE_ENABLED,
@@ -15,6 +15,8 @@ use windows::Win32::System::Shutdown::{
     SHTDN_REASON_FLAG_PLANNED, SHTDN_REASON_MAJOR_OTHER, SHUTDOWN_REASON,
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 #[derive(Clone, Copy)]
 pub enum Power {
@@ -22,6 +24,7 @@ pub enum Power {
     Sleep,
     Restart,
     ShutDown,
+    Lock,
 }
 
 /// Reason written to the event log: "other, planned".
@@ -43,6 +46,16 @@ pub fn run(action: Power) -> Result<(), String> {
         Power::ShutDown => {
             enable_shutdown_privilege();
             exit(EWX_SHUTDOWN | EWX_POWEROFF)
+        }
+        Power::Lock => {
+            // The shell's own lock, so the lock screen behaves as it does from
+            // the Start menu.
+            let file = HSTRING::from("rundll32.exe");
+            let params = HSTRING::from("user32.dll,LockWorkStation");
+            unsafe {
+                ShellExecuteW(None, w!("open"), &file, &params, None, SW_SHOWNORMAL);
+            }
+            Ok(())
         }
     }
 }

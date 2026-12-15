@@ -7,6 +7,7 @@ use windows::Win32::System::SystemInformation::GetLocalTime;
 
 use super::Module;
 use crate::config::{BarCfg, ClockFormat};
+use crate::layout::Size;
 use crate::ui::{ClockState, PanelWindow};
 
 const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -19,6 +20,12 @@ pub struct ClockModule {
     /// Clock face from the config. Shared with the timer, which outlives a
     /// config reload.
     format: Rc<Cell<ClockFormat>>,
+    /// The width the date and the time need on one line, in logical pixels.
+    /// Zero when the date is not beside the time.
+    need: Rc<Cell<i32>>,
+    /// The width the layout gives the clock, in logical pixels. The module
+    /// asks for more only when that width is too small.
+    given: Rc<Cell<i32>>,
 }
 
 impl ClockModule {
@@ -26,8 +33,25 @@ impl ClockModule {
         ClockModule {
             timer: Timer::default(),
             format: Rc::new(Cell::new(ClockFormat::default())),
+            need: Rc::new(Cell::new(0)),
+            given: Rc::new(Cell::new(0)),
         }
     }
+}
+
+/// The room the date and the time need on one line: about 6.8 pixels for each
+/// letter of the date, 7.2 for the bold time, the gap between them, and slack
+/// for a wide font. The sizes follow the `date-mode == 2` line in panel.slint.
+/// A bar of 40px or more gets the wider letters, as that line does.
+fn beside_need(cfg: &BarCfg) -> i32 {
+    let tight = cfg.panel.thickness < 40;
+    let letters: f32 = if tight { 12.0 } else { 13.0 };
+    let gap: f32 = if tight { 6.0 } else { 10.0 };
+    // The longest date the clock writes: "Sun 14 Dec".
+    let date = 10.0 * letters * 0.52;
+    let time_chars: f32 = if cfg.clock.format.is_24h() { 5.0 } else { 8.0 };
+    let time = time_chars * letters * 0.55;
+    (date + gap + time + 14.0).ceil() as i32
 }
 
 impl Module for ClockModule {
@@ -37,6 +61,35 @@ impl Module for ClockModule {
 
     fn configure(&mut self, cfg: &BarCfg) {
         self.format.set(cfg.clock.format);
+        // A side bar stacks the digits, so the date never sits beside them.
+        self.need.set(
+            if cfg.clock.date == crate::config::DateMode::Beside && cfg.panel.edge.is_horizontal() {
+                beside_need(cfg)
+            } else {
+                0
+            },
+        );
+        let given = cfg
+            .layout
+            .start
+            .iter()
+            .chain(&cfg.layout.center)
+            .chain(&cfg.layout.end)
+            .find(|item| item.module.eq_ignore_ascii_case("clock"))
+            .map(|item| match item.resolved_size() {
+                Size::Fixed(v) => v,
+                Size::Fill => 0,
+            })
+            .unwrap_or(0);
+        self.given.set(given);
+    }
+
+    fn preferred_size(&self, dpi: i32) -> Option<Size> {
+        // A narrow clock cuts the time short. The layout may give more room.
+        if self.need.get() <= self.given.get() {
+            return None;
+        }
+        Some(Size::Fixed(self.need.get() * dpi / 96))
     }
 
     fn start(&mut self, ui: &PanelWindow) {

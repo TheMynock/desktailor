@@ -1,0 +1,238 @@
+//! Weather: the conditions and the temperature, and a click for the details.
+//!
+//! The weather belongs to the program, not to one bar. Every weather module
+//! shows the same report from the shared store below, and one timer reads the
+//! service for all of them: two bars never ask twice, and never show different
+//! numbers. The network call blocks, so it runs on a thread of its own.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use slint::{ComponentHandle, Timer, TimerMode};
+
+use super::Module;
+use crate::config::BarCfg;
+use crate::ui::{PanelWindow, WeatherState};
+use crate::weather::{self, Report, View};
+
+/// What every weather module shows, and the one read that fills it.
+struct Store {
+    report: Option<Report>,
+    view: Option<View>,
+    /// Goes up when a new report arrives, so each bar shows it once.
+    version: u64,
+    /// One read runs at a time.
+    busy: bool,
+    /// When the last read left for the service.
+    asked: Option<Instant>,
+    /// Minutes between two reads, from the config. Every bar agrees.
+    every: u64,
+    city: String,
+    metric: bool,
+    /// The last error, logged by a bar when it shows the report.
+    error: Option<String>,
+}
+
+static STORE: Mutex<Store> = Mutex::new(Store {
+    report: None,
+    view: None,
+    version: 0,
+    busy: false,
+    asked: None,
+    every: 30,
+    city: String::new(),
+    metric: false,
+    error: None,
+});
+
+fn store() -> MutexGuard<'static, Store> {
+    STORE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Tell the store where the weather comes from and how often to read it. A new
+/// place or new units asks for a read at once.
+pub fn set_source(city: &str, metric: bool, every: u64) {
+    let mut s = store();
+    let changed = s.city != city || s.metric != metric;
+    s.city = city.to_string();
+    s.metric = metric;
+    s.every = every.max(1);
+    if changed {
+        s.asked = None;
+    }
+}
+
+/// Read the weather now, on a thread of its own. A read that is already on its
+/// way answers for this request too.
+pub fn request_refresh() {
+    let (city, metric) = {
+        let mut s = store();
+        if s.busy {
+            return;
+        }
+        s.busy = true;
+        s.asked = Some(Instant::now());
+        (s.city.clone(), s.metric)
+    };
+    std::thread::spawn(move || {
+        let answer = weather::fetch(&city, metric);
+        let mut s = store();
+        s.busy = false;
+        match answer {
+            Ok(report) => {
+                s.view = Some(report.view());
+                s.report = Some(report);
+                s.version += 1;
+                s.error = None;
+            }
+            Err(e) => s.error = Some(e),
+        }
+    });
+}
+
+/// True when the time for the next read has come.
+fn due() -> bool {
+    let s = store();
+    if s.busy {
+        return false;
+    }
+    match s.asked {
+        None => true,
+        Some(at) => at.elapsed() >= Duration::from_secs(s.every.max(1) * 60),
+    }
+}
+
+/// Put the newest report on this bar, and in the panel when it is open.
+fn show(ui: &PanelWindow) {
+    let (report, view, error) = {
+        let mut s = store();
+        (s.report.clone(), s.view.clone(), s.error.take())
+    };
+    if let Some(e) = error {
+        crate::warn!("weather: {e}");
+    }
+    let g = ui.global::<WeatherState>();
+    let (temp, code) = match &report {
+        Some(r) => (r.temp_text(), r.code as i32),
+        None => ("--".to_string(), 0),
+    };
+    if g.get_temp() != temp.as_str() {
+        g.set_temp(temp.into());
+    }
+    if g.get_code() != code {
+        g.set_code(code);
+    }
+    let open = crate::popup::weather_open();
+    if g.get_open() != open {
+        g.set_open(open);
+    }
+    if open {
+        if let Some(view) = view {
+            crate::popup::set_weather(view);
+        }
+    }
+}
+
+pub struct WeatherModule {
+    /// The report version this bar shows.
+    seen: Rc<Cell<u64>>,
+    timer: Timer,
+    /// Where the bar put the module, for the panel's place.
+    offset: Rc<Cell<i32>>,
+    length: Rc<Cell<i32>>,
+}
+
+impl WeatherModule {
+    pub fn new() -> Self {
+        WeatherModule {
+            seen: Rc::new(Cell::new(0)),
+            timer: Timer::default(),
+            offset: Rc::new(Cell::new(0)),
+            length: Rc::new(Cell::new(72)),
+        }
+    }
+}
+
+impl Default for WeatherModule {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Module for WeatherModule {
+    fn kind(&self) -> &'static str {
+        "weather"
+    }
+
+    fn configure(&mut self, cfg: &BarCfg) {
+        set_source(
+            &cfg.weather.city,
+            cfg.weather.units.is_metric(),
+            cfg.weather.refresh.max(1) as u64,
+        );
+    }
+
+    fn set_slot(&mut self, offset: i32, length: i32) {
+        self.offset.set(offset);
+        self.length.set(length);
+    }
+
+    fn start(&mut self, ui: &PanelWindow) {
+        let offset = self.offset.clone();
+        let length = self.length.clone();
+        ui.global::<WeatherState>().on_toggle(move || {
+            if crate::popup::weather_open() {
+                crate::popup::hide_weather();
+                return;
+            }
+            // The first fetch may still be on its way.
+            let view = store().view.clone();
+            let Some(view) = view else {
+                return;
+            };
+            crate::popup::show_weather(view, offset.get(), length.get());
+        });
+        // Right click: the module's menu, with "Refresh now", the saved places
+        // and the settings page.
+        ui.global::<WeatherState>().on_context(|| {
+            crate::popup::hide_weather();
+            crate::menu::show_weather();
+        });
+
+        // Show what is known, then ask for the weather. The first bar to ask
+        // reads it for every other bar too.
+        self.seen.set(store().version);
+        show(ui);
+        if due() {
+            request_refresh();
+        }
+
+        let weak = ui.as_weak();
+        let seen = self.seen.clone();
+        self.timer
+            .start(TimerMode::Repeated, Duration::from_secs(1), move || {
+                let Some(ui) = weak.upgrade() else {
+                    return;
+                };
+                let version = store().version;
+                if seen.get() != version {
+                    seen.set(version);
+                    show(&ui);
+                }
+                if due() {
+                    request_refresh();
+                }
+            });
+    }
+
+    fn poll(&mut self, ui: &PanelWindow) {
+        // An answer can arrive between two seconds: show it at once.
+        let version = store().version;
+        if self.seen.get() != version {
+            self.seen.set(version);
+            show(ui);
+        }
+    }
+}

@@ -9,8 +9,11 @@ use crate::layout::{Item, Regions, Size};
 
 /// The thinnest and thickest the bar may be, logical pixels. `validate` and the
 /// settings window use the same two numbers.
-pub const THICKNESS_MIN: i32 = 24;
+pub const THICKNESS_MIN: i32 = 32;
 pub const THICKNESS_MAX: i32 = 120;
+/// The most places the weather module keeps saved. The module's right-click
+/// menu lists all of them, so the list stays short.
+pub const WEATHER_LOCATIONS_MAX: usize = 6;
 /// The most a bar corner may be rounded, logical pixels.
 pub const RADIUS_MAX: i32 = 40;
 
@@ -59,18 +62,13 @@ pub const DEFAULT_CONFIG: &str = r##"# Officiumsera Panel configuration. Saved c
 # edges, so a screen can hold one top bar and one bottom bar, and the next
 # screen can as well.
 
-# The launcher's own lists belong to the program, not to one bar: every
-# launcher, on every bar, shows the same pins, categories and app moves.
+# The launcher's own list belongs to the program, not to one bar: every
+# launcher, on every bar, shows the same pins.
 [launcher]
 # Paths to programs or shortcuts, or program names that are in PATH.
 # "Friendly name|command" shows your own name under the icon.
 # Example: pinned = ["File Explorer|C:\\Windows\\explorer.exe", "notepad"]
 pinned = []
-# Category names of your own, after the built-in ones. The right-click menu
-# ("Move to...") puts apps in them.
-categories = []
-# "App name = Category" entries: where you put an app.
-moves = []
 
 # Programs pinned to the task list, shared by every bar's task list. A pinned
 # app shows at the front even when it is not running; clicking it starts it.
@@ -90,6 +88,28 @@ order = []
 order = []
 hidden = []
 
+# The weather belongs to the whole program: every weather module, on every bar,
+# shows the same place with the same units, and they read the weather together.
+# A bar's own `[bar.weather]` table sets only its frame and colour. Loading
+# another layout keeps this table, so the place and the saved places stay.
+[weather]
+# A city name, or a zip code in the United States.
+city = "New York"
+# "imperial" is Fahrenheit and mph; "metric" is Celsius and km/h.
+units = "imperial"
+# Minutes between two reads of the weather.
+refresh = 30
+# Places saved in the settings window. The module's right-click menu lists
+# them, so one click changes the place on every bar.
+locations = []
+
+# Keys. Ctrl+Alt+Space opens the launcher and Ctrl+Alt+S opens the settings
+# window. A tap of the Windows key opens the launcher too, as that key opens
+# the Start menu in Windows. Set windows_key = false to keep Windows' own
+# Start menu on that key; a right click on the launcher button always opens it.
+[keys]
+windows_key = true
+
 [[bar]]
 
 [bar.panel]
@@ -100,7 +120,7 @@ monitor = 1                # the screen the bar sits on: 1 is the main screen,
 mode = "full"              # "full" (whole edge) | "dock" (shorter, floating)
 autohide = false           # true = the bar leaves its edge, and comes back when
                            # the mouse touches that edge
-thickness = 48             # how thick the bar is, logical pixels (24 ... 120)
+thickness = 48             # how thick the bar is, logical pixels (32 ... 120)
 dock_max_length = 0        # longest dock, logical pixels. A dock is as long as its
                            # modules need, up to this. 0 = one third of the edge;
                            # there the task list hides its extra buttons.
@@ -141,6 +161,10 @@ module = "tray"
 size = 120
 
 [[bar.layout.end]]
+module = "volume"
+size = 46
+
+[[bar.layout.end]]
 module = "clock"
 size = 90
 
@@ -154,6 +178,16 @@ size = 36
 # "running" shows the title of an open window beside its icon. "never"
 # shows icons only.
 text = "running"
+# What a hover shows: "tooltip" shows the title, "live" shows a live preview
+# of the window. A pinned app that is not running always shows a tooltip.
+preview = "live"
+# Quick Launch: pins stay in their own section, and every open window shows in
+# a second section, even when its app is pinned.
+quick_launch = false
+# Width of the Quick Launch section, logical pixels, from the start of the
+# task list to its divider. 0 fits every pinned app. Drag the divider on the
+# bar to set it; the pins that do not fit move behind the chevron.
+quick_launch_width = 0
 # Space between two task buttons, in pixels.
 spacing = 4
 
@@ -161,20 +195,46 @@ spacing = 4
 # this file.
 
 # The launcher shows a grid button (the app list) and then one icon per pinned
-# app. It sizes itself, so the size in the layout is only a fallback. Its pins,
-# categories and moves are in [launcher] at the top of this file.
+# app. It sizes itself, so the size in the layout is only a fallback. Its pins
+# are in [launcher] at the top of this file.
 [bar.launcher]
 # How many app rows the open list shows before it scrolls.
 max_rows = 14
-# Where you put an app: ["Steam = Games"]. Written by "Move to...".
-# "Hidden" is always the last choice there: an app in it shows in no list.
-moves = []
 
 # Clock face: "12h" (with am/pm) or "24h". The date goes "below" the time,
 # "beside" it on one line, or not at all ("off").
 [bar.clock]
 format = "12h"
 date = "below"
+
+# A module that runs a command and shows the first line it prints. Add the
+# module to a layout first (the settings window offers it), then fill in this
+# table. `interval` runs it again after that many seconds; 0 runs it only when
+# you click it.
+# [bar.command]
+# command = "ipconfig | findstr IPv4"
+# interval = 0
+# label = ""
+
+# The volume module: a speaker and the volume as a number. Add it to a layout
+# in the settings window. `steps` is how many percent one notch of the mouse
+# wheel changes; a wheel notch over any bar changes the volume.
+# `style` is "flat", "raised" or "sunken", and `background` is the colour of
+# the cell.
+# [bar.volume]
+# steps = 1
+# style = "flat"
+
+# The weather module: the conditions and the temperature. A click opens the
+# details and the week ahead; a right click reads it again, offers your saved
+# places, or opens this page. The place, the units and the refresh rate are in
+# the shared [weather] table at the top of this file, so every weather module
+# shows the same. `style` is "flat", "raised" or "sunken", and `background`
+# is the colour of the cell.
+# [bar.weather]
+# style = "flat"
+# style = "flat"
+
 # Every module can have a colour of its own. An empty word means the bar's
 # colour: background = "#2E8BE0". The launcher, tasks, tray, clock, system
 # and title tables all take this key.
@@ -414,6 +474,27 @@ pub enum TasksText {
     Never,
 }
 
+/// What a hover over a task button shows: the tooltip with the title, or a
+/// live preview of the window. A pin that is not running always shows a
+/// tooltip.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum TaskPreview {
+    Tooltip,
+    #[default]
+    Live,
+}
+
+impl TaskPreview {
+    /// The word the config file uses.
+    pub fn word(self) -> &'static str {
+        match self {
+            TaskPreview::Tooltip => "tooltip",
+            TaskPreview::Live => "live",
+        }
+    }
+}
+
 /// How a task button looks: a flat shape in the bar, or the raised grey box
 /// of the Windows 95 look.
 #[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -443,6 +524,14 @@ pub struct TasksCfg {
     pub order: Vec<String>,
     /// Text beside the icon of an open window, or icons only.
     pub text: TasksText,
+    /// What a hover shows: the tooltip or a live window preview.
+    pub preview: TaskPreview,
+    /// Quick Launch: pins in their own section, and all windows in a second
+    /// section.
+    pub quick_launch: bool,
+    /// Width of the Quick Launch section along the bar, logical pixels. 0 fits
+    /// every pinned app.
+    pub quick_launch_width: i32,
     /// Raised buttons without the rest of the classic look.
     pub style: TaskStyle,
     /// Space between two task buttons, logical pixels.
@@ -457,6 +546,9 @@ impl Default for TasksCfg {
             pinned: Vec::new(),
             order: Vec::new(),
             text: TasksText::Running,
+            preview: TaskPreview::Live,
+            quick_launch: false,
+            quick_launch_width: 0,
             style: TaskStyle::Flat,
             spacing: 4,
             background: String::new(),
@@ -550,10 +642,6 @@ pub struct LauncherCfg {
     pub background: String,
     /// Rows in the open app list before it scrolls.
     pub max_rows: i32,
-    /// Category names of your own, after the built-in ones.
-    pub categories: Vec<String>,
-    /// "App name = Category" entries: where you put an app.
-    pub moves: Vec<String>,
 }
 
 impl Default for LauncherCfg {
@@ -566,8 +654,6 @@ impl Default for LauncherCfg {
             orb: false,
             background: String::new(),
             max_rows: 14,
-            categories: Vec::new(),
-            moves: Vec::new(),
         }
     }
 }
@@ -643,6 +729,143 @@ pub struct TitleCfg {
     pub background: String,
 }
 
+/// A module that runs a command and shows the first line it prints.
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct CommandCfg {
+    /// The command line to run, as the Windows command prompt takes it.
+    pub command: String,
+    /// Run it again after this many seconds. 0 runs it only on a click.
+    pub interval: i32,
+    /// A word before the output.
+    pub label: String,
+    /// The frame under the module.
+    pub style: FrameStyle,
+    /// Colour of the cell, empty for the bar's own colour.
+    pub background: String,
+}
+
+/// The volume module: a speaker and the volume as a number.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct VolumeCfg {
+    /// Percent one notch of the mouse wheel changes.
+    pub steps: i32,
+    /// The frame under the module.
+    pub style: FrameStyle,
+    /// Colour of the cell, empty for the bar's own colour.
+    pub background: String,
+}
+
+impl Default for VolumeCfg {
+    fn default() -> Self {
+        VolumeCfg {
+            steps: 1,
+            style: FrameStyle::Flat,
+            background: String::new(),
+        }
+    }
+}
+
+/// Fahrenheit and miles per hour, or Celsius and kilometres per hour.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum WeatherUnits {
+    #[default]
+    Imperial,
+    Metric,
+}
+
+impl WeatherUnits {
+    pub fn is_metric(self) -> bool {
+        self == WeatherUnits::Metric
+    }
+
+    /// The word the config file uses for this choice.
+    pub fn word(self) -> &'static str {
+        match self {
+            WeatherUnits::Imperial => "imperial",
+            WeatherUnits::Metric => "metric",
+        }
+    }
+}
+
+/// The weather module: the conditions and the temperature on the bar.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct WeatherCfg {
+    /// A city name, or a zip code in the United States. Copied from the shared
+    /// `[weather]` table.
+    pub city: String,
+    /// Fahrenheit and mph, or Celsius and km/h. Copied from `[weather]`.
+    pub units: WeatherUnits,
+    /// Minutes between two reads of the weather. Copied from `[weather]`.
+    pub refresh: i32,
+    /// Saved places. Copied from `[weather]`.
+    pub locations: Vec<String>,
+    /// The frame under the module.
+    pub style: FrameStyle,
+    /// Colour of the cell, empty for the bar's own colour.
+    pub background: String,
+}
+
+impl Default for WeatherCfg {
+    fn default() -> Self {
+        WeatherCfg {
+            city: "New York".to_string(),
+            units: WeatherUnits::Imperial,
+            refresh: 30,
+            locations: Vec::new(),
+            style: FrameStyle::Flat,
+            background: String::new(),
+        }
+    }
+}
+
+/// The weather belongs to the whole program: every weather module, on every
+/// bar, shows the same place with the same units, and they read the weather
+/// together. This is the top-level `[weather]` table. Each bar's own
+/// `[bar.weather]` table sets only its frame and its colour.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct WeatherSharedCfg {
+    /// A city name, or a zip code in the United States.
+    pub city: String,
+    /// Fahrenheit and mph, or Celsius and km/h.
+    pub units: WeatherUnits,
+    /// Minutes between two reads of the weather.
+    pub refresh: i32,
+    /// Saved places, offered on the settings page and in the module's menu.
+    pub locations: Vec<String>,
+}
+
+impl Default for WeatherSharedCfg {
+    fn default() -> Self {
+        WeatherSharedCfg {
+            city: WeatherCfg::default().city,
+            units: WeatherUnits::Imperial,
+            refresh: 30,
+            locations: Vec::new(),
+        }
+    }
+}
+
+/// The keys that open the panel's own windows, from the top-level `[keys]`
+/// table.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct KeysCfg {
+    /// A tap of the Windows key opens the launcher, as that key opens the
+    /// Start menu in Windows. False leaves the Start menu on the key.
+    pub windows_key: bool,
+}
+
+impl Default for KeysCfg {
+    fn default() -> Self {
+        KeysCfg { windows_key: true }
+    }
+}
+
 /// One bar: its options, its own modules, and the settings of those modules.
 #[derive(Deserialize, Clone, Debug, Default)]
 #[serde(default)]
@@ -655,9 +878,22 @@ pub struct BarCfg {
     pub tray: TrayCfg,
     pub system: SystemCfg,
     pub title: TitleCfg,
+    pub command: CommandCfg,
+    pub volume: VolumeCfg,
+    pub weather: WeatherCfg,
 }
 
 impl BarCfg {
+    /// True when this bar's layout holds a module of that kind.
+    pub fn shows(&self, kind: &str) -> bool {
+        self.layout
+            .start
+            .iter()
+            .chain(&self.layout.center)
+            .chain(&self.layout.end)
+            .any(|item| item.module.eq_ignore_ascii_case(kind))
+    }
+
     /// The frame a module shows, from its own `[bar.<module>]` settings. The
     /// launcher and the task list draw their own buttons, so they are flat. A
     /// new module with a frame adds a `style` field and a line here.
@@ -665,6 +901,9 @@ impl BarCfg {
         match kind {
             "tray" => self.tray.style,
             "system" => self.system.style,
+            "command" => self.command.style,
+            "volume" => self.volume.style,
+            "weather" => self.weather.style,
             "clock" if self.clock.sunken => FrameStyle::Sunken,
             _ => FrameStyle::Flat,
         }
@@ -680,6 +919,9 @@ impl BarCfg {
             "clock" => &self.clock.background,
             "system" => &self.system.background,
             "title" => &self.title.background,
+            "command" => &self.command.background,
+            "volume" => &self.volume.background,
+            "weather" => &self.weather.background,
             _ => return None,
         };
         if text.trim().is_empty() {
@@ -722,6 +964,14 @@ impl BarCfg {
         let p = &mut self.panel;
         self.launcher.max_rows = self.launcher.max_rows.clamp(3, 40);
         self.tasks.spacing = self.tasks.spacing.clamp(0, 24);
+        self.tasks.quick_launch_width = self.tasks.quick_launch_width.clamp(0, 10_000);
+        self.command.interval = self.command.interval.clamp(0, 86_400);
+        self.volume.steps = self.volume.steps.clamp(1, 10);
+        if self.weather.city.trim().is_empty() {
+            self.weather.city = WeatherCfg::default().city;
+        }
+        // A read every few seconds would only cost network and power.
+        self.weather.refresh = self.weather.refresh.clamp(5, 1440);
         if parse_color(&p.background).is_none() {
             eprintln!("bad background color \"{}\"; using default", p.background);
             p.background = PanelCfg::default().background;
@@ -783,9 +1033,9 @@ pub struct Config {
     /// One `[[bar]]` table per bar.
     #[serde(rename = "bar")]
     pub bars: Vec<BarCfg>,
-    /// The launcher's pins, categories and app moves, from the top-level
-    /// `[launcher]` table. They are shared: every bar's launcher gets a copy,
-    /// so a pin made on one bar shows on all of them.
+    /// The launcher's pins, from the top-level `[launcher]` table. They are
+    /// shared: every bar's launcher gets a copy, so a pin made on one bar
+    /// shows on all of them.
     pub launcher: LauncherCfg,
     /// The task list's pinned apps, from the top-level `[task_pins]` table.
     /// Also shared, for the same reason as the launcher's lists.
@@ -793,6 +1043,13 @@ pub struct Config {
     /// The tray's order and hidden list, from the top-level `[tray]` table.
     /// There is one tray, so it keeps its lists when it moves to another bar.
     pub tray: TrayCfg,
+    /// The weather's place, units, refresh rate and saved places, from the
+    /// top-level `[weather]` table. The weather belongs to the whole program,
+    /// so every weather module shows the same place.
+    pub weather: WeatherSharedCfg,
+    /// The keys that open the launcher and the settings window, from the
+    /// top-level `[keys]` table.
+    pub keys: KeysCfg,
 }
 
 impl Config {
@@ -822,7 +1079,27 @@ impl Config {
         // One set of launcher and task lists for the whole program, even when
         // the text still keeps them in its bar tables.
         let shared = upgrade_shared_lists(text);
-        parse_toml(shared.as_deref().unwrap_or(text))
+        let text = shared.as_deref().unwrap_or(text);
+        let mut cfg = parse_toml(text)?;
+        // Before the shared `[weather]` table, each bar kept its own copy of
+        // the place. The first bar that shows the module says what the file
+        // means, and every bar follows it.
+        if !text.lines().any(|l| l.trim() == "[weather]") {
+            let first = cfg
+                .bars
+                .iter()
+                .position(|b| b.shows("weather"))
+                .unwrap_or(0);
+            if let Some(bar) = cfg.bars.get(first) {
+                cfg.weather = WeatherSharedCfg {
+                    city: bar.weather.city.clone(),
+                    units: bar.weather.units,
+                    refresh: bar.weather.refresh,
+                    locations: bar.weather.locations.clone(),
+                };
+            }
+        }
+        Ok(cfg)
     }
 
     pub fn load(path: &Path) -> Result<Config, String> {
@@ -851,8 +1128,8 @@ impl Config {
         if let Some(f) = tidy_layout_comments(&fixed) {
             fixed = f;
         }
-        // The launcher's pins, categories and moves, and the task list's pins,
-        // move into one table each, so all bars share them.
+        // The launcher's pins, and the task list's pins, move into one table
+        // each, so all bars share them.
         if let Some(f) = upgrade_shared_lists(&fixed) {
             fixed = f;
         }
@@ -927,18 +1204,36 @@ impl Config {
         for bar in &mut self.bars {
             bar.validate();
         }
+        // The weather belongs to the whole program too: every bar shows the
+        // same place with the same units, and they read it together. The place
+        // and the saved places are made clean here, once.
+        self.weather.city = self.weather.city.trim().to_string();
+        if self.weather.city.is_empty() {
+            self.weather.city = WeatherSharedCfg::default().city;
+        }
+        self.weather.refresh = self.weather.refresh.clamp(5, 1440);
+        let mut places: Vec<String> = Vec::new();
+        for place in &self.weather.locations {
+            let place = place.trim();
+            if !place.is_empty() && !places.iter().any(|p| p.eq_ignore_ascii_case(place)) {
+                places.push(place.to_string());
+            }
+        }
+        places.truncate(WEATHER_LOCATIONS_MAX);
+        self.weather.locations = places;
         // One set of lists for the whole program: every bar's launcher gets the
-        // shared pins, categories and moves, and every task list gets the same
-        // pins. The bar keeps its own `max_rows`, which is only how tall the
-        // app list is.
+        // shared pins, and every task list gets the same pins. The bar keeps
+        // its own `max_rows`, which is only how tall the app list is.
         for bar in &mut self.bars {
             bar.launcher.pinned = self.launcher.pinned.clone();
-            bar.launcher.categories = self.launcher.categories.clone();
-            bar.launcher.moves = self.launcher.moves.clone();
             bar.tasks.pinned = self.task_pins.pinned.clone();
             bar.tasks.order = self.task_pins.order.clone();
             bar.tray.order = self.tray.order.clone();
             bar.tray.hidden = self.tray.hidden.clone();
+            bar.weather.city = self.weather.city.clone();
+            bar.weather.units = self.weather.units;
+            bar.weather.refresh = self.weather.refresh;
+            bar.weather.locations = self.weather.locations.clone();
         }
     }
 
@@ -1214,6 +1509,56 @@ pub fn set_launcher_list(path: &Path, key: &str, entries: &[String]) -> Result<(
     let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let new = set_table_key(&old, "launcher", key, &list_literal(entries))?;
     write_config(path, &old, new)
+}
+
+/// Set one key in the shared top-level `[weather]` table, keeping the rest of
+/// the file. Every weather module reads it, so one change reaches them all.
+pub fn set_weather_value(path: &Path, key: &str, value: &str) -> Result<(), String> {
+    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let new = set_table_key(&old, "weather", key, value)?;
+    write_config(path, &old, new)
+}
+
+/// Replace the saved places in the shared `[weather]` table.
+pub fn set_weather_places(path: &Path, places: &[String]) -> Result<(), String> {
+    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let new = set_table_key(&old, "weather", "locations", &list_literal(places))?;
+    write_config(path, &old, new)
+}
+
+/// Keep the shared weather when another layout becomes the config. The place,
+/// the units, how often the weather reads again and the saved places belong to
+/// the whole program, so a layout switch does not change them.
+fn keep_weather(path: &Path, old: &WeatherSharedCfg) -> Result<(), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let mut new = text.clone();
+    let pairs = [
+        ("city", toml_string(&old.city)),
+        ("units", toml_string(old.units.word())),
+        ("refresh", old.refresh.to_string()),
+        ("locations", list_literal(&old.locations)),
+    ];
+    for (key, value) in pairs {
+        new = set_table_key(&new, "weather", key, &value)?;
+    }
+    write_config(path, &text, new)
+}
+
+/// Set one key in the shared top-level `[keys]` table, keeping the rest of the
+/// file. The settings window writes the Windows key option here.
+pub fn set_keys_value(path: &Path, key: &str, value: &str) -> Result<(), String> {
+    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let new = set_table_key(&old, "keys", key, value)?;
+    write_config(path, &old, new)
+}
+
+/// Keep the keys option when another layout becomes the config. It belongs to
+/// the whole program, like the weather, so a layout switch does not turn the
+/// Windows key back on.
+fn keep_keys(path: &Path, old: &KeysCfg) -> Result<(), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let new = set_table_key(&text, "keys", "windows_key", &old.windows_key.to_string())?;
+    write_config(path, &text, new)
 }
 
 /// Set one key inside the top-level `[table]` of the file, and add the table at
@@ -1544,6 +1889,13 @@ pub fn copy_bar(path: &Path, from: usize, to: usize) -> Result<bool, String> {
         ("clock", "sunken", src.clock.sunken.to_string()),
         ("clock", "background", toml_string(&src.clock.background)),
         ("tasks", "text", toml_string(text_mode)),
+        ("tasks", "preview", toml_string(src.tasks.preview.word())),
+        ("tasks", "quick_launch", src.tasks.quick_launch.to_string()),
+        (
+            "tasks",
+            "quick_launch_width",
+            src.tasks.quick_launch_width.to_string(),
+        ),
         ("tasks", "style", toml_string(src.tasks.style.word())),
         ("tasks", "spacing", src.tasks.spacing.to_string()),
         ("tasks", "background", toml_string(&src.tasks.background)),
@@ -1668,8 +2020,8 @@ fn upgrade_to_bars(text: &str) -> Option<String> {
     Some(join_lines(&out, newline))
 }
 
-/// The launcher's pins, categories and app moves, and the task list's pins,
-/// belong to the program, not to one bar. A file that keeps them in its bar
+/// The launcher's pins and the task list's pins belong to the program, not to
+/// one bar. A file that keeps them in its bar
 /// tables gets top-level `[launcher]` and `[task_pins]` tables with every bar's
 /// entries, and the bar tables are emptied so the values are not read twice.
 /// Returns `None` once the file has both tables.
@@ -1687,21 +2039,15 @@ fn upgrade_shared_lists(text: &str) -> Option<String> {
     let cfg = parse_toml(text).ok()?;
 
     let mut launcher_pinned: Vec<String> = Vec::new();
-    let mut categories: Vec<String> = Vec::new();
-    let mut moves: Vec<String> = Vec::new();
     let mut task_pins: Vec<String> = Vec::new();
     let mut task_order: Vec<String> = Vec::new();
     if has_launcher {
         // The table is there already: the bars read it, so it says what is
         // shared.
         launcher_pinned = cfg.launcher.pinned.clone();
-        categories = cfg.launcher.categories.clone();
-        moves = cfg.launcher.moves.clone();
     } else {
         for bar in &cfg.bars {
             add_unique(&mut launcher_pinned, &bar.launcher.pinned);
-            add_unique(&mut categories, &bar.launcher.categories);
-            add_unique(&mut moves, &bar.launcher.moves);
         }
     }
     if has_pins {
@@ -1730,7 +2076,7 @@ fn upgrade_shared_lists(text: &str) -> Option<String> {
             add_unique(&mut tray_hidden, &bar.tray.hidden);
         }
     }
-    let launcher_empty = launcher_pinned.is_empty() && categories.is_empty() && moves.is_empty();
+    let launcher_empty = launcher_pinned.is_empty();
     let tray_empty = tray_order.is_empty() && tray_hidden.is_empty();
     if (has_launcher || launcher_empty)
         && (has_pins || task_pins.is_empty())
@@ -1753,8 +2099,6 @@ fn upgrade_shared_lists(text: &str) -> Option<String> {
         lines.push("# The launcher's own lists, shared by every bar's launcher.".to_string());
         lines.push("[launcher]".to_string());
         lines.push(format!("pinned = {}", list_literal(&launcher_pinned)));
-        lines.push(format!("categories = {}", list_literal(&categories)));
-        lines.push(format!("moves = {}", list_literal(&moves)));
     }
     if !has_pins {
         lines.push(String::new());
@@ -1781,17 +2125,8 @@ fn upgrade_shared_lists(text: &str) -> Option<String> {
     }
     // The old lists would come back if an older build read this file.
     for (i, bar) in cfg.bars.iter().enumerate() {
-        if !has_launcher {
-            for (key, empty) in [
-                ("pinned", bar.launcher.pinned.is_empty()),
-                ("categories", bar.launcher.categories.is_empty()),
-                ("moves", bar.launcher.moves.is_empty()),
-            ] {
-                if empty {
-                    continue;
-                }
-                out = set_bar_key_in(&out, i, "launcher", key, "[]").ok()?;
-            }
+        if !has_launcher && !bar.launcher.pinned.is_empty() {
+            out = set_bar_key_in(&out, i, "launcher", "pinned", "[]").ok()?;
         }
         if !has_pins && !bar.tasks.pinned.is_empty() {
             out = set_bar_key_in(&out, i, "tasks", "pinned", "[]").ok()?;
@@ -2077,6 +2412,7 @@ pub fn save_layout(name: &str) -> Result<String, String> {
     let dir = layouts_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     std::fs::write(dir.join(format!("{clean}.toml")), text).map_err(|e| e.to_string())?;
+    set_current_layout(Some(&clean));
     Ok(clean)
 }
 
@@ -2088,7 +2424,18 @@ pub fn load_layout(name: &str) -> Result<String, String> {
     let text =
         std::fs::read_to_string(&file).map_err(|e| format!("could not read {clean}: {e}"))?;
     Config::parse(&text).map_err(|e| format!("{clean} does not read: {e}"))?;
+    // The weather is the same on every layout, so it stays as it is now.
+    let old = Config::load(&config_path()).ok();
     std::fs::write(config_path(), text).map_err(|e| e.to_string())?;
+    if let Some(old) = old {
+        if let Err(e) = keep_weather(&config_path(), &old.weather) {
+            eprintln!("could not keep the weather: {e}");
+        }
+        if let Err(e) = keep_keys(&config_path(), &old.keys) {
+            eprintln!("could not keep the keys: {e}");
+        }
+    }
+    set_current_layout(Some(&clean));
     Ok(clean)
 }
 
@@ -2096,7 +2443,37 @@ pub fn remove_layout(name: &str) -> Result<String, String> {
     let clean = clean_layout_name(name);
     let file = layouts_dir().join(format!("{clean}.toml"));
     std::fs::remove_file(&file).map_err(|e| e.to_string())?;
+    if current_layout().as_deref() == Some(clean.as_str()) {
+        set_current_layout(None);
+    }
     Ok(clean)
+}
+
+/// The saved layout that the config came from, if it came from one. The
+/// settings window shows a Save button on that layout, so a change can go back
+/// into it.
+pub fn current_layout() -> Option<String> {
+    let name = std::fs::read_to_string(layouts_dir().join("current")).ok()?;
+    let name = name.trim().to_string();
+    if name.is_empty() || !layouts_dir().join(format!("{name}.toml")).is_file() {
+        return None;
+    }
+    Some(name)
+}
+
+/// Remember which saved layout the config came from. A built-in layout and a
+/// hand-written config belong to no saved layout, so the name is cleared.
+fn set_current_layout(name: Option<&str>) {
+    let path = layouts_dir().join("current");
+    match name {
+        Some(name) => {
+            let _ = std::fs::create_dir_all(layouts_dir());
+            let _ = std::fs::write(path, name);
+        }
+        None => {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 /// Make a built-in layout the config. The pins and the tray lists are the
@@ -2108,18 +2485,21 @@ pub fn load_builtin(index: usize) -> Result<String, String> {
     Config::parse(text).map_err(|e| format!("{name} does not read: {e}"))?;
     let old = Config::load(&config_path()).ok();
     std::fs::write(config_path(), *text).map_err(|e| e.to_string())?;
+    // A built-in is a starting point, not a saved layout.
+    set_current_layout(None);
     if let Some(old) = old {
         let path = config_path();
         let _ = set_task_pins(&path, &old.task_pins.pinned);
         let _ = set_task_order(&path, &old.task_pins.order);
         let _ = set_launcher_list(&path, "pinned", &old.launcher.pinned);
-        let _ = set_launcher_list(&path, "categories", &old.launcher.categories);
-        let _ = set_launcher_list(&path, "moves", &old.launcher.moves);
         let lists: [(&str, Vec<String>); 2] = [
             ("order", old.tray.order.clone()),
             ("hidden", old.tray.hidden.clone()),
         ];
         let _ = set_shared_lists(&path, "tray", &lists);
+        // The weather and the keys belong to the whole program too.
+        let _ = keep_weather(&path, &old.weather);
+        let _ = keep_keys(&path, &old.keys);
     }
     Ok((*name).to_string())
 }
@@ -2142,7 +2522,7 @@ pub const BUILTIN_LAYOUTS: &[(&str, &str)] = &[
     ("Default", DEFAULT_CONFIG),
     ("Apple System 7", SYS7_LAYOUT),
     ("macOS", MACOS_LAYOUT),
-    ("Windows 95", WIN95_LAYOUT),
+    ("Windows 9X", WIN9X_LAYOUT),
     ("Windows XP", WINXP_LAYOUT),
     ("Windows 7", WIN7_LAYOUT),
     ("Windows 10 (dark)", WIN10_LAYOUT),
@@ -2153,8 +2533,9 @@ pub const BUILTIN_LAYOUTS: &[(&str, &str)] = &[
     ("elementary", ELEMENTARY_LAYOUT),
 ];
 
-const WIN95_LAYOUT: &str = r##"# The Windows 95 taskbar: grey, small, square, with a raised edge
-# around every module. Change it like any other bar.
+const WIN9X_LAYOUT: &str = r##"# The Windows 95 and 98 taskbar: grey, small, square, with a raised edge
+# around every module, and Quick Launch beside the running windows. Change it
+# like any other bar.
 [[bar]]
 
 [bar.panel]
@@ -2184,6 +2565,10 @@ module = "tray"
 size = 130
 
 [[bar.layout.end]]
+module = "volume"
+size = 46
+
+[[bar.layout.end]]
 module = "clock"
 size = 80
 
@@ -2193,6 +2578,8 @@ size = 36
 
 [bar.tasks]
 style = "raised"
+quick_launch = true
+preview = "tooltip"
 
 [bar.launcher]
 label = "Start"
@@ -2200,6 +2587,10 @@ icon = "flag"
 raised = true
 
 [bar.tray]
+style = "sunken"
+
+# The speaker sits in the same pressed-in box as the tray icons.
+[bar.volume]
 style = "sunken"
 
 [bar.system]
@@ -2220,7 +2611,7 @@ name = "Menu bar"
 edge = "top"
 monitor = 1
 mode = "full"
-thickness = 26
+thickness = 32
 padding = 6
 spacing = 8
 background = "#F2F2F2"
@@ -2241,8 +2632,12 @@ module = "tray"
 size = 100
 
 [[bar.layout.end]]
+module = "volume"
+size = 46
+
+[[bar.layout.end]]
 module = "clock"
-size = 90
+size = 136
 
 [[bar.layout.end]]
 module = "system"
@@ -2250,6 +2645,10 @@ size = 28
 
 [bar.launcher]
 icon = "apple"
+
+# The date sits beside the time on one line, as the System 7 menu bar shows it.
+[bar.clock]
+date = "beside"
 
 [[bar]]
 
@@ -2273,6 +2672,7 @@ size = "fill"
 
 [bar.tasks]
 text = "never"
+preview = "tooltip"
 "##;
 
 /// macOS: a light menu bar at the top with the window title, and a rounded,
@@ -2285,7 +2685,7 @@ name = "Menu bar"
 edge = "top"
 monitor = 1
 mode = "full"
-thickness = 26
+thickness = 32
 padding = 8
 spacing = 10
 background = "#F2F2F2"
@@ -2308,8 +2708,12 @@ module = "tray"
 size = 100
 
 [[bar.layout.end]]
+module = "volume"
+size = 46
+
+[[bar.layout.end]]
 module = "clock"
-size = 90
+size = 136
 
 [[bar.layout.end]]
 module = "system"
@@ -2318,8 +2722,9 @@ size = 28
 [bar.launcher]
 icon = "apple_black"
 
+# The date sits beside the time on one line, as the macOS menu bar shows it.
 [bar.clock]
-date = "below"
+date = "beside"
 
 [[bar]]
 
@@ -2350,6 +2755,7 @@ size = 32
 
 [bar.tasks]
 text = "never"
+preview = "live"
 "##;
 
 /// Windows XP: the blue Luna taskbar, a green Start button, and a light blue
@@ -2383,6 +2789,10 @@ module = "tray"
 size = 130
 
 [[bar.layout.end]]
+module = "volume"
+size = 46
+
+[[bar.layout.end]]
 module = "clock"
 size = 80
 
@@ -2392,6 +2802,8 @@ size = 34
 
 [bar.tasks]
 style = "raised"
+quick_launch = true
+preview = "tooltip"
 
 [bar.launcher]
 label = "start"
@@ -2400,6 +2812,9 @@ raised = true
 background = "#3C9F3C"
 
 [bar.tray]
+background = "#2E8BE0"
+
+[bar.volume]
 background = "#2E8BE0"
 
 [bar.system]
@@ -2443,6 +2858,10 @@ module = "tray"
 size = 130
 
 [[bar.layout.end]]
+module = "volume"
+size = 46
+
+[[bar.layout.end]]
 module = "clock"
 size = 92
 
@@ -2456,6 +2875,7 @@ orb = true
 
 [bar.tasks]
 style = "flat"
+preview = "live"
 
 [bar.clock]
 date = "below"
@@ -2491,12 +2911,19 @@ module = "tray"
 size = 130
 
 [[bar.layout.end]]
+module = "volume"
+size = 46
+
+[[bar.layout.end]]
 module = "clock"
 size = 90
 
 [[bar.layout.end]]
 module = "system"
 size = 36
+
+[bar.tasks]
+preview = "live"
 
 [bar.launcher]
 icon = "blue"
@@ -2535,12 +2962,19 @@ module = "tray"
 size = 130
 
 [[bar.layout.end]]
+module = "volume"
+size = 46
+
+[[bar.layout.end]]
 module = "clock"
 size = 90
 
 [[bar.layout.end]]
 module = "system"
 size = 36
+
+[bar.tasks]
+preview = "live"
 
 [bar.launcher]
 icon = "blue"
@@ -2583,12 +3017,19 @@ module = "tray"
 size = 130
 
 [[bar.layout.end]]
+module = "volume"
+size = 46
+
+[[bar.layout.end]]
 module = "clock"
 size = 90
 
 [[bar.layout.end]]
 module = "system"
 size = 36
+
+[bar.tasks]
+preview = "live"
 
 [bar.launcher]
 icon = "blue"
@@ -2630,12 +3071,19 @@ module = "tray"
 size = 130
 
 [[bar.layout.end]]
+module = "volume"
+size = 46
+
+[[bar.layout.end]]
 module = "clock"
 size = 90
 
 [[bar.layout.end]]
 module = "system"
 size = 36
+
+[bar.tasks]
+preview = "live"
 
 [bar.launcher]
 icon = "blue"
@@ -2677,6 +3125,10 @@ module = "tray"
 size = 110
 
 [[bar.layout.end]]
+module = "volume"
+size = 46
+
+[[bar.layout.end]]
 module = "system"
 size = 32
 
@@ -2713,6 +3165,7 @@ size = 48
 
 [bar.tasks]
 text = "never"
+preview = "tooltip"
 "##;
 
 /// elementary: a clear top bar with the Applications button and the date beside
@@ -2746,6 +3199,10 @@ size = 170
 [[bar.layout.end]]
 module = "tray"
 size = 100
+
+[[bar.layout.end]]
+module = "volume"
+size = 46
 
 [[bar.layout.end]]
 module = "system"
@@ -2787,6 +3244,7 @@ size = 30
 
 [bar.tasks]
 text = "never"
+preview = "tooltip"
 "##;
 
 #[cfg(test)]
@@ -2901,14 +3359,16 @@ mod tests {
     }
 
     #[test]
-    fn the_windows_95_layout_is_the_classic_look() {
+    fn the_windows_9x_layout_is_the_classic_look() {
         let text = BUILTIN_LAYOUTS
             .iter()
-            .find(|(name, _)| *name == "Windows 95")
-            .expect("no Windows 95 layout")
+            .find(|(name, _)| *name == "Windows 9X")
+            .expect("no Windows 9X layout")
             .1;
         let c = Config::parse(text).unwrap();
         let p = &c.bars[0].panel;
+        assert!(c.bars[0].tasks.quick_launch);
+        assert_eq!(c.bars[0].tasks.preview, TaskPreview::Tooltip);
         assert!(p.classic);
         assert_eq!(p.font, "Tahoma");
         assert_eq!(p.background, "#C0C0C0");
@@ -2938,7 +3398,11 @@ mod tests {
         assert_eq!(c.panel.edge, Edge::Bottom);
         assert_eq!(c.panel.hide_native_taskbar, TaskbarMode::Full);
         assert_eq!(c.layout.start.len(), 1);
-        assert_eq!(c.layout.end.len(), 3);
+        assert_eq!(c.layout.end.len(), 4);
+        // The volume module sits between the tray and the clock by default.
+        assert_eq!(c.layout.end[0].module, "tray");
+        assert_eq!(c.layout.end[1].module, "volume");
+        assert_eq!(c.layout.end[2].module, "clock");
         assert_eq!(c.layout.center[0].resolved_size(), Size::Fill);
         assert_eq!(c.layout.end[0].resolved_size(), Size::Fixed(120));
         assert_eq!(c.panel.dock_max_length, 0);
@@ -2952,9 +3416,9 @@ mod tests {
         // Default layout: 48 + 120 + 90 + 36 px of modules, a fill item that
         // counts as one button, 16 px of padding and 4 gaps of 6 px.
         let c = Config::builtin();
-        assert_eq!(c.content_length(96), 382);
+        assert_eq!(c.content_length(96), 434);
         // The same layout at 150% is 1.5 times as long.
-        assert_eq!(c.content_length(144), 573);
+        assert_eq!(c.content_length(144), 651);
     }
 
     #[test]
@@ -3037,19 +3501,20 @@ mod tests {
     }
 
     #[test]
-    fn launcher_categories_and_moves() {
-        let c = Config::builtin();
-        assert!(c.launcher.categories.is_empty());
-        assert!(c.launcher.moves.is_empty());
-        let c = Config::parse(
-            "[launcher]
-categories = [\"Work\"]
-moves = [\"Steam = Games\"]
-",
-        )
-        .unwrap();
-        assert_eq!(c.launcher.categories, vec!["Work".to_string()]);
-        assert_eq!(c.launcher.moves, vec!["Steam = Games".to_string()]);
+    fn the_settings_window_can_turn_the_windows_key_off() {
+        let path = temp_config("officiumsera-keys.toml", "[[bar]]\n");
+        set_keys_value(&path, "windows_key", "false").unwrap();
+        let c = Config::load(&path).unwrap();
+        assert!(!c.keys.windows_key);
+        assert!(c.bars.len() == 1);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_windows_key_option_is_on_and_can_be_turned_off() {
+        assert!(Config::builtin().keys.windows_key);
+        let c = Config::parse("[[bar]]\n\n[keys]\nwindows_key = false\n").unwrap();
+        assert!(!c.keys.windows_key);
     }
 
     #[test]
@@ -3309,7 +3774,6 @@ moves = [\"Steam = Games\"]
         let both = vec!["a.exe".to_string(), "b.exe".to_string()];
         assert_eq!(c.bars[0].launcher.pinned, both);
         assert_eq!(c.bars[1].launcher.pinned, both);
-        assert_eq!(c.bars[1].launcher.categories, vec!["Games".to_string()]);
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("[launcher]"), "{text}");
         assert!(
@@ -3600,5 +4064,153 @@ moves = [\"Steam = Games\"]
         assert!(text.contains("[bar.clock]"), "{text}");
         assert!(!text.lines().any(|l| l.trim() == "[clock]"), "{text}");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_command_table_is_read() {
+        let c = Config::parse(
+            "[[bar]]\n\n[bar.panel]\nname = \"One\"\n\n[bar.command]\n\
+             command = \"echo hi\"\ninterval = 999999\nlabel = \"Now\"\n",
+        )
+        .unwrap();
+        assert_eq!(c.bars[0].command.command, "echo hi");
+        assert_eq!(c.bars[0].command.label, "Now");
+        // One day is long enough for any command.
+        assert_eq!(c.bars[0].command.interval, 86_400);
+    }
+
+    #[test]
+    fn a_volume_table_is_read() {
+        let c =
+            Config::parse("[[bar]]\n\n[bar.panel]\nname = \"One\"\n\n[bar.volume]\nsteps = 40\n")
+                .unwrap();
+        // Ten percent is the most one notch may change.
+        assert_eq!(c.bars[0].volume.steps, 10);
+    }
+
+    #[test]
+    fn a_weather_table_is_read() {
+        let c = Config::parse(
+            "[[bar]]\n\n[bar.panel]\nname = \"One\"\n\n[bar.weather]\ncity = \"10001\"\nunits = \"metric\"\n",
+        )
+        .unwrap();
+        assert_eq!(c.bars[0].weather.city, "10001");
+        assert_eq!(c.bars[0].weather.units, WeatherUnits::Metric);
+        // The default is New York, in Fahrenheit, read every 30 minutes.
+        let d = Config::builtin();
+        assert_eq!(d.bars[0].weather.city, "New York");
+        assert_eq!(d.bars[0].weather.units, WeatherUnits::Imperial);
+        assert_eq!(d.bars[0].weather.refresh, 30);
+        assert_eq!(d.bars[0].weather.style, FrameStyle::Flat);
+    }
+
+    #[test]
+    fn a_weather_refresh_is_kept_above_five_minutes() {
+        let c = Config::parse("[[bar]]\n\n[bar.weather]\nrefresh = 0\n").unwrap();
+        assert_eq!(c.bars[0].weather.refresh, 5);
+        // The settings window offers 15, 30, 60 and 120 minutes.
+        let c =
+            Config::parse("[[bar]]\n\n[bar.weather]\nrefresh = 60\nstyle = \"raised\"\n").unwrap();
+        assert_eq!(c.bars[0].weather.refresh, 60);
+        assert_eq!(c.bars[0].frame("weather"), FrameStyle::Raised);
+    }
+
+    #[test]
+    fn every_bar_shows_the_weather_of_the_shared_table() {
+        let c = Config::parse(
+            "[[bar]]\n\n[bar.panel]\nname = \"One\"\n\n[[bar]]\n\n[bar.panel]\nname = \"Two\"\n\n[weather]\ncity = \"90210\"\nunits = \"metric\"\nrefresh = 60\nlocations = [\"90210\", \"Paris\"]\n",
+        )
+        .unwrap();
+        for bar in &c.bars {
+            assert_eq!(bar.weather.city, "90210");
+            assert_eq!(bar.weather.units, WeatherUnits::Metric);
+            assert_eq!(bar.weather.refresh, 60);
+            assert_eq!(bar.weather.locations, vec!["90210", "Paris"]);
+        }
+    }
+
+    #[test]
+    fn a_layout_switch_keeps_the_weather() {
+        // A layout has its own place and saved places. Loading it must keep
+        // the ones in use, because they belong to the whole program.
+        let path = std::env::temp_dir().join(format!(
+            "officiumsera-weather-{}-{:?}.toml",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::write(
+            &path,
+            "[[bar]]\n\n[bar.weather]\ncity = \"New York\"\n\n[weather]\ncity = \"New York\"\nlocations = []\n",
+        )
+        .unwrap();
+        let old = WeatherSharedCfg {
+            city: "Paris".into(),
+            units: WeatherUnits::Metric,
+            refresh: 60,
+            locations: vec!["Paris".into(), "Rome".into()],
+        };
+        keep_weather(&path, &old).unwrap();
+        let c = Config::load(&path).unwrap();
+        assert_eq!(c.weather.city, "Paris");
+        assert_eq!(c.weather.units, WeatherUnits::Metric);
+        assert_eq!(c.weather.refresh, 60);
+        assert_eq!(c.weather.locations, vec!["Paris", "Rome"]);
+        // A layout without the table gains one.
+        std::fs::write(&path, "[[bar]]\n").unwrap();
+        keep_weather(&path, &old).unwrap();
+        assert_eq!(Config::load(&path).unwrap().weather.city, "Paris");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_place_list_keeps_six_places_and_drops_repeats() {
+        let text = "[[bar]]\n\n[weather]\nlocations = [\"Paris\", \"paris\", \"Rome\", \"Oslo\", \"Kyiv\", \"Lima\", \"Cairo\", \"Delhi\"]\n";
+        let c = Config::parse(text).unwrap();
+        assert_eq!(
+            c.weather.locations,
+            vec!["Paris", "Rome", "Oslo", "Kyiv", "Lima", "Cairo"]
+        );
+    }
+
+    #[test]
+    fn a_file_without_the_shared_weather_table_keeps_its_bar_place() {
+        let text = "[[bar]]\n\n[[bar.layout.end]]\nmodule = \"weather\"\nsize = 70\n\n[bar.weather]\ncity = \"10001\"\n";
+        let c = Config::parse(text).unwrap();
+        assert_eq!(c.weather.city, "10001");
+        assert_eq!(c.bars[0].weather.city, "10001");
+    }
+
+    #[test]
+    fn the_volume_has_the_frame_of_the_tray_in_every_premade_layout() {
+        for (name, text) in BUILTIN_LAYOUTS {
+            let c = Config::parse(text).unwrap();
+            for bar in &c.bars {
+                if bar.layout.end.iter().any(|i| i.module == "volume") {
+                    assert_eq!(
+                        bar.frame("volume"),
+                        bar.frame("tray"),
+                        "{name}: the speaker's frame is not the tray's"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_volume_module_sits_right_of_the_tray_in_every_premade_layout() {
+        for (name, text) in BUILTIN_LAYOUTS {
+            let c = Config::parse(text).unwrap();
+            for bar in &c.bars {
+                let end = &bar.layout.end;
+                let tray = end.iter().position(|i| i.module == "tray");
+                if let Some(at) = tray {
+                    assert_eq!(
+                        end[at + 1].module,
+                        "volume",
+                        "{name}: the volume module is not right of the tray"
+                    );
+                }
+            }
+        }
     }
 }

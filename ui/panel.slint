@@ -32,14 +32,14 @@ export struct TaskItem {
 export struct AppItem {
     title: string,
     icon: image,
-    // A category name in the list, not an app: it opens and closes its apps.
+    // A letter of the alphabet: a title row, not a button.
     header: bool,
-    // A category is open: its arrow points down.
+    // A Start menu folder: a click opens or closes its items.
+    folder: bool,
+    // A folder is open: its items show under it.
     expanded: bool,
-    // An app under a category: its icon and name move right a little.
+    // An item of a folder: its icon and name move right a little.
     indented: bool,
-    // The "New category" row: it shows a plus and starts a name.
-    create: bool,
 }
 
 // One icon of the system tray.
@@ -114,9 +114,41 @@ export global TitleState {
     in property <string> title;
 }
 
+// The output of the command module (see src/modules/command.rs).
+export global CommandState {
+    in property <string> text;
+    callback run();
+}
+
+// The volume of the output device (see src/modules/volume.rs).
+export global VolumeState {
+    in property <int> percent;
+    in property <bool> muted;
+    callback toggle();
+}
+
+// The weather on the bar (see src/modules/weather.rs). The days of the panel
+// go to that window on their own, because a global is per window.
+export global WeatherState {
+    // The temperature, with its degree sign: "72°".
+    in property <string> temp;
+    // The condition as a WMO code: 0 clear, 1-3 cloud, 45 fog, 51-67 rain,
+    // 71-77 snow, 80-82 showers, 95-99 thunder.
+    in property <int> code;
+    in property <string> summary;
+    // The panel is open: the button stays lit.
+    in property <bool> open;
+    callback toggle();
+    // Right click: the module's own menu (refresh, settings).
+    callback context();
+}
+
 // Data and callbacks for the task manager (see src/modules/tasks.rs).
 export global TasksState {
     in property <[TaskItem]> items;
+    // Quick Launch: the divider between the pinned apps and the open windows.
+    in property <length> section-x: 0px;
+    in property <bool> show-section: false;
     callback activate(int);
     callback close(int);
     // Right click: ask for a context menu for this button.
@@ -127,6 +159,12 @@ export global TasksState {
     in property <length> drag-indicator: -1px;
     callback drag_begin(int);
     callback drag_end();
+    // The Quick Launch divider was pressed: drag it to resize that section.
+    callback section_begin();
+    // Quick Launch has its own chevron for the pins that do not fit there.
+    in property <bool> quick-more: false;
+    in property <length> quick-more-x: 0px;
+    callback quick_more_clicked();
     // More windows than fit: a chevron at the end opens the rest.
     in property <bool> show-more;
     callback more_clicked();
@@ -138,6 +176,9 @@ export global TasksState {
 export global LauncherState {
     in property <bool> open;
     callback toggle();
+    // Right click on the button: the Windows Start menu, which the panel has
+    // no copy of.
+    callback start_menu();
 }
 
 // System tray icons (see src/modules/tray.rs).
@@ -182,8 +223,13 @@ component ClockModule inherits Rectangle {
     // the am/pm suffix. 22px is the height one small text line needs.
     property <bool> short: root.height < 22px;
     // A tight bar (the Windows 10 and 11 taskbars are 40px thick) still shows
-    // both lines: the letters get smaller instead of the date going away.
-    property <bool> tight: root.height < 34px;
+    // both lines: the letters get smaller instead of the date going away. The
+    // two lines of the big letters need 38px, so a bar under 40px gets the
+    // small ones: the date stays whole down to 30px.
+    property <bool> tight: root.height < 40px;
+    // A bar of 30 to 36px has room for two lines only when the letters shrink
+    // once more: the time and the date together need about 27px there.
+    property <bool> tiny: root.height < 32px;
 
     // Side bars: stacked digits.
     if root.vertical && !root.short : VerticalLayout {
@@ -229,14 +275,14 @@ component ClockModule inherits Rectangle {
         Text {
             text: ClockState.hours + ":" + ClockState.minutes + " " + ClockState.ampm;
             horizontal-alignment: center;
-            font-size: root.tight ? 13px : 15px;
+            font-size: root.tiny ? 11px : (root.tight ? 13px : 15px);
             font-weight: 600;
             color: PanelTheme.text;
         }
         Text {
             text: ClockState.date;
             horizontal-alignment: center;
-            font-size: root.tight ? 10px : 11px;
+            font-size: root.tiny ? 9px : (root.tight ? 10px : 11px);
             color: PanelTheme.text;
             opacity: 0.7;
         }
@@ -297,6 +343,9 @@ component TaskButton inherits Rectangle {
     in property <bool> vertical;
     // The raised button style, from `[bar.tasks] style`.
     in property <bool> raised: false;
+    // Only a running window gets the raised box. A pinned app that is not
+    // running stays flat, as on the Windows 98 taskbar.
+    property <bool> boxed: root.raised && root.data.running;
     // The colour behind the buttons, so the raised style matches any bar.
     in property <color> bar-background: #252a30;
     // The task list's own colour, when it has one.
@@ -309,20 +358,20 @@ component TaskButton inherits Rectangle {
 
     // The Windows 95 look: square grey buttons, raised, and the active one
     // pressed in. No blue marker lines: the edge tells it.
-    border-radius: root.raised ? 0px : 6px;
+    border-radius: root.boxed ? 0px : 6px;
     property <color> base: root.has-tint ? root.tint : root.bar-background;
-    background: root.raised
+    background: root.boxed
         ? (root.data.active
             ? root.base.darker(0.12)
             : (ta.has-hover ? root.base.brighter(0.08) : root.base))
         : (ta.has-hover ? #ffffff28 : (root.idx == TasksState.drag-from ? #ffffff20 : (root.data.active ? #ffffff1c : transparent)));
-    animate background { duration: root.raised ? 0ms : 120ms; }
+    animate background { duration: root.boxed ? 0ms : 120ms; }
 
     // Two-pixel edges: a pressed button sinks deeper than a raised one, and
     // that depth is what the eye catches.
-    property <length> edge: root.raised ? (root.data.active ? 2px : 1px) : 0px;
+    property <length> edge: root.boxed ? (root.data.active ? 2px : 1px) : 0px;
 
-    if root.raised : Rectangle {
+    if root.boxed : Rectangle {
         x: 0px;
         y: 0px;
         width: parent.width;
@@ -335,7 +384,7 @@ component TaskButton inherits Rectangle {
     }
 
     // "this window is active" marker: a long line under the focused app.
-    if root.data.active && !root.vertical && !root.raised : Rectangle {
+    if root.data.active && !root.vertical && !root.boxed : Rectangle {
         x: 10px;
         y: parent.height - 3px;
         width: parent.width - 20px;
@@ -343,7 +392,7 @@ component TaskButton inherits Rectangle {
         border-radius: 1.5px;
         background: #3daee9;
     }
-    if root.data.active && root.vertical && !root.raised : Rectangle {
+    if root.data.active && root.vertical && !root.boxed : Rectangle {
         x: 0px;
         y: 8px;
         width: 3px;
@@ -353,7 +402,7 @@ component TaskButton inherits Rectangle {
     }
 
     // Running but not focused: a short line, so it is clear the app is open.
-    if root.data.running && !root.data.active && !root.vertical && !root.raised : Rectangle {
+    if root.data.running && !root.data.active && !root.vertical && !root.boxed : Rectangle {
         width: 12px;
         height: 3px;
         x: (parent.width - self.width) / 2;
@@ -361,7 +410,7 @@ component TaskButton inherits Rectangle {
         border-radius: 1.5px;
         background: #3daee9a0;
     }
-    if root.data.running && !root.data.active && root.vertical && !root.raised : Rectangle {
+    if root.data.running && !root.data.active && root.vertical && !root.boxed : Rectangle {
         width: 3px;
         height: 12px;
         x: 0px;
@@ -388,7 +437,7 @@ component TaskButton inherits Rectangle {
         color: PanelTheme.text;
         font-size: 12px;
         // The focused window's title is bold, as it was on that taskbar.
-        font-weight: root.raised && root.data.active ? 700 : 400;
+        font-weight: root.boxed && root.data.active ? 700 : 400;
         vertical-alignment: center;
         overflow: elide;
         opacity: root.data.minimized ? 0.6 : 1.0;
@@ -437,11 +486,74 @@ component TasksModule inherits Rectangle {
         tint: root.tint;
         has-tint: root.has-tint;
         // The raised buttons have a 1 px gap, so each one reads as its own
-        // pressed or raised box.
-        x: root.vertical ? 1px : task.x + (root.raised ? 1px : 0px);
-        y: root.vertical ? task.x + (root.raised ? 1px : 0px) : (root.raised ? 1px : 0px);
-        width: root.vertical ? root.width - (root.raised ? 2px : 0px) : task.width - (root.raised ? 2px : 0px);
-        height: root.vertical ? 40px : root.height - (root.raised ? 2px : 0px);
+        // pressed or raised box. Only running windows are raised.
+        x: root.vertical ? 1px : task.x + ((root.raised && task.running) ? 1px : 0px);
+        y: root.vertical ? task.x + ((root.raised && task.running) ? 1px : 0px) : ((root.raised && task.running) ? 1px : 0px);
+        width: root.vertical ? root.width - ((root.raised && task.running) ? 2px : 0px) : task.width - ((root.raised && task.running) ? 2px : 0px);
+        height: root.vertical ? 40px : root.height - ((root.raised && task.running) ? 2px : 0px);
+    }
+
+    // Quick Launch: the divider between the pinned apps and the open windows.
+    // A drag of the divider changes the width of the Quick Launch section.
+    if TasksState.show-section : Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        background: transparent;
+
+        section-ta := TouchArea {
+            x: root.vertical ? 0px : TasksState.section-x - 9px;
+            y: root.vertical ? TasksState.section-x - 9px : 0px;
+            width: root.vertical ? root.width : 18px;
+            height: root.vertical ? 18px : root.height;
+            mouse-cursor: root.vertical ? row-resize : col-resize;
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                    TasksState.section_begin();
+                }
+            }
+        }
+
+        // A light grip behind the divider on hover shows it can be dragged.
+        if section-ta.has-hover : Rectangle {
+            x: root.vertical ? 0px : TasksState.section-x - 5px;
+            y: root.vertical ? TasksState.section-x - 5px : 0px;
+            width: root.vertical ? root.width : 10px;
+            height: root.vertical ? 10px : root.height;
+            border-radius: 3px;
+            background: #ffffff30;
+        }
+
+        // The Windows 9X look uses a raised groove, like the toolbar dividers
+        // of that taskbar.
+        Rectangle {
+            x: root.vertical ? 0px : TasksState.section-x - 1px;
+            y: root.vertical ? TasksState.section-x - 1px : 3px;
+            width: root.vertical ? root.width : 2px;
+            height: root.vertical ? 2px : root.height - 6px;
+            if root.raised : Rectangle {
+                x: 0px;
+                y: 0px;
+                width: root.vertical ? parent.width : 1px;
+                height: root.vertical ? 1px : parent.height;
+                background: #808080;
+            }
+            if root.raised : Rectangle {
+                x: root.vertical ? 0px : 1px;
+                y: root.vertical ? 1px : 0px;
+                width: root.vertical ? parent.width : 1px;
+                height: root.vertical ? 1px : parent.height;
+                background: #ffffff;
+            }
+            if !root.raised : Rectangle {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                background: #ffffff40;
+            }
+        }
     }
 
     // Where the dragged button will land. Drawn last, so it sits on top.
@@ -521,6 +633,70 @@ component TasksModule inherits Rectangle {
             clicked => { TasksState.more_clicked(); }
         }
     }
+
+    // Quick Launch has its own chevron at the end of that section, before the
+    // divider. It opens only the pins that did not fit there.
+    if TasksState.quick-more : Rectangle {
+        x: root.vertical ? (root.width - 26px) / 2 : TasksState.quick-more-x;
+        y: root.vertical ? TasksState.quick-more-x : (root.height - 26px) / 2;
+        width: 26px;
+        height: 26px;
+        border-radius: 4px;
+        background: quick-more-ta.has-hover ? #ffffff28 : transparent;
+
+        if !root.vertical : Path {
+            x: 3px;
+            y: 8px;
+            width: 10px;
+            height: 10px;
+            viewbox-width: 10;
+            viewbox-height: 10;
+            commands: "M 3 1 L 8 5 L 3 9 Z";
+            fill: #ffffffdd;
+            stroke: PanelTheme.outline;
+            stroke-width: 1px;
+        }
+        if !root.vertical : Path {
+            x: 12px;
+            y: 8px;
+            width: 10px;
+            height: 10px;
+            viewbox-width: 10;
+            viewbox-height: 10;
+            commands: "M 3 1 L 8 5 L 3 9 Z";
+            fill: #ffffffdd;
+            stroke: PanelTheme.outline;
+            stroke-width: 1px;
+        }
+        if root.vertical : Path {
+            x: 8px;
+            y: 3px;
+            width: 10px;
+            height: 10px;
+            viewbox-width: 10;
+            viewbox-height: 10;
+            commands: "M 1 3 L 5 8 L 9 3 Z";
+            fill: #ffffffdd;
+            stroke: PanelTheme.outline;
+            stroke-width: 1px;
+        }
+        if root.vertical : Path {
+            x: 8px;
+            y: 12px;
+            width: 10px;
+            height: 10px;
+            viewbox-width: 10;
+            viewbox-height: 10;
+            commands: "M 1 3 L 5 8 L 9 3 Z";
+            fill: #ffffffdd;
+            stroke: PanelTheme.outline;
+            stroke-width: 1px;
+        }
+
+        quick-more-ta := TouchArea {
+            clicked => { TasksState.quick_more_clicked(); }
+        }
+    }
 }
 
 // -------------------------------------------------------------- launcher ----
@@ -588,7 +764,7 @@ component LauncherModule inherits Rectangle {
         // Nine white dots. A solid dark ring around each one keeps it visible
         // on a light bar; it reads better than a soft shadow.
         if root.icon == 0 : Rectangle {
-            x: 13px;
+            x: root.vertical ? (parent.width - 16px) / 2 : 13px;
             y: (parent.height - 16px) / 2;
             width: 16px;
             height: 16px;
@@ -627,7 +803,7 @@ component LauncherModule inherits Rectangle {
         // A flag of four panes, each pane stepped a little, so it reads as
         // waving. Plain panes in four colours: a shape of its own.
         if (root.icon == 1 || root.icon == 5) && !root.orb : Rectangle {
-            x: root.orb ? 13px : 12px;
+            x: root.vertical ? (parent.width - 22px) / 2 : 12px;
             y: (parent.height - (root.orb ? 16px : 20px)) / 2;
             width: root.orb ? 18px : 22px;
             height: root.orb ? 16px : 20px;
@@ -657,7 +833,7 @@ component LauncherModule inherits Rectangle {
 
         // A rainbow apple: one shape with vertical colour bands, and a leaf.
         if root.icon == 2 : Path {
-            x: 13px;
+            x: root.vertical ? (parent.width - 19px) / 2 : 13px;
             y: (parent.height - 22px) / 2;
             width: 19px;
             height: 22px;
@@ -673,7 +849,7 @@ component LauncherModule inherits Rectangle {
                 #009ddc 80%, #009ddc 100%);
         }
         if root.icon == 2 : Path {
-            x: 19px;
+            x: root.vertical ? (parent.width - 19px) / 2 + 6px : 19px;
             y: (parent.height - 22px) / 2 - 2px;
             width: 7px;
             height: 5px;
@@ -686,7 +862,7 @@ component LauncherModule inherits Rectangle {
         // A solid apple, in the bar's text colour. macOS shows one black
         // apple, so there are no colour bands here.
         if root.icon == 3 : Path {
-            x: 13px;
+            x: root.vertical ? (parent.width - 19px) / 2 : 13px;
             y: (parent.height - 22px) / 2;
             width: 19px;
             height: 22px;
@@ -696,7 +872,7 @@ component LauncherModule inherits Rectangle {
             fill: PanelTheme.text;
         }
         if root.icon == 3 : Path {
-            x: 19px;
+            x: root.vertical ? (parent.width - 19px) / 2 + 6px : 19px;
             y: (parent.height - 22px) / 2 - 2px;
             width: 7px;
             height: 5px;
@@ -710,7 +886,7 @@ component LauncherModule inherits Rectangle {
         // has the dark edge the bar's other icons have, so it reads on a
         // light bar.
         if root.icon == 4 : Rectangle {
-            x: 11px;
+            x: root.vertical ? (parent.width - 22px) / 2 : 11px;
             y: (parent.height - 22px) / 2;
             width: 22px;
             height: 22px;
@@ -775,6 +951,12 @@ component LauncherModule inherits Rectangle {
     // The whole slot takes the click: the icon and the word alike.
     grid-ta := TouchArea {
         clicked => { LauncherState.toggle(); }
+        // Right click asks for the Windows Start menu instead.
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.up && event.button == PointerEventButton.right) {
+                LauncherState.start_menu();
+            }
+        }
     }
 }
 
@@ -967,6 +1149,312 @@ component TitleModule inherits Rectangle {
     }
 }
 
+// -------------------------------------------------------------- command ----
+// The first line a command printed (see src/modules/command.rs). A click runs
+// the command again.
+component CommandModule inherits Rectangle {
+    in property <bool> vertical;
+
+    if !root.vertical : Text {
+        x: 6px;
+        width: parent.width - 12px;
+        height: parent.height;
+        text: CommandState.text;
+        color: PanelTheme.text;
+        font-size: 12px;
+        vertical-alignment: center;
+        horizontal-alignment: left;
+        overflow: elide;
+    }
+    if root.vertical : Text {
+        width: 100%;
+        height: 100%;
+        text: CommandState.text;
+        color: PanelTheme.text;
+        font-size: 11px;
+        horizontal-alignment: left;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    // Click: run the command now.
+    run-area := TouchArea {
+        clicked => { CommandState.run(); }
+    }
+}
+
+// ----------------------------------------------------------------- volume ----
+// A speaker and the volume as a number (see src/modules/volume.rs). The speaker
+// is white with a black outline, and red while the sound is muted. A click
+// mutes or unmutes. The two sit close together, side by side; on a thin side
+// bar the number goes below the speaker instead.
+component VolumeModule inherits Rectangle {
+    in property <bool> vertical;
+    // The speaker is as big as the bar's task icons: it fills its cell up to
+    // 20px, and keeps 14px on a thin bar.
+    property <length> icon: Math.max(14px, Math.min(20px, root.height - 12px));
+    // A side bar as thick as the modules around it has room for one line.
+    property <bool> beside: !root.vertical || root.width >= root.icon + 22px;
+
+    // The number is one small line under the speaker, and this is how tall it
+    // is. The speaker and the number are then centred in the cell as one block.
+    property <length> number-height: 13px;
+    property <length> block-top: Math.max(0px, (root.height - root.icon - root.number-height) / 2);
+
+    // The speaker and the number sit together in the middle of the cell on
+    // every edge. The layout centres them across the bar; the speaker sits in
+    // a box that fills the height, so it is centred down that height too. (A
+    // small fixed picture as a direct child of a layout sticks to the top.)
+    if root.beside : HorizontalLayout {
+        alignment: center;
+        spacing: 3px;
+
+        Rectangle {
+            width: root.icon;
+
+            Path {
+                x: 0px;
+                y: (parent.height - root.icon) / 2;
+                width: root.icon;
+                height: root.icon;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: "M 2.5 8.5 L 8 8.5 L 14 2.5 L 14 21.5 L 8 15.5 L 2.5 15.5 Z";
+                fill: VolumeState.muted ? #ff3b30 : #ffffff;
+                stroke: #000000;
+                stroke-width: 1.6px;
+            }
+        }
+
+        Text {
+            text: "\{VolumeState.percent}";
+            color: PanelTheme.text;
+            font-size: root.height < 28px ? 11px : 12px;
+            vertical-alignment: center;
+        }
+    }
+
+    // Not enough room beside the speaker: the number goes below it.
+    if !root.beside : Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+
+        Path {
+            x: (root.width - root.icon) / 2;
+            y: root.block-top;
+            width: root.icon;
+            height: root.icon;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            commands: "M 2.5 8.5 L 8 8.5 L 14 2.5 L 14 21.5 L 8 15.5 L 2.5 15.5 Z";
+            fill: VolumeState.muted ? #ff3b30 : #ffffff;
+            stroke: #000000;
+            stroke-width: 1.6px;
+        }
+
+        Text {
+            x: 0px;
+            y: root.block-top + root.icon;
+            width: 100%;
+            height: root.number-height;
+            text: "\{VolumeState.percent}";
+            color: PanelTheme.text;
+            font-size: 10px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    // Click: mute or unmute.
+    TouchArea {
+        clicked => { VolumeState.toggle(); }
+    }
+}
+
+// ------------------------------------------------------------------ weather ---
+// The weather as plain shapes, from the WMO code of the service. It fills its
+// box, so it grows with the bar like a task icon. The ink is the bar's own text
+// colour, so it shows on a light bar as well as on a dark one.
+component WeatherIcon inherits Rectangle {
+    in property <int> code: 0;
+    property <color> ink: PanelTheme.text;
+    // One unit is 1/24 of the box. Every part is measured in units.
+    property <length> u: self.width / 24;
+    property <bool> cloud: root.code >= 1;
+    property <bool> wet: (root.code >= 51 && root.code <= 67) || (root.code >= 80 && root.code <= 82);
+    property <bool> snowy: (root.code >= 71 && root.code <= 77) || root.code == 85 || root.code == 86;
+    property <bool> storm: root.code >= 95;
+    property <bool> fog: root.code == 45 || root.code == 48;
+
+    // The sun: a disc and four rays. Behind a cloud it is smaller and moves up
+    // and to the left.
+    if root.code <= 2 : Rectangle {
+        x: root.u * (root.cloud ? 2 : 6);
+        y: root.u * (root.cloud ? 1 : 6);
+        width: root.u * 12;
+        height: root.u * 12;
+
+        Rectangle { x: parent.width / 2 - root.u * 0.7; y: 0px; width: root.u * 1.4; height: root.u * 2.4; background: root.ink; }
+        Rectangle { x: parent.width / 2 - root.u * 0.7; y: parent.height - root.u * 2.4; width: root.u * 1.4; height: root.u * 2.4; background: root.ink; }
+        Rectangle { x: 0px; y: parent.height / 2 - root.u * 0.7; width: root.u * 2.4; height: root.u * 1.4; background: root.ink; }
+        Rectangle { x: parent.width - root.u * 2.4; y: parent.height / 2 - root.u * 0.7; width: root.u * 2.4; height: root.u * 1.4; background: root.ink; }
+        Rectangle { x: parent.width / 2 - root.u * 3; y: parent.height / 2 - root.u * 3; width: root.u * 6; height: root.u * 6; border-radius: root.u * 3; background: root.ink; }
+    }
+
+    // A cloud: a wide base and two round tops.
+    if root.cloud || root.fog : Rectangle {
+        x: root.u * 2;
+        y: root.u * 5;
+        width: root.u * 20;
+        height: root.u * 11;
+
+        Rectangle { x: root.u; y: root.u * 5; width: parent.width - root.u * 2; height: root.u * 6; border-radius: root.u * 3; background: root.ink; }
+        Rectangle { x: root.u * 3; y: 0px; width: root.u * 9; height: root.u * 9; border-radius: root.u * 4.5; background: root.ink; }
+        Rectangle { x: root.u * 9; y: root.u * 2; width: root.u * 8; height: root.u * 8; border-radius: root.u * 4; background: root.ink; }
+    }
+
+    // Rain: three short drops under the cloud.
+    if root.wet : Rectangle {
+        x: root.u * 2;
+        y: root.u * 10;
+        width: root.u * 20;
+        height: root.u * 13;
+
+        for drop in 3 : Rectangle {
+            x: root.u * 4 + drop * root.u * 4.6;
+            y: root.u * 8;
+            width: root.u * 1.4;
+            height: root.u * 3.4;
+            border-radius: root.u * 0.7;
+            background: root.ink;
+        }
+    }
+
+    // Snow: three small flakes.
+    if root.snowy : Rectangle {
+        x: root.u * 2;
+        y: root.u * 10;
+        width: root.u * 20;
+        height: root.u * 13;
+
+        for flake in 3 : Rectangle {
+            x: root.u * 4 + flake * root.u * 4.6;
+            y: root.u * 9;
+            width: root.u * 2;
+            height: root.u * 2;
+            border-radius: root.u;
+            background: root.ink;
+        }
+    }
+
+    // Thunder: a bolt under the cloud.
+    if root.storm : Path {
+        x: root.u * 9;
+        y: root.u * 14;
+        width: root.u * 6;
+        height: root.u * 9;
+        viewbox-width: 8;
+        viewbox-height: 12;
+        commands: "M 5 0 L 0 7 L 3 7 L 2 12 L 8 5 L 4 5 Z";
+        fill: root.ink;
+    }
+
+    // Fog: three bands, one above the other.
+    if root.fog : Rectangle {
+        x: root.u * 2;
+        y: root.u * 15;
+        width: root.u * 20;
+        height: root.u * 8;
+
+        Rectangle { x: root.u * 2; y: 0px; width: root.u * 16; height: root.u * 1.4; border-radius: root.u * 0.7; background: root.ink; }
+        Rectangle { x: 0px; y: root.u * 3; width: root.u * 19; height: root.u * 1.4; border-radius: root.u * 0.7; background: root.ink; }
+        Rectangle { x: root.u * 4; y: root.u * 6; width: root.u * 14; height: root.u * 1.4; border-radius: root.u * 0.7; background: root.ink; }
+    }
+}
+
+// The conditions and the temperature (see src/modules/weather.rs). The picture
+// is the size of a task icon, so it grows with the bar in the same way.
+component WeatherModule inherits Rectangle {
+    in property <bool> vertical;
+    in property <length> icon-size: 24px;
+    property <bool> beside: !root.vertical || root.width >= root.icon-size + 28px;
+    // The temperature under the picture, and where the block starts, so the
+    // picture and the temperature are centred in the cell as one block.
+    property <length> temp-height: 14px;
+    property <length> block-top: Math.max(0px, (root.height - root.icon-size - root.temp-height) / 2);
+
+    // The picture and the temperature sit together in the middle of the cell
+    // on every edge. The layout centres them across the bar; the picture sits
+    // in a box that fills the height, so it is centred down that height too.
+    if root.beside : HorizontalLayout {
+        alignment: center;
+        spacing: 5px;
+
+        Rectangle {
+            width: root.icon-size;
+
+            WeatherIcon {
+                x: 0px;
+                y: (parent.height - root.icon-size) / 2;
+                width: root.icon-size;
+                height: root.icon-size;
+                code: WeatherState.code;
+            }
+        }
+
+        Text {
+            text: WeatherState.temp;
+            color: PanelTheme.text;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+    }
+
+    if !root.beside : Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+
+        WeatherIcon {
+            x: (root.width - root.icon-size) / 2;
+            y: root.block-top;
+            width: root.icon-size;
+            height: root.icon-size;
+            code: WeatherState.code;
+        }
+
+        Text {
+            x: 0px;
+            y: root.block-top + root.icon-size;
+            width: 100%;
+            height: root.temp-height;
+            text: WeatherState.temp;
+            color: PanelTheme.text;
+            font-size: 10px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    // Left click: open or close the details. Right click: the module's menu.
+    TouchArea {
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.up) {
+                if (event.button == PointerEventButton.right) {
+                    WeatherState.context();
+                } else if (event.button == PointerEventButton.left) {
+                    WeatherState.toggle();
+                }
+            }
+        }
+    }
+}
+
 // The hidden tray icons, in a window of their own above the bar (see
 // src/popup.rs). A click uses the icon; a drag puts it back on the bar.
 // The grid here must match TRAY_* in src/popup.rs.
@@ -1138,6 +1626,162 @@ export component TasksPopup inherits Window {
     }
 }
 
+// ------------------------------------------------------- weather panel ----
+// The humidity, the wind and the days ahead, in a window of their own above
+// the bar (see src/popup.rs). Sizes here must match the WX_* numbers there.
+export struct WeatherDayItem {
+    day: string,
+    code: int,
+    hi: string,
+    lo: string,
+}
+
+// One detail of the weather now: "Dew point", "52°".
+export struct WeatherStat {
+    label: string,
+    value: string,
+}
+
+export component WeatherPopup inherits Window {
+    in property <string> city;
+    in property <int> code: 0;
+    in property <string> temp;
+    in property <string> summary;
+    // Feels like, dew point, humidity, wind, pressure and cloud cover.
+    in property <[WeatherStat]> stats;
+    in property <[WeatherDayItem]> days;
+
+    background: PopupTheme.background;
+    default-font-family: PopupTheme.font;
+
+    // The place now: its picture, its name and the temperature.
+    WeatherIcon {
+        x: 12px;
+        y: 10px;
+        width: 28px;
+        height: 28px;
+        code: root.code;
+    }
+    Text {
+        x: 48px;
+        y: 6px;
+        width: root.width - 112px;
+        height: 20px;
+        text: root.city;
+        color: PopupTheme.text;
+        font-size: 13px;
+        font-weight: 600;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Text {
+        x: 48px;
+        y: 24px;
+        width: root.width - 112px;
+        height: 16px;
+        text: root.summary;
+        color: PopupTheme.dim;
+        font-size: 11px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Text {
+        x: root.width - 64px;
+        y: 6px;
+        width: 52px;
+        height: 34px;
+        text: root.temp;
+        color: PopupTheme.text;
+        font-size: 18px;
+        font-weight: 600;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    // The details, two to a row, each in a small cell: a name over a value.
+    for stat[i] in root.stats : Rectangle {
+        x: 12px + Math.mod(i, 2) * 110px;
+        y: 46px + Math.floor(i / 2) * 42px;
+        width: 102px;
+        height: 36px;
+        border-radius: 5px;
+        background: PopupTheme.faint;
+
+        Text {
+            x: 8px;
+            y: 2px;
+            width: parent.width - 16px;
+            height: 14px;
+            text: stat.label;
+            color: PopupTheme.dim;
+            font-size: 9px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            x: 8px;
+            y: 15px;
+            width: parent.width - 16px;
+            height: 18px;
+            text: stat.value;
+            color: PopupTheme.text;
+            font-size: 12px;
+            font-weight: 600;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    // The line between the weather now and the days ahead.
+    Rectangle {
+        x: 12px;
+        y: 172px;
+        width: root.width - 24px;
+        height: 1px;
+        background: PopupTheme.faint;
+    }
+
+    // One row per day, from today.
+    for day[i] in root.days : Rectangle {
+        x: 12px;
+        y: 178px + i * 28px;
+        width: root.width - 24px;
+        height: 28px;
+
+        WeatherIcon {
+            x: 0px;
+            y: 4px;
+            width: 20px;
+            height: 20px;
+            code: day.code;
+        }
+        Text {
+            x: 28px;
+            y: 0px;
+            width: 140px;
+            height: 28px;
+            text: day.day;
+            color: PopupTheme.text;
+            font-size: 12px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            x: parent.width - 90px;
+            y: 0px;
+            width: 90px;
+            height: 28px;
+            text: day.hi + "  " + day.lo;
+            color: PopupTheme.dim;
+            font-size: 12px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
 // ------------------------------------------------------------ settings ----
 // The panel options from the config file, in a window of their own (see
 // src/popup.rs). A change writes the file and the bar reloads it at once.
@@ -1173,6 +1817,8 @@ export global SettingsState {
     in property <int> taskbar: 2;
     // 0 no, 1 yes: start the bar when Windows starts
     in property <int> autostart: 0;
+    // A tap of the Windows key opens the launcher, not the Start menu.
+    in property <bool> windows-key: true;
 
     // Saved layouts, by name, and the layouts that come with the program.
     in property <[string]> layout-names: [];
@@ -1221,31 +1867,47 @@ export global SettingsState {
     in property <color> title-background: transparent;
     // 0 = text on running apps, 1 = icons only
     in property <int> tasks-text: 0;
+    // 0 = tooltip, 1 = live window preview
+    in property <int> tasks-preview: 0;
+    // 1 = Quick Launch: pins in their own section, windows in another.
+    in property <int> tasks-quick-launch: 0;
     in property <int> tasks-style: 0;
     in property <int> tasks-spacing: 4;
     // The frame under the tray icons and the gear: 0 flat, 1 raised, 2 sunken.
     in property <int> tray-style: 0;
     in property <int> system-style: 0;
 
-    // The launcher page: the pinned apps, the apps that can still be pinned,
-    // and the categories of your own.
+    // The launcher page: the pinned apps, and every app with whether it is
+    // pinned.
     in property <[string]> pinned: [];
-    // Every app, with its category and whether it is pinned.
     in property <[string]> app-rows: [];
-    in property <[string]> app-cats: [];
     in property <[bool]> app-pinned: [];
-    in property <[string]> categories: [];
-    // The categories the "Move" list offers, "Hidden" at the end.
-    in property <[string]> picker-categories: [];
     in-out property <string> app-filter: "";
-    in-out property <bool> hidden-only: false;
-    // The app whose "Move" menu is open, or -1. The menu opens at the
-    // pointer position that the app row reports, in window pixels.
-    in-out property <int> picker-app: -1;
-    in-out property <string> picker-title: "";
-    in-out property <length> picker-x: 0px;
-    in-out property <length> picker-y: 0px;
-    in-out property <string> new-category: "";
+    // The volume module: how much a wheel notch changes, its frame and its
+    // colour.
+    in property <int> volume-steps: 1;
+    in property <int> volume-style: 0;
+    in property <color> volume-background: transparent;
+    // The weather module: the city, the units, how often it reads again, its
+    // frame and its colour.
+    in-out property <string> weather-city: "";
+    in property <int> weather-units: 0;
+    // 0 = 15, 1 = 30, 2 = 60, 3 = 120 minutes.
+    in property <int> weather-refresh: 1;
+    in property <int> weather-style: 0;
+    in property <color> weather-background: transparent;
+    // The saved layout the config came from, or empty. Its row gets a Save
+    // button, so a change can go back into it.
+    in property <string> current-layout: "";
+    callback save-over(int);
+    callback set-weather-city(string);
+    // The saved weather places: use one, forget one, or add the place in the
+    // box to the list. Every weather module shows the place in use.
+    in property <[string]> weather-locations: [];
+    callback use-weather-location(int);
+    callback forget-weather-location(int);
+    callback save-weather-location();
+
     // The tray page: every icon, and whether it is hidden.
     in property <[string]> tray-rows: [];
     in property <[bool]> tray-hidden: [];
@@ -1425,6 +2087,49 @@ component Pick inherits Rectangle {
     }
 }
 
+// A box that ticks, with a word beside it. The whole line takes the click.
+component Check inherits Rectangle {
+    in property <bool> checked: false;
+    in property <string> text: "";
+    callback toggled(bool);
+
+    height: 26px;
+
+    Rectangle {
+        x: 0px;
+        y: 4px;
+        width: 18px;
+        height: 18px;
+        border-radius: 3px;
+        border-width: 1px;
+        border-color: root.checked ? #3daee9 : PopupTheme.dim;
+        background: root.checked ? #3daee9 : PopupTheme.faint;
+
+        if root.checked : Text {
+            text: "✓";
+            width: 100%;
+            height: 100%;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            color: #ffffff;
+            font-size: 12px;
+        }
+    }
+
+    Text {
+        x: 26px;
+        width: parent.width - 26px;
+        height: 100%;
+        text: root.text;
+        color: PopupTheme.text;
+        font-size: 12px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    check-ta := TouchArea { clicked => { root.toggled(!root.checked); } }
+}
+
 // The scroll bar of a settings page. The page scrolls with the wheel and with
 // a drag, but nothing showed that more options wait below: the page just
 // stopped. This bar shows how much is left, with an arrow at each end.
@@ -1542,13 +2247,16 @@ component SubTitle inherits Text {
 }
 
 // One row of a settings list: a name, and a button that changes it. A second
-// button (Remove, for a layout) is shown only when it has a label.
+// button (Remove, for a layout) is shown only when it has a label, and so is a
+// third (Save, on the layout in use).
 component ListRow inherits Rectangle {
     in property <string> label;
     in property <string> action;
     in property <string> action2: "";
+    in property <string> action3: "";
     callback hit();
     callback hit2();
+    callback hit3();
 
     height: 24px;
     width: 100%;
@@ -1605,22 +2313,41 @@ component ListRow inherits Rectangle {
 
         hit2-ta := TouchArea { clicked => { root.hit2(); } }
     }
+
+    if root.action3 != "" : Rectangle {
+        x: 314px;
+        y: 1px;
+        width: 76px;
+        height: 22px;
+        border-radius: 4px;
+        background: hit3-ta.has-hover ? PopupTheme.hover : PopupTheme.faint;
+
+        Text {
+            width: 100%;
+            height: 100%;
+            text: root.action3;
+            color: PopupTheme.text;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        hit3-ta := TouchArea { clicked => { root.hit3(); } }
+    }
 }
 
 // One app on the launcher page: its name, its category, and two buttons.
 component AppRow inherits Rectangle {
     in property <string> title;
-    in property <string> category;
     in property <string> pin-label;
     callback pin();
-    callback move();
 
     height: 26px;
     width: 100%;
 
     Text {
         x: 0px;
-        width: 142px;
+        width: parent.width - 70px;
         height: 100%;
         text: root.title;
         color: PopupTheme.text;
@@ -1628,35 +2355,7 @@ component AppRow inherits Rectangle {
         vertical-alignment: center;
         overflow: elide;
     }
-    Text {
-        x: 146px;
-        width: 120px;
-        height: 100%;
-        text: root.category;
-        color: PopupTheme.dim;
-        font-size: 10px;
-        vertical-alignment: center;
-        overflow: elide;
-    }
 
-    Rectangle {
-        x: parent.width - 114px;
-        y: 2px;
-        width: 50px;
-        height: 22px;
-        border-radius: 4px;
-        background: mv.has-hover ? PopupTheme.hover : PopupTheme.faint;
-        Text {
-            width: 100%;
-            height: 100%;
-            text: "Move";
-            color: PopupTheme.text;
-            font-size: 10px;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-        }
-        mv := TouchArea { clicked => { root.move(); } }
-    }
     Rectangle {
         x: parent.width - 58px;
         y: 2px;
@@ -1739,30 +2438,6 @@ component ScrollList inherits Rectangle {
             }
         }
     }
-}
-
-// One choice in the "Move" list: the whole row is the button.
-component PickRow inherits Rectangle {
-    in property <string> label;
-    callback hit();
-
-    height: 22px;
-    width: 100%;
-    border-radius: 4px;
-    background: ta.has-hover ? PopupTheme.hover : transparent;
-
-    Text {
-        x: 8px;
-        width: parent.width - 16px;
-        height: 100%;
-        text: root.label;
-        color: PopupTheme.text;
-        font-size: 11px;
-        vertical-alignment: center;
-        overflow: elide;
-    }
-
-    ta := TouchArea { clicked => { root.hit(); } }
 }
 
 // A page title on the right side of the settings window.
@@ -2089,6 +2764,26 @@ export component SettingsWindow inherits Window {
             wrap: word-wrap;
         }
 
+        SettingRow {
+            label: "Windows key";
+            Check {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                text: "Open the launcher";
+                checked: SettingsState.windows-key;
+                toggled(v) => { SettingsState.choose("keys.windows_key", v ? 1 : 0); }
+            }
+        }
+
+        Text {
+            height: 48px;
+            text: "A tap of the Windows key opens the launcher. Clear the box to let Windows open its Start menu on that key. Ctrl+Alt+Space opens the launcher either way, and a right click on the launcher button opens the Start menu.";
+            color: PopupTheme.dim;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+
         SubTitle { text: "Layouts"; }
 
         // Type a name and press Enter to keep the whole setup under it.
@@ -2125,6 +2820,14 @@ export component SettingsWindow inherits Window {
             wrap: word-wrap;
         }
 
+        Text {
+            height: 30px;
+            text: "Save writes the current setup back into the layout it came from. It shows on that layout only, and not while a built-in layout is in use.";
+            color: PopupTheme.dim;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+
         if SettingsState.layout-names.length > 0 : VerticalLayout {
             height: SettingsState.layout-names.length * 24px + 2px;
             alignment: start;
@@ -2134,8 +2837,12 @@ export component SettingsWindow inherits Window {
                 label: name;
                 action: "Load";
                 action2: "Remove";
+                // Only the layout in use has a Save button: a change goes back
+                // into the layout it came from.
+                action3: SettingsState.current-layout == name ? "Save" : "";
                 hit() => { SettingsState.load-layout(i); }
                 hit2() => { SettingsState.remove-layout(i); }
+                hit3() => { SettingsState.save-over(i); }
             }
         }
 
@@ -2965,28 +3672,6 @@ export component SettingsWindow inherits Window {
                             edited() => { SettingsState.filter-apps(self.text); }
                         }
                     }
-                    Rectangle {
-                        width: 104px;
-                        height: 26px;
-                        border-radius: 4px;
-                        background: SettingsState.hidden-only ? #3daee9 : PopupTheme.faint;
-
-                        Text {
-                            width: 100%;
-                            height: 100%;
-                            text: "Hidden only";
-                            color: SettingsState.hidden-only ? #ffffff : PopupTheme.dim;
-                            font-size: 11px;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
-                        hidden-only-ta := TouchArea {
-                            clicked => {
-                                SettingsState.hidden-only = !SettingsState.hidden-only;
-                                SettingsState.refresh-apps();
-                            }
-                        }
-                    }
                 }
 
                 ScrollList {
@@ -2997,16 +3682,8 @@ export component SettingsWindow inherits Window {
                     for name[i] in SettingsState.app-rows : AppRow {
                         y: i * 26px;
                         title: name;
-                        category: SettingsState.app-cats[i];
                         pin-label: SettingsState.app-pinned[i] ? "Unpin" : "Pin";
                         pin => { SettingsState.toggle-pin(i); }
-                        move => {
-                            SettingsState.picker-app = i;
-                            SettingsState.picker-title = name;
-                            // Just under this row, right edge on the button.
-                            SettingsState.picker-x = self.absolute-position.x + self.width - 200px;
-                            SettingsState.picker-y = self.absolute-position.y + 26px;
-                        }
                     }
                 }
 
@@ -3018,91 +3695,6 @@ export component SettingsWindow inherits Window {
                     vertical-alignment: center;
                 }
 
-                SubTitle { text: "Custom categories"; }
-                if SettingsState.categories.length == 0 : Text {
-                    height: 22px;
-                    text: "No categories of your own.";
-                    color: PopupTheme.dim;
-                    font-size: 11px;
-                    vertical-alignment: center;
-                }
-                if SettingsState.categories.length > 0 : ScrollList {
-                    count: SettingsState.categories.length;
-                    row-height: 24px;
-                    view-height: Math.max(50px, Math.min(96px, SettingsState.categories.length * 24px));
-
-                    for name[i] in SettingsState.categories : ListRow {
-                        y: i * 24px;
-                        label: name;
-                        action: "Delete";
-                        hit => { SettingsState.remove-category(i); }
-                    }
-                }
-                HorizontalLayout {
-                    height: 26px;
-                    spacing: 4px;
-
-                    Rectangle {
-                        width: 200px;
-                        height: 26px;
-                        border-radius: 4px;
-                        background: PopupTheme.faint;
-
-                        if SettingsState.new-category == "" : Text {
-                            x: 8px;
-                            y: 5px;
-                            height: 16px;
-                            text: "New category name";
-                            color: PopupTheme.dim;
-                            font-size: 12px;
-                            vertical-alignment: center;
-                        }
-                        TextInput {
-                            x: 8px;
-                            y: 4px;
-                            width: parent.width - 16px;
-                            height: 18px;
-                            text <=> SettingsState.new-category;
-                            color: PopupTheme.text;
-                            font-size: 12px;
-                            single-line: true;
-                            accepted() => {
-                                SettingsState.add-category(self.text);
-                                SettingsState.new-category = "";
-                            }
-                        }
-                    }
-                    Rectangle {
-                        width: 62px;
-                        height: 26px;
-                        border-radius: 4px;
-                        background: add-cat.has-hover ? PopupTheme.hover : PopupTheme.faint;
-
-                        Text {
-                            width: 100%;
-                            height: 100%;
-                            text: "Add";
-                            color: PopupTheme.text;
-                            font-size: 12px;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
-
-                        add-cat := TouchArea {
-                            clicked => {
-                                SettingsState.add-category(SettingsState.new-category);
-                                SettingsState.new-category = "";
-                            }
-                        }
-                    }
-                }
-                Text {
-                    height: 48px;
-                    text: "Use Move to pick a category for an app. Apps in Hidden are listed with that name; move one to another category to show it again.";
-                    color: PopupTheme.dim;
-                    font-size: 11px;
-                    wrap: word-wrap;
-                }
             }
 
             // The tray icons: each one can be hidden or shown.
@@ -3160,6 +3752,28 @@ export component SettingsWindow inherits Window {
                     options: ["Running apps", "Icons only"];
                     selected: SettingsState.tasks-text;
                     picked(v) => { SettingsState.choose("tasks.text", v); }
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 2] == "tasks" : SettingRow {
+                label: "Preview";
+                Pick {
+                    x: 150px;
+                    width: 250px;
+                    y: 1px;
+                    options: ["Tooltip", "Window preview"];
+                    selected: SettingsState.tasks-preview;
+                    picked(v) => { SettingsState.choose("tasks.preview", v); }
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 2] == "tasks" : SettingRow {
+                label: "Quick Launch";
+                Pick {
+                    x: 150px;
+                    width: 250px;
+                    y: 1px;
+                    options: ["Off", "On"];
+                    selected: SettingsState.tasks-quick-launch;
+                    picked(v) => { SettingsState.choose("tasks.quick_launch", v); }
                 }
             }
             if SettingsState.module-kinds[SettingsState.page - 2] == "tasks" : SettingRow {
@@ -3288,6 +3902,205 @@ export component SettingsWindow inherits Window {
                 font-size: 11px;
                 wrap: word-wrap;
             }
+
+            // Volume: the wheel step, the frame and the colour.
+            if SettingsState.module-kinds[SettingsState.page - 2] == "volume" : SettingRow {
+                label: "Wheel step";
+                Stepper {
+                    x: 150px;
+                    width: 250px;
+                    y: 1px;
+                    value: SettingsState.volume-steps;
+                    minus => { SettingsState.step("volume.steps", -1); }
+                    plus => { SettingsState.step("volume.steps", 1); }
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 2] == "volume" : Text {
+                height: 36px;
+                text: "How many percent one notch of the mouse wheel changes. The wheel works over any bar that shows this module.";
+                color: PopupTheme.dim;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+            if SettingsState.module-kinds[SettingsState.page - 2] == "volume" : SettingRow {
+                label: "Style";
+                Pick {
+                    x: 150px;
+                    width: 250px;
+                    y: 1px;
+                    options: ["Flat", "Raised", "Sunken"];
+                    selected: SettingsState.volume-style;
+                    picked(v) => { SettingsState.choose("volume.style", v); }
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 2] == "volume" : Text {
+                height: 30px;
+                text: "Sunken draws a pressed-in box behind the speaker, raised a box above the bar.";
+                color: PopupTheme.dim;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+            if SettingsState.module-kinds[SettingsState.page - 2] == "volume" : SettingRow {
+                label: "Background";
+                Swatch {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    height: 26px;
+                    value: SettingsState.volume-background;
+                    key: "volume.background";
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 2] == "volume" : Text {
+                height: 30px;
+                text: "A click on the speaker mutes the sound, and turns the speaker red. A side bar shows the number beside the speaker, or below it when the bar is thin.";
+                color: PopupTheme.dim;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+
+            // Weather: the city, the units and the colour.
+            if SettingsState.module-kinds[SettingsState.page - 2] == "weather" : SettingRow {
+                label: "City";
+                Rectangle {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    height: 26px;
+                    border-radius: 4px;
+                    background: PopupTheme.faint;
+
+                    TextInput {
+                        x: 8px;
+                        y: 4px;
+                        width: parent.width - 16px;
+                        height: 18px;
+                        text <=> SettingsState.weather-city;
+                        color: PopupTheme.text;
+                        font-size: 13px;
+                        single-line: true;
+                        // Enter saves, so the box does not fetch on each letter.
+                        accepted() => { SettingsState.set-weather-city(self.text); }
+                    }
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 2] == "weather" : Text {
+                height: 30px;
+                text: "A city name, or a zip code in the United States. Press Enter to save it. Every weather module on every bar shows this place.";
+                color: PopupTheme.dim;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+            // The places the user saved: one click uses one, and the module's
+            // right-click menu lists them too.
+            if SettingsState.module-kinds[SettingsState.page - 2] == "weather" : SettingRow {
+                label: "Saved places";
+                Rectangle {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    height: 26px;
+                    border-radius: 4px;
+                    background: save-place.has-hover ? PopupTheme.hover : PopupTheme.faint;
+
+                    Text {
+                        width: 100%;
+                        height: 100%;
+                        text: "Save this place";
+                        color: PopupTheme.text;
+                        font-size: 11px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    save-place := TouchArea {
+                        clicked => { SettingsState.save-weather-location(); }
+                    }
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 2] == "weather" : Text {
+                height: 30px;
+                text: "Saved places show in the module's right-click menu. Changing the place changes it on every weather module.";
+                color: PopupTheme.dim;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+            if SettingsState.module-kinds[SettingsState.page - 2] == "weather" : VerticalLayout {
+                spacing: 2px;
+
+                if SettingsState.weather-locations.length == 0 : Text {
+                    height: 22px;
+                    text: "No saved places yet.";
+                    color: PopupTheme.dim;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+                for name[i] in SettingsState.weather-locations : ListRow {
+                    label: name;
+                    action: "Use";
+                    action2: "Forget";
+                    hit => { SettingsState.use-weather-location(i); }
+                    hit2 => { SettingsState.forget-weather-location(i); }
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 2] == "weather" : SettingRow {
+                label: "Units";
+                Pick {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    options: ["Imperial", "Metric"];
+                    selected: SettingsState.weather-units;
+                    picked(v) => { SettingsState.choose("weather.units", v); }
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 2] == "weather" : Text {
+                height: 36px;
+                text: "Imperial is Fahrenheit and miles per hour. Metric is Celsius and kilometres per hour. The weather comes from Open-Meteo, which needs no key.";
+                color: PopupTheme.dim;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+            if SettingsState.module-kinds[SettingsState.page - 2] == "weather" : SettingRow {
+                label: "Refresh";
+                Pick {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    options: ["15 min", "30 min", "1 hour", "2 hours"];
+                    selected: SettingsState.weather-refresh;
+                    picked(v) => { SettingsState.choose("weather.refresh", v); }
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 2] == "weather" : Text {
+                height: 30px;
+                text: "The weather reads itself again after this time. The right-click menu of the module has \"Refresh now\".";
+                color: PopupTheme.dim;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+            if SettingsState.module-kinds[SettingsState.page - 2] == "weather" : SettingRow {
+                label: "Style";
+                Pick {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    options: ["Flat", "Raised", "Sunken"];
+                    selected: SettingsState.weather-style;
+                    picked(v) => { SettingsState.choose("weather.style", v); }
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 2] == "weather" : SettingRow {
+                label: "Background";
+                Swatch {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    height: 26px;
+                    value: SettingsState.weather-background;
+                    key: "weather.background";
+                }
+            }
         }
     }
 
@@ -3331,65 +4144,6 @@ export component SettingsWindow inherits Window {
         }
     }
 
-    // The "Move" menu: a small list at the app's button, over the page, like a
-    // right-click menu. A click outside it closes it. The page does not move.
-    if SettingsState.picker-app >= 0 : Rectangle {
-        x: 0px;
-        y: 0px;
-        width: parent.width;
-        height: parent.height;
-
-        TouchArea {
-            clicked => { SettingsState.picker-app = -1; }
-        }
-
-        move-menu := Rectangle {
-            property <int> rows: SettingsState.picker-categories.length + 1;
-            property <length> body: move-menu.rows * 22px + 30px;
-
-            // Keep the menu inside the window.
-            x: Math.max(8px, Math.min(SettingsState.picker-x, parent.width - 208px));
-            y: Math.max(8px, Math.min(SettingsState.picker-y, parent.height - move-menu.body - 8px));
-            width: 200px;
-            height: move-menu.body;
-            border-radius: 6px;
-            border-width: 1px;
-            border-color: PopupTheme.hover;
-            background: PopupTheme.background;
-            drop-shadow-blur: 8px;
-            drop-shadow-color: #00000080;
-            drop-shadow-offset-y: 3px;
-
-            Text {
-                x: 8px;
-                y: 4px;
-                width: parent.width - 16px;
-                height: 20px;
-                text: "Move " + SettingsState.picker-title + " to";
-                color: PopupTheme.dim;
-                font-size: 10px;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-
-            VerticalLayout {
-                x: 4px;
-                y: 26px;
-                width: parent.width - 8px;
-                height: parent.height - 30px;
-                spacing: 0px;
-
-                for name[j] in SettingsState.picker-categories : PickRow {
-                    label: name;
-                    hit => { SettingsState.move-app(SettingsState.picker-app, j); }
-                }
-                PickRow {
-                    label: "Cancel";
-                    hit => { SettingsState.picker-app = -1; }
-                }
-            }
-        }
-    }
 }
 
 // ----------------------------------------------------------- placeholder ----
@@ -3510,6 +4264,16 @@ export component PanelWindow inherits Window {
         if slot.kind == "title" : TitleModule {
             vertical: root.vertical;
         }
+        if slot.kind == "command" : CommandModule {
+            vertical: root.vertical;
+        }
+        if slot.kind == "volume" : VolumeModule {
+            vertical: root.vertical;
+        }
+        if slot.kind == "weather" : WeatherModule {
+            vertical: root.vertical;
+            icon-size: root.icon-size;
+        }
         if slot.kind == "tray" : TrayModule {
             vertical: root.vertical;
         }
@@ -3536,18 +4300,53 @@ component PowerButton inherits Rectangle {
     in property <string> label;
     callback activate();
 
-    width: 84px;
+    width: 100px;
     height: 28px;
     border-radius: 6px;
     background: pb-ta.has-hover ? PopupTheme.hover : transparent;
 
+    // The power symbol next to the word: a ring with a gap at the top and a
+    // bar in the gap. White, with a black outline. It is drawn, so it needs
+    // no image or font glyph.
+    Rectangle {
+        x: 12px;
+        y: (parent.height - self.height) / 2;
+        width: 14px;
+        height: 14px;
+
+        Path {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: 16;
+            viewbox-height: 16;
+            stroke: #000000;
+            stroke-width: 3.8px;
+            stroke-line-cap: round;
+            commands: "M 11.2 5.1 A 5.2 5.2 0 1 1 4.8 5.1 M 8 1.6 L 8 7.6";
+        }
+        Path {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: 16;
+            viewbox-height: 16;
+            stroke: #ffffff;
+            stroke-width: 2.1px;
+            stroke-line-cap: round;
+            commands: "M 11.2 5.1 A 5.2 5.2 0 1 1 4.8 5.1 M 8 1.6 L 8 7.6";
+        }
+    }
     Text {
-        width: parent.width;
+        x: 34px;
+        width: parent.width - 44px;
         height: parent.height;
         text: root.label;
         color: PopupTheme.text;
         font-size: 12px;
-        horizontal-alignment: center;
+        horizontal-alignment: left;
         vertical-alignment: center;
         overflow: elide;
     }
@@ -3569,56 +4368,49 @@ export component LauncherPopup inherits Window {
     // Right click: the shared context menu (jump list, pins, ...).
     callback context_pinned(int);
     callback context_app(int);
-    // Power row: 0 = log out, 1 = sleep, 2 = restart, 3 = shut down.
-    callback power(int);
-    // Search text. The list shows the apps whose name contains it.
+    // The Power button: a menu with sign out, sleep, restart, shut down and
+    // lock, as the Start menu has.
+    callback power_menu();
+    // Search text. The list shows the apps, settings and files that match it.
     in-out property <string> query;
     callback search_changed(string);
-    // A category row was clicked: open or close the apps under it.
-    callback toggle_category(int);
-    // Right click on a category row: its own menu, to delete a category of
-    // your own.
-    callback context_category(int);
-    // A new category is being named: a text row shows at the end of the list.
-    in property <bool> naming;
-    in-out property <string> new_name;
-    callback new_category(string);
+    // A folder row was clicked: open or close its items.
+    callback toggle_folder(int);
+    // The letters down the right edge of the all apps list, and the row of
+    // each one. Empty while a search shows results.
+    in property <[string]> letters;
+    in property <[int]> letter-rows;
+
+    // Put the cursor in the search box, so typing starts the search.
+    public function focus-search() {
+        search-input.focus();
+    }
 
     background: PopupTheme.background;
     default-font-family: PopupTheme.font;
 
-    Text {
-        x: 14px;
-        y: 6px;
-        height: 22px;
-        text: "Pinned";
-        color: PopupTheme.dim;
-        font-size: 12px;
-        vertical-alignment: center;
-    }
-
-    // Search box above the All apps column.
+    // Search across the top, as the Start menu has it.
     Rectangle {
-        x: 306px;
-        y: 4px;
-        width: root.width - 318px;
-        height: 26px;
+        x: 6px;
+        y: 6px;
+        width: root.width - 12px;
+        height: 28px;
         border-radius: 4px;
         background: PopupTheme.faint;
 
         if root.query == "" : Text {
             x: 8px;
-            y: 5px;
+            y: 6px;
             height: 16px;
-            text: "Search apps";
+            text: "Search apps, settings and files";
             color: PopupTheme.dim;
             font-size: 12px;
             vertical-alignment: center;
         }
 
-        TextInput {
+        search-input := TextInput {
             x: 8px;
-            y: 5px;
+            y: 6px;
             width: parent.width - 16px;
             height: 16px;
             text <=> root.query;
@@ -3631,12 +4423,33 @@ export component LauncherPopup inherits Window {
         }
     }
 
+    Text {
+        x: 14px;
+        y: 40px;
+        height: 20px;
+        text: "Pinned";
+        color: PopupTheme.dim;
+        font-size: 12px;
+        vertical-alignment: center;
+    }
+
+    // The column's own title, under the search box.
+    Text {
+        x: 314px;
+        y: 40px;
+        height: 20px;
+        text: "All apps";
+        color: PopupTheme.dim;
+        font-size: 12px;
+        vertical-alignment: center;
+    }
+
     // Pinned: large icons, the name under each one, scrolls when needed.
-    Flickable {
+    pin-view := Flickable {
         x: 6px;
-        y: 32px;
+        y: 64px;
         width: 288px;
-        height: root.height - 80px;
+        height: root.height - 108px;
         interactive: true;
         content-width: self.width;
         content-height: Math.ceil(root.pinned.length / 2) * 92px;
@@ -3682,15 +4495,57 @@ export component LauncherPopup inherits Window {
         }
     }
 
-    // All apps: one scrollable column.
-    Flickable {
+    // A bar at the side of the pinned grid when it holds more rows than fit,
+    // so it is clear that there is more. Drag the thumb or turn the wheel.
+    if pin-view.content-height > pin-view.height : Rectangle {
+        x: 296px;
+        y: 64px;
+        width: 6px;
+        height: root.height - 108px;
+        border-radius: 3px;
+        background: PopupTheme.faint;
+
+        Rectangle {
+            y: Math.min(parent.height - self.height, Math.max(0px,
+                -pin-view.content-y / Math.max(pin-view.content-height - pin-view.height, 1px) * (parent.height - self.height)));
+            width: 6px;
+            height: Math.max(18px, parent.height * parent.height / Math.max(pin-view.content-height, 1px));
+            border-radius: 3px;
+            background: pin-thumb.pressed || pin-thumb.has-hover ? PopupTheme.dim : PopupTheme.hover;
+
+            pin-thumb := TouchArea {
+                property <length> start-y: 0px;
+                property <length> start-view: 0px;
+
+                pointer-event(event) => {
+                    if (event.kind == PointerEventKind.down) {
+                        // The place of the pointer in the window, not in the bar:
+                        // the bar moves with the drag.
+                        self.start-y = self.absolute-position.y + self.mouse-y;
+                        self.start-view = pin-view.content-y;
+                    }
+                }
+                moved => {
+                    // How far the pointer moved along the track; the list moves
+                    // by the same share of what is left below.
+                    let spare = pin-view.content-height - pin-view.height;
+                    let travel = parent.height - self.height;
+                    pin-view.content-y = Math.min(0px, Math.max(-spare,
+                        self.start-view + (self.start-y - (self.absolute-position.y + self.mouse-y)) * spare / Math.max(travel, 1px)));
+                }
+            }
+        }
+    }
+
+    // All apps: one scrollable column. The alphabet sits at its right edge.
+    app-view := Flickable {
         x: 306px;
-        y: 32px;
-        width: root.width - 318px;
-        height: root.height - 80px;
+        y: 64px;
+        width: root.width - 340px;
+        height: root.height - 108px;
         interactive: true;
         content-width: self.width;
-        content-height: root.apps.length * 32px + (root.naming ? 32px : 0px);
+        content-height: root.apps.length * 32px;
 
         for app[i] in root.apps : Rectangle {
             y: i * 32px;
@@ -3699,43 +4554,32 @@ export component LauncherPopup inherits Window {
             border-radius: 6px;
             background: row-ta.has-hover ? PopupTheme.hover : transparent;
 
-            // A category: a small arrow that shows whether it is open, then
-            // the name. The arrow is drawn, so it needs no font glyph.
-            if app.header && !app.create : Path {
+            // A letter or a section title: bold and a little larger than the
+            // names, with a line that runs to the right edge.
+            if app.header : HorizontalLayout {
                 x: 8px;
-                y: 12px;
-                width: 10px;
-                height: 10px;
-                viewbox-width: 10;
-                viewbox-height: 10;
-                commands: app.expanded ? "M 1 2 L 9 2 L 5 7 Z" : "M 2 1 L 7 5 L 2 9 Z";
-                fill: PopupTheme.dim;
-            }
-            // The "New category" row: a plus where the arrow would be.
-            if app.create : Rectangle {
-                x: 12px;
-                y: 13px;
-                width: 5px;
-                height: 2px;
-                background: PopupTheme.dim;
-            }
-            if app.create : Rectangle {
-                x: 13.5px;
-                y: 11px;
-                width: 2px;
-                height: 6px;
-                background: PopupTheme.dim;
-            }
-            if app.header : Text {
-                x: 24px;
-                width: parent.width - 32px;
+                width: parent.width - 16px;
                 height: parent.height;
-                text: app.title;
-                color: PopupTheme.dim;
-                font-size: 12px;
-                font-weight: 600;
-                vertical-alignment: center;
-                overflow: elide;
+                spacing: 8px;
+
+                Text {
+                    text: app.title;
+                    color: PopupTheme.text;
+                    font-size: 14px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    background: transparent;
+
+                    line := Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        width: parent.width;
+                        height: 1px;
+                        background: PopupTheme.faint;
+                    }
+                }
             }
 
             if !app.header : Image {
@@ -3759,10 +4603,10 @@ export component LauncherPopup inherits Window {
                 pointer-event(event) => {
                     if (event.kind == PointerEventKind.up) {
                         if (app.header) {
+                            // A letter is a title, not a button.
+                        } else if (app.folder) {
                             if (event.button == PointerEventButton.left) {
-                                root.toggle_category(i);
-                            } else if (event.button == PointerEventButton.right && !app.create) {
-                                root.context_category(i);
+                                root.toggle_folder(i);
                             }
                         } else if (event.button == PointerEventButton.right) {
                             root.context_app(i);
@@ -3774,48 +4618,47 @@ export component LauncherPopup inherits Window {
             }
         }
 
-        // The name of a new category, under the last row.
-        if root.naming : Rectangle {
-            y: root.apps.length * 32px;
-            width: parent.width;
-            height: 32px;
-            border-radius: 6px;
-            background: PopupTheme.faint;
+    }
 
-            if root.new_name == "" : Text {
-                x: 24px;
-                height: parent.height;
-                text: "Category name";
-                color: PopupTheme.dim;
-                font-size: 12px;
-                vertical-alignment: center;
-            }
-            TextInput {
-                x: 24px;
-                y: 5px;
-                width: parent.width - 130px;
-                height: 22px;
-                text <=> root.new_name;
-                color: PopupTheme.text;
-                font-size: 12px;
-                single-line: true;
-                init => { self.focus(); }
-                accepted() => { root.new_category(self.text); }
-            }
+    // The alphabet down the right edge of the all apps list. A click scrolls
+    // the list to that letter. The letters are one step smaller than the app
+    // names.
+    if root.letters.length > 0 : VerticalLayout {
+        x: root.width - 28px;
+        y: 64px;
+        width: 18px;
+        height: root.height - 108px;
+        spacing: 0px;
+
+        for letter[i] in root.letters : Rectangle {
+            height: (root.height - 108px) / 27;
+            border-radius: 3px;
+            background: letter-ta.has-hover ? PopupTheme.hover : transparent;
+
             Text {
-                x: parent.width - 100px;
-                width: 92px;
+                width: parent.width;
                 height: parent.height;
-                text: "Enter to add";
+                text: letter;
                 color: PopupTheme.dim;
-                font-size: 11px;
+                font-size: 10px;
+                horizontal-alignment: center;
                 vertical-alignment: center;
-                horizontal-alignment: right;
+                overflow: elide;
+            }
+            letter-ta := TouchArea {
+                clicked => {
+                    // Put the letter row at the top of the list. Near the end
+                    // of the list, stop where the list ends.
+                    let spare = Math.max(0px, app-view.content-height - app-view.height);
+                    let to = root.letter-rows[i] * 32px;
+                    app-view.content-y = -Math.min(spare, to);
+                }
             }
         }
     }
 
-    // Power buttons, like the ones at the bottom of the Start menu.
+    // Power, at the bottom right as the Start menu has it. It opens a menu,
+    // so the four actions and lock fit without a row of buttons.
     HorizontalLayout {
         x: 0px;
         y: root.height - 36px;
@@ -3826,10 +4669,7 @@ export component LauncherPopup inherits Window {
         padding-left: 8px;
         spacing: 4px;
 
-        PowerButton { label: "Log out"; activate => { root.power(0); } }
-        PowerButton { label: "Sleep"; activate => { root.power(1); } }
-        PowerButton { label: "Restart"; activate => { root.power(2); } }
-        PowerButton { label: "Shut down"; activate => { root.power(3); } }
+        PowerButton { label: "Power"; activate => { root.power_menu(); } }
     }
 }
 

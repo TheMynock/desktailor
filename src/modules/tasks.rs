@@ -33,7 +33,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::{icons, Module};
 use crate::apps::{self, App};
-use crate::config::{self, BarCfg, Mode, TasksText};
+use crate::config::{self, BarCfg, Mode, TaskPreview, TasksText};
 use crate::layout::Size;
 use crate::ui::{PanelWindow, TaskEntry, TaskItem, TasksState};
 
@@ -95,12 +95,36 @@ struct State {
     /// along the bar's main axis.
     slot_offset: i32,
     slot_length: i32,
-    /// Button sizes along the main axis, logical pixels, one per visible row.
+    /// Button sizes along the main axis, logical pixels, one per shown row.
     widths: Vec<f32>,
-    /// How many rows fit on the bar; the rest are behind the chevron.
-    visible: usize,
+    /// Left offset of each shown button, logical pixels.
+    offsets: Vec<f32>,
+    /// Row indices of the buttons shown on the bar, in order.
+    shown: Vec<usize>,
+    /// Row indices of the open windows behind the running chevron, in order.
+    hidden: Vec<usize>,
+    /// Row indices of the pinned apps behind the Quick Launch chevron.
+    hidden_pins: Vec<usize>,
+    /// The Quick Launch section has its own chevron.
+    quick_more: bool,
+    /// Left edge (or top edge on a vertical bar) of that chevron, logical px.
+    quick_more_x: f32,
+    /// The open overflow list shows the Quick Launch pins, not the windows.
+    overflow_quick: bool,
     /// A chevron is needed, because not all rows fit.
     more: bool,
+    /// The bar that owns this task list.
+    bar: usize,
+    /// The Quick Launch divider, logical pixels from the module's start.
+    section_x: f32,
+    /// The Quick Launch divider shows and can be dragged.
+    show_section: bool,
+    /// True while the Quick Launch divider is dragged.
+    section_drag: bool,
+    /// Quick Launch: pins in their own section, open windows in another.
+    quick: bool,
+    /// Index of the first running row when Quick Launch shows both sections.
+    split: Option<usize>,
     /// A slot or config change that needs a fresh layout.
     layout_dirty: bool,
     /// The length the buttons need, as last told to the host. A dock takes
@@ -133,6 +157,8 @@ const VERTICAL_W: f32 = 40.0;
 /// The chevron at the end of a full list. Must match the 26px in
 /// ui/panel.slint.
 const MORE_W: f32 = 26.0;
+/// Extra space for the Quick Launch divider between the pins and the windows.
+const SECTION_W: f32 = 8.0;
 /// Extra length a dock asks for, so rounding never takes a title away.
 const DOCK_SLACK: f32 = 8.0;
 
@@ -159,8 +185,10 @@ impl Module for TasksModule {
 
     fn configure(&mut self, cfg: &BarCfg) {
         let mut st = self.state.borrow_mut();
+        st.bar = crate::active_bar();
         st.cfg = cfg.clone();
         st.order = cfg.tasks.order.clone();
+        st.quick = cfg.tasks.quick_launch;
         st.layout_dirty = true;
         st.pinned.clear();
         for entry in &cfg.tasks.pinned {
@@ -209,15 +237,37 @@ impl Module for TasksModule {
             if std::mem::take(&mut state.borrow_mut().suppress_click) {
                 return;
             }
-            activate_row(&state, index as usize);
+            if let Some(row) = row_at(&state.borrow(), index as usize) {
+                activate_row(&state, row);
+            }
         });
         let state = self.state.clone();
-        tasks.on_close(move |index| close_row(&state, index as usize));
+        tasks.on_close(move |index| {
+            if let Some(row) = row_at(&state.borrow(), index as usize) {
+                close_row(&state, row);
+            }
+        });
 
         // Right click asks for a context menu on that button.
         let state = self.state.clone();
-        tasks.on_context(move |index| show_menu(&state, index as usize));
+        tasks.on_context(move |index| {
+            if let Some(row) = row_at(&state.borrow(), index as usize) {
+                show_menu(&state, row);
+            }
+        });
         crate::menu::wire();
+
+        // Dragging the Quick Launch divider resizes that section.
+        let state = self.state.clone();
+        tasks.on_section_begin(move || {
+            let mut st = state.borrow_mut();
+            if !st.show_section {
+                return;
+            }
+            st.section_drag = true;
+            st.drag = None;
+            st.suppress_click = false;
+        });
 
         // Dragging a button moves it, and the new order is saved.
         let state = self.state.clone();
@@ -239,6 +289,11 @@ impl Module for TasksModule {
         // fit.
         let state = self.state.clone();
         tasks.on_more_clicked(move || more_clicked(&state));
+
+        // The chevron at the end of Quick Launch opens the pins that did not
+        // fit there, in their own list.
+        let state = self.state.clone();
+        tasks.on_quick_more_clicked(move || quick_more_clicked(&state));
 
         // A click in that overflow list uses the window behind it.
         let state = self.state.clone();
@@ -289,7 +344,8 @@ impl Module for TasksModule {
         }
         let st = self.state.borrow();
         let vertical = !cfg.panel.edge.is_horizontal();
-        let need = dock_need(&st.rows, vertical, metrics());
+        let split = split_of(cfg.tasks.quick_launch, &st.rows);
+        let need = dock_need(&st.rows, vertical, metrics(split));
         Some(Size::Fixed(need * dpi / 96))
     }
 
@@ -313,11 +369,55 @@ impl Module for TasksModule {
             y
         };
         let local = (main - st.slot_offset) as f32 / scale;
+
+        // The divider changes the mouse cursor to the resize arrows, as the
+        // edge of a window does.
+        let vertical = !st.cfg.panel.edge.is_horizontal();
+        let on_divider = st.show_section && (local - st.section_x).abs() <= SECTION_W / 2.0;
+        if st.section_drag || on_divider {
+            crate::host::set_cursor_kind(if vertical { 2 } else { 1 });
+        } else {
+            crate::host::set_cursor_kind(0);
+        }
+
+        // A drag of the Quick Launch divider sets that section's width, and
+        // the divider follows the pointer.
+        if st.section_drag {
+            let available = st.slot_length as f32 / scale;
+            let m = metrics(st.split);
+            let (min, max) = quick_width_bounds(available, vertical, m);
+            let width = (local + SECTION_W / 2.0).clamp(min, max).round();
+            if (st.cfg.tasks.quick_launch_width as f32 - width).abs() > 0.5 {
+                st.cfg.tasks.quick_launch_width = width as i32;
+                st.layout_dirty = true;
+                TASKS_DIRTY.store(true, Ordering::SeqCst);
+                crate::host::request_pump();
+            }
+            return;
+        }
+
         let gap = st.cfg.tasks.spacing.clamp(0, 24) as f32;
-        let under = index_at(&st.widths[..st.visible], local, gap);
+        let split = st.split;
+        let split_shown = split_shown(&st);
+        // The divider itself takes no tooltip.
+        let under = if on_divider {
+            None
+        } else {
+            index_at(&st.widths, &st.offsets, local, gap, split_shown)
+        };
 
         if let Some(drag) = st.drag {
-            if let Some(target) = under {
+            if let Some(pos) = under {
+                let mut target = st.shown[pos];
+                // A button stays inside its own section: pins move among the
+                // pins, and open windows among the open windows.
+                if let Some(s) = split {
+                    if drag.from < s {
+                        target = target.min(s - 1);
+                    } else {
+                        target = target.max(s);
+                    }
+                }
                 if target != drag.target {
                     st.drag = Some(Drag { target, ..drag });
                 }
@@ -335,31 +435,63 @@ impl Module for TasksModule {
         // The row titles as last drawn, which match the buttons' widths.
         let mut title = String::new();
         let mut item = crate::tooltip::Item::default();
-        if let Some(i) = under {
+        let mut live = None;
+        if let Some(pos) = under {
+            let row = st.shown[pos];
             title = st
                 .last_snapshot
-                .get(i)
+                .get(row)
                 .map(|r| r.1.clone())
                 .unwrap_or_default();
-            if let Some(offset) = row_offsets(&st.widths, gap).get(i) {
-                let along = st.slot_offset + (offset * scale) as i32;
-                let (px, py) = if st.cfg.panel.edge.is_horizontal() {
-                    (along, 0)
-                } else {
-                    (0, along)
-                };
-                let (sx, sy) = crate::host::to_screen(px, py);
-                let length = (st.widths[i] * scale) as i32;
-                item = crate::tooltip::Item {
-                    x: sx,
-                    y: sy,
-                    width: length,
-                    height: length,
-                };
+            if st.cfg.tasks.preview == TaskPreview::Live {
+                live = st.rows.get(row).and_then(|r| r.hwnd);
             }
+            let offset = st.offsets[pos];
+            let along = st.slot_offset + (offset * scale) as i32;
+            let (px, py) = if st.cfg.panel.edge.is_horizontal() {
+                (along, 0)
+            } else {
+                (0, along)
+            };
+            let (sx, sy) = crate::host::to_screen(px, py);
+            let length = (st.widths[pos] * scale) as i32;
+            item = crate::tooltip::Item {
+                x: sx,
+                y: sy,
+                width: length,
+                height: length,
+            };
         }
         drop(st);
-        crate::tooltip::show(&title, item);
+        // A running window can show its live preview; a pin that is not
+        // running has no window, so it keeps the tooltip.
+        match live {
+            Some(hwnd) => crate::tooltip::show_preview(hwnd, &title, item),
+            None => crate::tooltip::show(&title, item),
+        }
+    }
+
+    fn released(&mut self) {
+        let (was_drag, bar, width) = {
+            let mut st = self.state.borrow_mut();
+            let was_drag = std::mem::take(&mut st.section_drag);
+            (was_drag, st.bar, st.cfg.tasks.quick_launch_width.max(0))
+        };
+        if !was_drag {
+            return;
+        }
+        let path = config::config_path();
+        if let Err(e) = config::set_value(
+            &path,
+            bar,
+            "tasks",
+            "quick_launch_width",
+            &width.to_string(),
+        ) {
+            eprintln!("could not save the Quick Launch width: {e}");
+        }
+        TASKS_DIRTY.store(true, Ordering::SeqCst);
+        crate::request_reload();
     }
 }
 
@@ -564,6 +696,8 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
         available,
         vertical,
         dock,
+        quick,
+        ql_width,
     ) = {
         let mut st = state.borrow_mut();
         let scale = dpi() as f32 / 96.0;
@@ -578,6 +712,8 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
             st.slot_length as f32 / scale,
             !st.cfg.panel.edge.is_horizontal(),
             st.cfg.panel.mode == Mode::Dock,
+            st.cfg.tasks.quick_launch,
+            st.cfg.tasks.quick_launch_width.max(0) as f32,
         )
     };
 
@@ -619,40 +755,65 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
     }
 
     // Pinned apps come first, in config order. Each owns the first window that
-    // comes from the same program, so one app never shows twice.
-    let mut claimed = vec![false; entries.len()];
+    // comes from the same program, so one app never shows twice. In Quick
+    // Launch mode a pin is only a launcher: its windows show in the running
+    // section like every other window.
     let mut rows: Vec<Row> = Vec::new();
-    for (i, app) in pinned.iter().enumerate() {
-        let owner = entries.iter().enumerate().position(|(j, e)| {
-            !claimed[j] && e.path.as_deref().is_some_and(|p| apps::same(p, &app.path))
-        });
-        let hwnd = owner.map(|j| {
-            claimed[j] = true;
-            entries[j].hwnd
-        });
-        rows.push(Row {
-            hwnd,
-            pinned: Some(i),
-        });
-    }
-    for (j, e) in entries.iter().enumerate() {
-        if !claimed[j] {
+    if quick {
+        for i in 0..pinned.len() {
+            rows.push(Row {
+                hwnd: None,
+                pinned: Some(i),
+            });
+        }
+        for e in entries.iter() {
             rows.push(Row {
                 hwnd: Some(e.hwnd),
                 pinned: None,
             });
         }
+    } else {
+        let mut claimed = vec![false; entries.len()];
+        for (i, app) in pinned.iter().enumerate() {
+            let owner = entries.iter().enumerate().position(|(j, e)| {
+                !claimed[j] && e.path.as_deref().is_some_and(|p| apps::same(p, &app.path))
+            });
+            let hwnd = owner.map(|j| {
+                claimed[j] = true;
+                entries[j].hwnd
+            });
+            rows.push(Row {
+                hwnd,
+                pinned: Some(i),
+            });
+        }
+        for (j, e) in entries.iter().enumerate() {
+            if !claimed[j] {
+                rows.push(Row {
+                    hwnd: Some(e.hwnd),
+                    pinned: None,
+                });
+            }
+        }
     }
 
-    // Apply the saved order. Rows that are not in it keep their place after
-    // the listed ones.
-    rows.sort_by_key(|r| match row_path(&entries, &pinned, *r) {
+    // Apply the saved order. Rows that are not in it keep their place after the
+    // listed ones. With Quick Launch the two sections sort apart, so a window
+    // never moves above a Quick Launch pin.
+    let order_key = |r: &Row| match row_path(&entries, &pinned, *r) {
         Some(path) => order
             .iter()
             .position(|cmd| apps::entry_matches(cmd, &path))
             .unwrap_or(usize::MAX),
         None => usize::MAX,
-    });
+    };
+    let split = split_of(quick, &rows);
+    if let Some(s) = split {
+        rows[..s].sort_by_key(|r| order_key(r));
+        rows[s..].sort_by_key(|r| order_key(r));
+    } else {
+        rows.sort_by_key(|r| order_key(r));
+    }
 
     // (window, title, active, minimized, running) per button.
     let snapshot: Vec<(isize, String, bool, bool, bool)> = rows
@@ -678,13 +839,20 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
 
     // Geometry for this list: button sizes along the main axis, then their
     // offsets. Dragging uses the same numbers.
-    let m = metrics();
-    let RowLayout {
+    let m = metrics(split);
+    let lay = layout_rows(&rows, available, vertical, m, ql_width);
+    let Layout {
         widths,
-        visible,
+        offsets,
+        shown,
+        hidden,
+        hidden_pins,
         more,
-    } = row_layout(&rows, available, vertical, m);
-    let offsets = row_offsets(&widths, m.gap);
+        quick_more,
+        quick_more_x,
+        section_x,
+        show_section,
+    } = lay;
 
     // A dock is only as long as its modules need, and `preferred_size` says
     // how long this list is. When that changes, the bar must be laid out
@@ -703,11 +871,12 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
     }
 
     let items: Option<Vec<TaskItem>> = changed.then(|| {
-        rows.iter()
+        shown
+            .iter()
             .enumerate()
-            .take(visible)
-            .map(|(i, r)| {
-                let place = (offsets[i], widths[i]);
+            .map(|(pos, &row_idx)| {
+                let r = &rows[row_idx];
+                let place = (offsets[pos], widths[pos]);
                 let entry = r.hwnd.and_then(|h| entries.iter().find(|e| e.hwnd == h));
                 match r.pinned {
                     Some(i) => TaskItem {
@@ -755,8 +924,17 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
         st.pinned_icons = pinned_icons;
         st.order = order;
         st.widths = widths;
-        st.visible = visible;
+        st.offsets = offsets;
+        st.shown = shown;
+        st.hidden = hidden;
+        st.hidden_pins = hidden_pins;
         st.more = more;
+        st.quick_more = quick_more;
+        st.quick_more_x = quick_more_x;
+        st.section_x = section_x;
+        st.show_section = show_section;
+        st.quick = quick;
+        st.split = split;
         st.rows = rows;
         st.last_snapshot = snapshot;
     }
@@ -768,9 +946,30 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
     if global.get_show_more() != more {
         global.set_show_more(more);
     }
-    // The full list lost a row: the overflow list has nothing to show.
-    if !more && crate::popup::tasks_open() {
-        crate::popup::hide_tasks();
+    if global.get_quick_more() != quick_more {
+        global.set_quick_more(quick_more);
+    }
+    if global.get_quick_more_x() != quick_more_x {
+        global.set_quick_more_x(quick_more_x);
+    }
+    if global.get_show_section() != show_section {
+        global.set_show_section(show_section);
+    }
+    if global.get_section_x() != section_x {
+        global.set_section_x(section_x);
+    }
+    // The list that is open lost its last row: nothing to show.
+    if crate::popup::tasks_open() {
+        let st = state.borrow();
+        let stale = if st.overflow_quick {
+            st.hidden_pins.is_empty()
+        } else {
+            st.hidden.is_empty()
+        };
+        drop(st);
+        if stale {
+            crate::popup::hide_tasks();
+        }
     }
 }
 
@@ -825,9 +1024,11 @@ struct Metrics {
     titles: bool,
     /// Space between two buttons, logical pixels.
     gap: f32,
+    /// The Quick Launch divider, when both sections show.
+    split: Option<usize>,
 }
 
-fn metrics() -> Metrics {
+fn metrics(split: Option<usize>) -> Metrics {
     let cfg = crate::current_bar();
     let thickness = cfg.panel.thickness as f32;
     let icon = (thickness * 0.5).clamp(ICON_MIN, ICON_MAX);
@@ -837,23 +1038,43 @@ fn metrics() -> Metrics {
         // "icons only" option takes the titles away.
         titles: cfg.tasks.text == TasksText::Running && thickness - 8.0 >= TITLE_H,
         gap: cfg.tasks.spacing.clamp(0, 24) as f32,
+        split,
     }
+}
+
+/// Quick Launch splits the rows into pins, then open windows, when both are
+/// there. The answer is the index of the first window.
+fn split_of(quick: bool, rows: &[Row]) -> Option<usize> {
+    if !quick {
+        return None;
+    }
+    let pins = rows.iter().take_while(|r| r.pinned.is_some()).count();
+    (pins > 0 && pins < rows.len()).then_some(pins)
 }
 
 /// Length the buttons need along the bar. With `titles` every open window has
 /// room for its title; without it every button is icon sized.
-fn needed(rows: &[Row], titles: bool, icon_w: f32, gap: f32) -> f32 {
+fn needed(rows: &[Row], titles: bool, icon_w: f32, gap: f32, split: Option<usize>) -> f32 {
     if rows.is_empty() {
         return 0.0;
     }
     let n = rows.len() as f32;
     let running = rows.iter().filter(|r| r.hwnd.is_some()).count() as f32;
-    let width = if titles {
+    let mut width = if titles {
         MIN_W * running + icon_w * (n - running)
     } else {
         icon_w * n
     };
-    width + gap * (n - 1.0)
+    width += gap * (n - 1.0);
+    if has_divider(rows.len(), split) {
+        width += SECTION_W;
+    }
+    width
+}
+
+/// True when the divider sits between two sections that both have a row.
+fn has_divider(rows: usize, split: Option<usize>) -> bool {
+    split.is_some_and(|s| s > 0 && s < rows)
 }
 
 /// The length the buttons need in a dock, logical pixels. A vertical bar
@@ -863,11 +1084,14 @@ fn dock_need(rows: &[Row], vertical: bool, m: Metrics) -> i32 {
         return 0;
     }
     let n = rows.len() as f32;
-    let px = if vertical {
+    let mut px = if vertical {
         VERTICAL_W * n + m.gap * (n - 1.0)
     } else {
-        needed(rows, m.titles, m.icon_w, m.gap)
+        needed(rows, m.titles, m.icon_w, m.gap, m.split)
     };
+    if vertical && has_divider(rows.len(), m.split) {
+        px += SECTION_W;
+    }
     (px + DOCK_SLACK).ceil() as i32
 }
 
@@ -886,7 +1110,13 @@ fn row_layout(rows: &[Row], available: f32, vertical: bool, m: Metrics) -> RowLa
     }
     if vertical {
         let n = rows.len();
-        let total = VERTICAL_W * n as f32 + m.gap * (n - 1) as f32;
+        let total = VERTICAL_W * n as f32
+            + m.gap * (n - 1) as f32
+            + if has_divider(n, m.split) {
+                SECTION_W
+            } else {
+                0.0
+            };
         if total <= available {
             return RowLayout {
                 widths: rows.iter().map(|_| VERTICAL_W).collect(),
@@ -898,7 +1128,12 @@ fn row_layout(rows: &[Row], available: f32, vertical: bool, m: Metrics) -> RowLa
         // buttons stay within reach.
         let mut fit = 0;
         for k in 1..=n {
-            let used = VERTICAL_W * k as f32 + m.gap * k as f32 + MORE_W;
+            let extra = if m.split.is_some_and(|s| s < k) {
+                SECTION_W
+            } else {
+                0.0
+            };
+            let used = VERTICAL_W * k as f32 + m.gap * k as f32 + MORE_W + extra;
             if used > available {
                 break;
             }
@@ -912,13 +1147,18 @@ fn row_layout(rows: &[Row], available: f32, vertical: bool, m: Metrics) -> RowLa
     }
 
     let n = rows.len();
-    let least = needed(rows, false, m.icon_w, m.gap);
-    let titles = needed(rows, true, m.icon_w, m.gap);
+    let least = needed(rows, false, m.icon_w, m.gap, m.split);
+    let titles = needed(rows, true, m.icon_w, m.gap, m.split);
     // A thin bar shows icons only, so it asks for no title room.
     if m.titles && available >= titles && titles > least {
         let running = rows.iter().filter(|r| r.hwnd.is_some()).count() as f32;
         let icons = n as f32 - running;
-        let gaps = m.gap * (n - 1) as f32;
+        let gaps = m.gap * (n - 1) as f32
+            + if has_divider(n, m.split) {
+                SECTION_W
+            } else {
+                0.0
+            };
         let each = ((available - icons * m.icon_w - gaps) / running).clamp(MIN_W, MAX_W);
         return RowLayout {
             widths: rows
@@ -940,7 +1180,12 @@ fn row_layout(rows: &[Row], available: f32, vertical: bool, m: Metrics) -> RowLa
     // Not even icon-only buttons fit. Keep as many as fit beside the chevron.
     let mut fit = 0;
     for k in 1..=n {
-        let used = m.icon_w * k as f32 + m.gap * k as f32 + MORE_W;
+        let extra = if m.split.is_some_and(|s| s < k) {
+            SECTION_W
+        } else {
+            0.0
+        };
+        let used = m.icon_w * k as f32 + m.gap * k as f32 + MORE_W + extra;
         if used > available {
             break;
         }
@@ -953,39 +1198,203 @@ fn row_layout(rows: &[Row], available: f32, vertical: bool, m: Metrics) -> RowLa
     }
 }
 
-fn row_offsets(widths: &[f32], gap: f32) -> Vec<f32> {
+fn row_offsets(widths: &[f32], gap: f32, split: Option<usize>) -> Vec<f32> {
     let mut out = Vec::with_capacity(widths.len());
     let mut x = 0.0;
-    for w in widths {
+    for (i, w) in widths.iter().enumerate() {
+        if split == Some(i) && i > 0 {
+            x += SECTION_W;
+        }
         out.push(x);
         x += w + gap;
     }
     out
 }
 
-/// Which button sits at `local` (logical pixels from the module's start).
-fn index_at(widths: &[f32], local: f32, gap: f32) -> Option<usize> {
-    let mut edge = 0.0;
-    for (i, w) in widths.iter().enumerate() {
-        if local < edge + w + gap / 2.0 {
+/// Which shown button sits at `local` (logical pixels from the module's
+/// start). The Quick Launch divider belongs to no button.
+fn index_at(
+    offsets: &[f32],
+    widths: &[f32],
+    local: f32,
+    gap: f32,
+    split: Option<usize>,
+) -> Option<usize> {
+    for (i, (off, w)) in offsets.iter().zip(widths).enumerate() {
+        if split == Some(i) && local < *off {
+            return None;
+        }
+        if local < off + w + gap / 2.0 {
             return Some(i);
         }
-        edge += w + gap;
     }
     widths.len().checked_sub(1)
+}
+
+// ------------------------------------------------------------ layout -------
+
+/// Where every button goes: the shown ones on the bar, the rest behind the
+/// chevron, and the Quick Launch divider when there is one.
+struct Layout {
+    widths: Vec<f32>,
+    offsets: Vec<f32>,
+    shown: Vec<usize>,
+    hidden: Vec<usize>,
+    hidden_pins: Vec<usize>,
+    more: bool,
+    quick_more: bool,
+    quick_more_x: f32,
+    section_x: f32,
+    show_section: bool,
+}
+
+/// Lay the rows out. With a saved Quick Launch width the pins fill that much
+/// room and the open windows get the rest; pins that do not fit join the
+/// overflow list with the windows that do not fit.
+fn layout_rows(rows: &[Row], available: f32, vertical: bool, m: Metrics, ql_width: f32) -> Layout {
+    let n = rows.len();
+    let split = m.split;
+    if let Some(pins) = split {
+        if ql_width > 0.0 && pins > 0 && pins < n {
+            return layout_fixed(rows, pins, available, vertical, m, ql_width);
+        }
+    }
+    let RowLayout {
+        widths,
+        visible,
+        more,
+    } = row_layout(rows, available, vertical, m);
+    let offsets = row_offsets(&widths, m.gap, split);
+    let shown: Vec<usize> = (0..visible).collect();
+    let hidden: Vec<usize> = (visible..n).collect();
+    // The divider shows when both sections have a button on the bar.
+    let (section_x, show_section) = match split {
+        Some(s) if s > 0 && s < visible && s < n => {
+            let end = offsets[s - 1] + widths[s - 1];
+            ((end + offsets[s]) / 2.0, true)
+        }
+        _ => (0.0, false),
+    };
+    Layout {
+        widths,
+        offsets,
+        shown,
+        hidden,
+        hidden_pins: Vec::new(),
+        more,
+        quick_more: false,
+        quick_more_x: 0.0,
+        section_x,
+        show_section,
+    }
+}
+
+/// The shortest and longest the Quick Launch section may be, logical pixels.
+fn quick_width_bounds(available: f32, vertical: bool, m: Metrics) -> (f32, f32) {
+    let icon = if vertical { VERTICAL_W } else { m.icon_w };
+    // At least one pin, its Quick Launch chevron, and the divider.
+    let min = icon + m.gap + MORE_W + SECTION_W;
+    // Leave room at the end of the bar for the running chevron.
+    let max = (available - SECTION_W - MORE_W).max(min);
+    (min, max)
+}
+
+/// How many pins fit in `budget` logical pixels, each with the gap after it.
+fn pin_fit_count(pins: usize, budget: f32, pin_w: f32, pin_gap: f32) -> usize {
+    let mut fit = 0;
+    while fit < pins {
+        let end = pin_w * (fit + 1) as f32 + pin_gap * fit as f32;
+        if end > budget + 0.01 {
+            break;
+        }
+        fit += 1;
+    }
+    fit
+}
+
+fn layout_fixed(
+    rows: &[Row],
+    pins: usize,
+    available: f32,
+    vertical: bool,
+    m: Metrics,
+    ql_width: f32,
+) -> Layout {
+    let (min, max) = quick_width_bounds(available, vertical, m);
+    let w = ql_width.clamp(min, max);
+    let (pin_w, pin_gap) = if vertical {
+        (VERTICAL_W, m.gap)
+    } else {
+        (m.icon_w, m.gap)
+    };
+    // The pins sit before the divider. When they do not all fit, the last
+    // place before the divider is their own chevron, and the extra pins live
+    // in a list of their own.
+    let full_budget = (w - SECTION_W).max(0.0);
+    let (fit_pins, quick_more) = if pin_fit_count(pins, full_budget, pin_w, pin_gap) == pins {
+        (pins, false)
+    } else {
+        let budget = (full_budget - MORE_W - pin_gap).max(0.0);
+        (pin_fit_count(pins, budget, pin_w, pin_gap), true)
+    };
+    // The open windows get what is left of the bar.
+    let run_avail = (available - w).max(0.0);
+    let run_rows = &rows[pins..];
+    let run = row_layout(run_rows, run_avail, vertical, Metrics { split: None, ..m });
+    let mut shown: Vec<usize> = (0..fit_pins).collect();
+    shown.extend(pins..pins + run.visible);
+    let hidden: Vec<usize> = (pins + run.visible..rows.len()).collect();
+    let hidden_pins: Vec<usize> = (fit_pins..pins).collect();
+
+    let mut widths = Vec::with_capacity(shown.len());
+    let mut offsets = Vec::with_capacity(shown.len());
+    for i in 0..fit_pins {
+        offsets.push(i as f32 * (pin_w + pin_gap));
+        widths.push(pin_w);
+    }
+    let run_offsets = row_offsets(&run.widths, m.gap, None);
+    for (j, rw) in run.widths.iter().enumerate() {
+        offsets.push(w + run_offsets[j]);
+        widths.push(*rw);
+    }
+    let more = !hidden.is_empty();
+    Layout {
+        widths,
+        offsets,
+        shown,
+        hidden,
+        hidden_pins,
+        more,
+        quick_more,
+        quick_more_x: w - SECTION_W - MORE_W,
+        section_x: w - SECTION_W / 2.0,
+        show_section: fit_pins > 0,
+    }
+}
+
+/// Row index of the button that sits at `index` among the shown buttons.
+fn row_at(st: &State, index: usize) -> Option<usize> {
+    st.shown.get(index).copied()
+}
+
+/// Position of the first shown open window, when the sections are split.
+fn split_shown(st: &State) -> Option<usize> {
+    let s = st.split?;
+    let pos = st.shown.iter().position(|r| *r >= s)?;
+    (pos > 0).then_some(pos)
 }
 
 // -------------------------------------------------------------- drag -------
 
 fn drag_begin(state: &Rc<RefCell<State>>, ui: &PanelWindow, index: usize) {
     let mut st = state.borrow_mut();
-    if index >= st.rows.len() {
+    let Some(row) = st.shown.get(index).copied() else {
         return;
-    }
+    };
     st.suppress_click = false;
     st.drag = Some(Drag {
-        from: index,
-        target: index,
+        from: row,
+        target: row,
     });
     drop(st);
     let global = ui.global::<TasksState>();
@@ -999,17 +1408,22 @@ fn sync_drag(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
         let st = state.borrow();
         match st.drag {
             // Dropping the button back where it is: no line.
-            Some(d) if d.target != d.from && d.target < st.visible => {
+            Some(d) if d.target != d.from => {
                 let gap = st.cfg.tasks.spacing.clamp(0, 24) as f32;
-                let offsets = row_offsets(&st.widths, gap);
-                let x = if d.target < d.from {
-                    // Moves left: the line goes before the target button.
-                    offsets[d.target] - gap / 2.0
-                } else {
-                    // Moves right: the line goes after it.
-                    offsets[d.target] + st.widths[d.target] + gap / 2.0
-                };
-                x.max(0.0)
+                let shown_pos = |row: usize| st.shown.iter().position(|r| *r == row);
+                match (shown_pos(d.target), shown_pos(d.from)) {
+                    (Some(t), Some(f)) => {
+                        let x = if t < f {
+                            // Moves left: the line goes before the target button.
+                            st.offsets[t] - gap / 2.0
+                        } else {
+                            // Moves right: the line goes after it.
+                            st.offsets[t] + st.widths[t] + gap / 2.0
+                        };
+                        x.max(0.0)
+                    }
+                    _ => -1.0,
+                }
             }
             _ => -1.0,
         }
@@ -1120,24 +1534,31 @@ fn show_menu(state: &Rc<RefCell<State>>, index: usize) {
 
 // ---------------------------------------------------------- overflow -------
 
-/// Where a button in the overflow list sits in the full row list.
-fn abs_index(state: &Rc<RefCell<State>>, index: usize) -> usize {
-    state.borrow().visible + index
+/// Where a button in the open overflow list sits in the full row list.
+fn abs_index(state: &Rc<RefCell<State>>, index: usize) -> Option<usize> {
+    let st = state.borrow();
+    let list = if st.overflow_quick {
+        &st.hidden_pins
+    } else {
+        &st.hidden
+    };
+    list.get(index).copied()
 }
 
-/// The chevron at the end of a full list: open or close the buttons that did
-/// not fit on the bar.
-fn more_clicked(state: &Rc<RefCell<State>>) {
+/// Open the overflow list for the Quick Launch pins (`quick` true), or for the
+/// open windows. Each chevron has its own list.
+fn open_overflow(state: &Rc<RefCell<State>>, quick: bool) {
     if crate::popup::tasks_open() {
         crate::popup::hide_tasks();
         return;
     }
     let (items, anchor) = {
-        let st = state.borrow();
-        let items: Vec<TaskEntry> = st
-            .rows
+        let mut st = state.borrow_mut();
+        st.overflow_quick = quick;
+        let list = if quick { &st.hidden_pins } else { &st.hidden };
+        let items: Vec<TaskEntry> = list
             .iter()
-            .skip(st.visible)
+            .map(|&row| &st.rows[row])
             .map(|r| match r.pinned {
                 Some(i) => TaskEntry {
                     title: st.pinned[i].title.clone().into(),
@@ -1159,7 +1580,11 @@ fn more_clicked(state: &Rc<RefCell<State>>) {
             })
             .collect();
         let scale = dpi() as f32 / 96.0;
-        let anchor = st.slot_offset + st.slot_length - (MORE_W * scale) as i32;
+        let anchor = if quick {
+            st.slot_offset + (st.quick_more_x * scale) as i32
+        } else {
+            st.slot_offset + st.slot_length - (MORE_W * scale) as i32
+        };
         (items, anchor)
     };
     if items.is_empty() {
@@ -1168,23 +1593,41 @@ fn more_clicked(state: &Rc<RefCell<State>>) {
     crate::popup::show_tasks(items, anchor, dpi());
 }
 
+/// The chevron at the end of a full list: open or close the windows that did
+/// not fit on the bar.
+fn more_clicked(state: &Rc<RefCell<State>>) {
+    open_overflow(state, false);
+}
+
+/// The chevron at the end of Quick Launch: open or close the pins that did
+/// not fit in that section.
+fn quick_more_clicked(state: &Rc<RefCell<State>>) {
+    open_overflow(state, true);
+}
+
 /// A click in the overflow list: use that window, or start that pinned app.
 fn popup_activate(state: &Rc<RefCell<State>>, ui: &PanelWindow, index: usize) {
     crate::popup::hide_tasks();
-    activate_row(state, abs_index(state, index));
+    if let Some(row) = abs_index(state, index) {
+        activate_row(state, row);
+    }
     refresh(state, ui);
 }
 
 /// A right click in the overflow list: the menu for that button.
 fn popup_context(state: &Rc<RefCell<State>>, index: usize) {
     crate::popup::hide_tasks();
-    show_menu(state, abs_index(state, index));
+    if let Some(row) = abs_index(state, index) {
+        show_menu(state, row);
+    }
 }
 
 /// A middle click in the overflow list: close that window.
 fn popup_close(state: &Rc<RefCell<State>>, ui: &PanelWindow, index: usize) {
     crate::popup::hide_tasks();
-    close_row(state, abs_index(state, index));
+    if let Some(row) = abs_index(state, index) {
+        close_row(state, row);
+    }
     refresh(state, ui);
 }
 
@@ -1223,6 +1666,7 @@ mod tests {
             icon_w: ICON_W_MAX,
             titles: true,
             gap: 4.0,
+            split: None,
         }
     }
 
@@ -1232,7 +1676,7 @@ mod tests {
         let rows = [row(true), row(true), row(false)];
         let widths = row_layout(&rows, 500.0, false, wide()).widths;
         assert_eq!(widths, vec![MAX_W, MAX_W, ICON_W_MAX]);
-        assert_eq!(row_offsets(&widths, 4.0), vec![0.0, 184.0, 368.0]);
+        assert_eq!(row_offsets(&widths, 4.0, None), vec![0.0, 184.0, 368.0]);
     }
 
     #[test]
@@ -1249,11 +1693,11 @@ mod tests {
     #[test]
     fn a_dock_asks_for_the_length_its_titles_need() {
         let rows = [row(true), row(false)];
-        assert_eq!(needed(&rows, false, ICON_W_MAX, 4.0), 92.0); // 44 + 4 + 44
-        assert_eq!(needed(&rows, true, ICON_W_MAX, 4.0), 138.0); // 90 + 4 + 44
-        assert_eq!(needed(&[], true, ICON_W_MAX, 4.0), 0.0);
+        assert_eq!(needed(&rows, false, ICON_W_MAX, 4.0, None), 92.0); // 44 + 4 + 44
+        assert_eq!(needed(&rows, true, ICON_W_MAX, 4.0, None), 138.0); // 90 + 4 + 44
+        assert_eq!(needed(&[], true, ICON_W_MAX, 4.0, None), 0.0);
         // No gap: the buttons touch.
-        assert_eq!(needed(&rows, false, ICON_W_MAX, 0.0), 88.0);
+        assert_eq!(needed(&rows, false, ICON_W_MAX, 0.0, None), 88.0);
     }
 
     #[test]
@@ -1286,12 +1730,13 @@ mod tests {
     #[test]
     fn pointer_lands_on_the_button_under_it() {
         let widths = vec![44.0, 180.0, 180.0];
-        assert_eq!(index_at(&widths, 0.0, 4.0), Some(0));
-        assert_eq!(index_at(&widths, 40.0, 4.0), Some(0));
-        assert_eq!(index_at(&widths, 60.0, 4.0), Some(1));
-        assert_eq!(index_at(&widths, 250.0, 4.0), Some(2));
-        assert_eq!(index_at(&widths, 900.0, 4.0), Some(2));
-        assert_eq!(index_at(&[], 10.0, 4.0), None);
+        let offsets = row_offsets(&widths, 4.0, None);
+        assert_eq!(index_at(&offsets, &widths, 0.0, 4.0, None), Some(0));
+        assert_eq!(index_at(&offsets, &widths, 40.0, 4.0, None), Some(0));
+        assert_eq!(index_at(&offsets, &widths, 60.0, 4.0, None), Some(1));
+        assert_eq!(index_at(&offsets, &widths, 250.0, 4.0, None), Some(2));
+        assert_eq!(index_at(&offsets, &widths, 900.0, 4.0, None), Some(2));
+        assert_eq!(index_at(&[], &[], 10.0, 4.0, None), None);
     }
 
     #[test]
@@ -1302,10 +1747,157 @@ mod tests {
             icon_w: (16.0 + ICON_PAD).clamp(ICON_W_MIN, ICON_W_MAX),
             titles: false,
             gap: 4.0,
+            split: None,
         };
         let rows = [row(true), row(true)];
         let lay = row_layout(&rows, 500.0, false, thin);
         assert_eq!(lay.widths, vec![36.0, 36.0]);
-        assert_eq!(needed(&rows, thin.titles, thin.icon_w, thin.gap), 76.0); // 36 + 4 + 36
+        assert_eq!(
+            needed(&rows, thin.titles, thin.icon_w, thin.gap, None),
+            76.0
+        ); // 36 + 4 + 36
+    }
+
+    #[test]
+    fn quick_launch_puts_a_divider_between_the_sections() {
+        let pin = Row {
+            hwnd: None,
+            pinned: Some(0),
+        };
+        let win = Row {
+            hwnd: Some(1),
+            pinned: None,
+        };
+        let rows = [pin, win];
+        let split = split_of(true, &rows);
+        assert_eq!(split, Some(1));
+        let widths = vec![ICON_W_MAX, ICON_W_MAX];
+        let offsets = row_offsets(&widths, 4.0, split);
+        // Space for the divider sits between the pin and the open window.
+        assert_eq!(offsets, vec![0.0, ICON_W_MAX + 4.0 + SECTION_W]);
+        assert!(
+            needed(&rows, false, ICON_W_MAX, 4.0, split)
+                > needed(&rows, false, ICON_W_MAX, 4.0, None)
+        );
+        assert_eq!(
+            index_at(&offsets, &widths, offsets[1] - 1.0, 4.0, split),
+            None
+        );
+        assert_eq!(index_at(&offsets, &widths, offsets[1], 4.0, split), Some(1));
+        // Without Quick Launch a pin owns its window instead of splitting.
+        assert_eq!(split_of(false, &rows), None);
+    }
+
+    fn pin() -> Row {
+        Row {
+            hwnd: None,
+            pinned: Some(0),
+        }
+    }
+
+    #[test]
+    fn a_saved_quick_launch_width_hides_the_extra_pins_behind_their_own_chevron() {
+        let win = Row {
+            hwnd: Some(1),
+            pinned: None,
+        };
+        // 4 pins, then 2 open windows, on a 600 px bar.
+        let rows = [pin(), pin(), pin(), pin(), win, win];
+        let mut m = wide();
+        m.split = split_of(true, &rows);
+        let lay = layout_rows(&rows, 600.0, false, m, 132.0);
+        // 2 pins fit before their chevron: 44 + 4 + 44 = 92, and the chevron
+        // with its gap needs 26 + 4 = 30 more. A third pin needs 140.
+        assert_eq!(lay.shown, vec![0, 1, 4, 5]);
+        assert_eq!(lay.hidden_pins, vec![2, 3]);
+        assert!(lay.quick_more);
+        assert_eq!(lay.quick_more_x, 132.0 - SECTION_W - MORE_W);
+        // The windows keep their own overflow list, which is empty here.
+        assert_eq!(lay.hidden, Vec::<usize>::new());
+        assert!(!lay.more);
+        assert_eq!(lay.widths[0], ICON_W_MAX);
+        assert_eq!(lay.offsets[0], 0.0);
+        assert_eq!(lay.offsets[1], ICON_W_MAX + 4.0);
+        // The windows start after the divider and share the rest of the bar.
+        assert_eq!(lay.widths[2], MAX_W);
+        assert_eq!(lay.offsets[2], 132.0);
+        assert_eq!(lay.offsets[3], 132.0 + MAX_W + 4.0);
+        assert!(lay.show_section);
+        assert_eq!(lay.section_x, 132.0 - SECTION_W / 2.0);
+
+        // Without a saved width every pin shows, as before.
+        let lay = layout_rows(&rows, 600.0, false, m, 0.0);
+        assert_eq!(lay.hidden, Vec::<usize>::new());
+        assert_eq!(lay.hidden_pins, Vec::<usize>::new());
+        assert!(!lay.quick_more);
+        assert_eq!(lay.shown.len(), 6);
+    }
+
+    #[test]
+    fn quick_launch_and_running_windows_have_separate_overflows() {
+        let win = Row {
+            hwnd: Some(1),
+            pinned: None,
+        };
+        // 8 pins and 3 windows, 400 px wide, 268 px for Quick Launch.
+        let rows = [
+            pin(),
+            pin(),
+            pin(),
+            pin(),
+            pin(),
+            pin(),
+            pin(),
+            pin(),
+            win,
+            win,
+            win,
+        ];
+        let mut m = wide();
+        m.split = split_of(true, &rows);
+        let lay = layout_rows(&rows, 400.0, false, m, 268.0);
+        // 4 pins fit before their chevron: 4 * 44 + 3 * 4 = 188, and the
+        // chevron with its gap needs 30 more. A fifth pin needs 236.
+        assert_eq!(lay.shown, vec![0, 1, 2, 3, 8, 9]);
+        assert_eq!(lay.hidden_pins, vec![4, 5, 6, 7]);
+        assert!(lay.quick_more);
+        assert_eq!(lay.quick_more_x, 268.0 - SECTION_W - MORE_W);
+        // 132 px are left for the windows: two windows and the chevron
+        // (44 + 4 + 44 + 26 = 118) fit, three need 166.
+        assert_eq!(lay.hidden, vec![10]);
+        assert!(lay.more);
+        assert_eq!(lay.widths[4], ICON_W_MAX);
+        assert_eq!(lay.widths[5], ICON_W_MAX);
+    }
+
+    #[test]
+    fn a_short_bar_hides_the_windows_that_do_not_fit() {
+        let rows = [
+            pin(),
+            Row {
+                hwnd: Some(1),
+                pinned: None,
+            },
+            Row {
+                hwnd: Some(1),
+                pinned: None,
+            },
+            Row {
+                hwnd: Some(1),
+                pinned: None,
+            },
+        ];
+        let mut m = wide();
+        m.split = split_of(true, &rows);
+        // 300 px wide, 200 px for Quick Launch: 100 px left for 3 windows.
+        // Icon-only buttons need 44 * 3 + 4 * 2 = 140, so not all fit. One
+        // window and the chevron (44 + 26 = 70) fit, two need 118.
+        let lay = layout_rows(&rows, 300.0, false, m, 200.0);
+        assert_eq!(lay.shown, vec![0, 1]);
+        assert_eq!(lay.hidden, vec![2, 3]);
+        assert_eq!(lay.hidden_pins, Vec::<usize>::new());
+        assert!(!lay.quick_more);
+        assert!(lay.more);
+        assert!(lay.show_section);
     }
 }

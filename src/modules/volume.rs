@@ -1,0 +1,115 @@
+//! Volume: a speaker, the volume as a number, and a click to mute.
+//!
+//! The mouse wheel over any bar changes the volume too (see `mouse_hook` in
+//! `src/main.rs`), so this module is not the only way to reach it.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Duration;
+
+use slint::{ComponentHandle, Timer, TimerMode};
+
+use super::Module;
+use crate::config::BarCfg;
+use crate::ui::{PanelWindow, VolumeState};
+use crate::volume;
+
+struct State {
+    percent: i32,
+    muted: bool,
+}
+
+pub struct VolumeModule {
+    state: Rc<RefCell<State>>,
+    /// The volume's version when this module last read it. Two bars that show
+    /// the module do not fight: each one reads the same change, once.
+    seen: Cell<u64>,
+    timer: Timer,
+}
+
+impl VolumeModule {
+    pub fn new() -> Self {
+        VolumeModule {
+            state: Rc::new(RefCell::new(State {
+                percent: 0,
+                muted: false,
+            })),
+            seen: Cell::new(0),
+            timer: Timer::default(),
+        }
+    }
+}
+
+impl Default for VolumeModule {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Module for VolumeModule {
+    fn kind(&self) -> &'static str {
+        "volume"
+    }
+
+    fn configure(&mut self, cfg: &BarCfg) {
+        volume::set_steps(cfg.volume.steps);
+    }
+
+    fn start(&mut self, ui: &PanelWindow) {
+        volume::add_user();
+        let state = self.state.clone();
+        let weak = ui.as_weak();
+        ui.global::<VolumeState>().on_toggle(move || {
+            let muted = volume::muted().unwrap_or(false);
+            volume::set_muted(!muted);
+            if let Some(ui) = weak.upgrade() {
+                read(&ui, &state);
+            }
+        });
+        read(ui, &self.state);
+        // The volume can change from another program: read it again each
+        // second, so the number on the bar stays true.
+        let state = self.state.clone();
+        let weak = ui.as_weak();
+        self.timer
+            .start(TimerMode::Repeated, Duration::from_secs(1), move || {
+                if let Some(ui) = weak.upgrade() {
+                    read(&ui, &state);
+                }
+            });
+    }
+
+    fn poll(&mut self, ui: &PanelWindow) {
+        // A wheel notch or another bar changed the volume: show the new number
+        // at once. The version is not used up, so every bar sees the change.
+        let version = volume::version();
+        if self.seen.get() != version {
+            self.seen.set(version);
+            read(ui, &self.state);
+        }
+    }
+}
+
+impl Drop for VolumeModule {
+    fn drop(&mut self) {
+        volume::remove_user();
+    }
+}
+
+/// Read the volume and put it on the bar.
+fn read(ui: &PanelWindow, state: &Rc<RefCell<State>>) {
+    let percent = volume::percent().unwrap_or(0);
+    let muted = volume::muted().unwrap_or(false);
+    {
+        let mut st = state.borrow_mut();
+        st.percent = percent;
+        st.muted = muted;
+    }
+    let g = ui.global::<VolumeState>();
+    if g.get_percent() != percent {
+        g.set_percent(percent);
+    }
+    if g.get_muted() != muted {
+        g.set_muted(muted);
+    }
+}

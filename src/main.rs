@@ -8,14 +8,19 @@ mod config;
 mod host;
 mod import;
 mod jumplist;
+mod keys;
 mod layout;
+mod log;
 mod menu;
 mod modules;
 mod popup;
 mod power;
+mod search;
 mod taskbar;
 mod tooltip;
 mod ui;
+mod volume;
+mod weather;
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -303,7 +308,48 @@ fn host_of(index: usize) -> Option<Rc<Host>> {
     HOSTS.with(|h| h.borrow().get(index).cloned().flatten())
 }
 
+/// Open or close the launcher, for a hotkey or a tap of the Windows key.
+///
+/// The first bar on the screen under the pointer answers, so each screen
+/// opens its own launcher. A screen with no launcher uses the first bar in
+/// the file that has one. Every launcher shows the same app list.
+pub fn toggle_launcher() {
+    let mut cursor = POINT::default();
+    let has_cursor = unsafe { GetCursorPos(&mut cursor) }.is_ok();
+    let count = HOSTS.with(|h| h.borrow().len());
+    let mut chosen = None;
+    for i in 0..count {
+        let Some(host) = host_of(i) else {
+            continue;
+        };
+        if !host.shows("launcher") {
+            continue;
+        }
+        if chosen.is_none() {
+            chosen = Some(i);
+        }
+        let here = has_cursor
+            && bar_monitor(i).is_some_and(|r| {
+                cursor.x >= r.left && cursor.x < r.right && cursor.y >= r.top && cursor.y < r.bottom
+            });
+        if here {
+            chosen = Some(i);
+            break;
+        }
+    }
+    let Some(index) = chosen else {
+        return;
+    };
+    if let Some(host) = host_of(index) {
+        // The bar's own index, so the app list opens beside that bar.
+        with_bar(index, || host.toggle_launcher());
+    }
+}
+
 fn set_config(cfg: Config) {
+    // A tap of the Windows key opens the launcher, unless the config keeps
+    // Windows' own Start menu on that key.
+    keys::apply(cfg.keys.windows_key);
     let autohide = cfg.bars.iter().filter(|b| b.panel.autohide).count();
     if autohide != 0 && !AUTOHIDE_IN_USE.load(Ordering::SeqCst) {
         eprintln!("auto-hide: {autohide} bar(s) use it");
@@ -316,10 +362,54 @@ fn panel_dpi(hwnd: HWND) -> i32 {
     (unsafe { GetDpiForWindow(hwnd) } as i32).max(96)
 }
 
+// ----------------------------------------------------------- mouse wheel ---
+
+thread_local! {
+    /// The low-level mouse hook for the volume wheel, once `main` installs it.
+    static MOUSE_HOOK: Cell<Option<HHOOK>> = const { Cell::new(None) };
+}
+
+/// True when a screen point is on one of the bars. A word over the app list is
+/// not on the bar: a bar's rectangle stops at its own edge.
+fn on_a_bar(x: i32, y: i32) -> bool {
+    WINDOWS.with(|w| {
+        w.borrow().iter().any(|b| {
+            b.rect
+                .is_some_and(|r| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+        })
+    })
+}
+
+/// One notch of the wheel over a bar changes the volume, while a bar shows the
+/// volume module. The hook runs on the UI thread, so it can reach the modules.
+unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code >= 0 && wparam.0 as u32 == WM_MOUSEWHEEL && volume::wheel_in_use() {
+        let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
+        if on_a_bar(info.pt.x, info.pt.y) {
+            // The high word of `mouseData` holds the notches, 120 each.
+            let delta = ((info.mouseData >> 16) & 0xffff) as u16 as i16 as i32;
+            if delta != 0 {
+                volume::nudge(delta / 120);
+                host::request_pump();
+            }
+            // The bar has nothing to scroll, so the wheel stops here.
+            return LRESULT(1);
+        }
+    }
+    CallNextHookEx(None, code, wparam, lparam)
+}
+
 // -------------------------------------------------------------- cleanup ----
 
 /// Everything that must happen on any exit path. Safe to call repeatedly.
 fn cleanup() {
+    MOUSE_HOOK.with(|slot| {
+        if let Some(hook) = slot.take() {
+            unsafe {
+                let _ = UnhookWindowsHookEx(hook);
+            }
+        }
+    });
     let hwnds: Vec<HWND> = WINDOWS.with(|w| w.borrow().iter().map(|b| b.hwnd).collect());
     for hwnd in hwnds {
         unregister_appbar(hwnd);
@@ -1050,7 +1140,7 @@ fn reload_config() {
             }
         }
         // Keep the previous good config running.
-        Err(e) => eprintln!("config error (keeping previous config): {e}"),
+        Err(e) => crate::warn!("config error (keeping previous config): {e}"),
     }
 }
 
@@ -1119,7 +1209,7 @@ unsafe fn open_bar(index: usize) -> bool {
     let hinstance = match GetModuleHandleW(None) {
         Ok(h) => h,
         Err(e) => {
-            eprintln!("bar {index}: no module handle: {e}");
+            crate::warn!("bar {index}: no module handle: {e}");
             return false;
         }
     };
@@ -1141,7 +1231,7 @@ unsafe fn open_bar(index: usize) -> bool {
     ) {
         Ok(h) => h,
         Err(e) => {
-            eprintln!("bar {index}: could not create the window: {e}");
+            crate::warn!("bar {index}: could not create the window: {e}");
             return false;
         }
     };
@@ -1162,7 +1252,7 @@ unsafe fn open_bar(index: usize) -> bool {
     let host = match Host::new(hwnd, index) {
         Ok(h) => h,
         Err(e) => {
-            eprintln!("bar {index}: UI initialisation failed: {e}");
+            crate::warn!("bar {index}: UI initialisation failed: {e}");
             let _ = DestroyWindow(hwnd);
             return false;
         }
@@ -1384,6 +1474,18 @@ unsafe fn handle_message(
             }
             LRESULT(0)
         }
+        keys::WM_WIN_TAP => {
+            toggle_launcher();
+            LRESULT(0)
+        }
+        WM_HOTKEY => {
+            match wparam.0 as i32 {
+                keys::HOTKEY_LAUNCHER => toggle_launcher(),
+                keys::HOTKEY_SETTINGS => crate::popup::show_settings(),
+                _ => {}
+            }
+            LRESULT(0)
+        }
         host::WM_PUMP => {
             if let Some(h) = host_of(index) {
                 h.on_wake();
@@ -1416,6 +1518,13 @@ unsafe fn handle_message(
                 h.pointer_exited();
             }
             LRESULT(0)
+        }
+        WM_SETCURSOR => {
+            if (lparam.0 & 0xFFFF) as u32 == HTCLIENT && host::keep_cursor() {
+                LRESULT(1)
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
         }
         WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
             SetCapture(hwnd);
@@ -1528,7 +1637,7 @@ fn main() -> windows::core::Result<()> {
         import::from_windows(&path);
     }
     let cfg = Config::load(&path).unwrap_or_else(|e| {
-        eprintln!("config error, using built-in defaults: {e}");
+        crate::warn!("config error, using built-in defaults: {e}");
         Config::builtin()
     });
     set_config(cfg.clone());
@@ -1551,6 +1660,9 @@ fn main() -> windows::core::Result<()> {
         for i in 0..cfg.bars.len() {
             open_bar(i);
         }
+        // The keys belong to the first bar's window: it lives as long as the
+        // bars do.
+        keys::bind(bar_hwnd(0));
         // The popups must exist before the modules start: the launcher hooks
         // its callbacks up while starting.
         popup::init();
@@ -1571,6 +1683,12 @@ fn main() -> windows::core::Result<()> {
         // knows how long its dock must be. Each bar shows once, at that length.
         for i in 0..cfg.bars.len() {
             apply_bar(i, &cfg);
+        }
+
+        // The wheel over a bar changes the volume, while a bar shows it.
+        match SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), None, 0) {
+            Ok(hook) => MOUSE_HOOK.with(|slot| slot.set(Some(hook))),
+            Err(e) => crate::warn!("volume wheel: could not watch the mouse: {e}"),
         }
 
         let _watcher = start_watcher(path.clone());

@@ -20,6 +20,7 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Controls::Dialogs::{ChooseColorW, CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW};
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -30,7 +31,8 @@ use crate::apps;
 use crate::config::{config_path, BarCfg, Config, Edge, ItemCfg, Mode, SizeSpec, TaskbarMode};
 use crate::ui::{
     AppItem, LauncherPopup, MenuEntry, MiniItem, PanelMenu, PopupTheme, SettingsState,
-    SettingsWindow, SystemPopup, TaskEntry, TasksPopup, TrayItem, TrayPopup,
+    SettingsWindow, SystemPopup, TaskEntry, TasksPopup, TrayItem, TrayPopup, WeatherDayItem,
+    WeatherPopup, WeatherStat,
 };
 
 /// Not exported by the windows-crate modules we import.
@@ -49,6 +51,9 @@ const TIMER_TASKS: usize = 28;
 /// Checks where the pointer is while the task overflow list is open.
 const TIMER_TASKS_POLL: usize = 29;
 const TIMER_SETTINGS: usize = 30;
+const TIMER_WEATHER: usize = 31;
+/// Checks where the pointer is while the weather panel is open.
+const TIMER_WEATHER_POLL: usize = 32;
 /// The settings window, logical pixels. Must match SettingsWindow in
 /// panel.slint.
 const SETTINGS_W: i32 = 600;
@@ -69,6 +74,15 @@ const SYSTEM_ROW: i32 = 30;
 /// Rows in the panel, separator lines included. Must match SystemPopup.
 const SYSTEM_ROWS: i32 = 12;
 const SYSTEM_PAD: i32 = 6;
+/// The weather panel, logical pixels. Must match WeatherPopup in panel.slint.
+const WX_W: i32 = 240;
+/// The distance from the panel's top to its first day row: the head, then
+/// three rows of two details.
+const WX_TOP: i32 = 178;
+/// One day row.
+const WX_ROW: i32 = 28;
+/// Space under the last day row.
+const WX_PAD: i32 = 8;
 /// Hay often that check runs, in milliseconds.
 const TRAY_POLL_MS: u32 = 100;
 /// The hidden-icon grid, logical pixels. Must match TrayPopup in panel.slint.
@@ -172,6 +186,16 @@ struct Settings {
     ui: SettingsWindow,
 }
 
+/// The weather panel under the weather module.
+struct WeatherPanel {
+    surface: Surface,
+    ui: WeatherPopup,
+    /// Checks in a row with the pointer away from the panel.
+    outside: Cell<u8>,
+    /// The module on the bar, where the pointer rests just after it opens.
+    keep: Cell<RECT>,
+}
+
 /// The window with the task buttons that did not fit on the bar.
 struct TasksPanel {
     surface: Surface,
@@ -208,6 +232,7 @@ thread_local! {
     static TRAY: RefCell<Option<Rc<TrayOverflow>>> = const { RefCell::new(None) };
     static SYSTEM: RefCell<Option<Rc<SystemPanel>>> = const { RefCell::new(None) };
     static TASKS: RefCell<Option<Rc<TasksPanel>>> = const { RefCell::new(None) };
+    static WEATHER: RefCell<Option<Rc<WeatherPanel>>> = const { RefCell::new(None) };
     static SETTINGS: RefCell<Option<Rc<Settings>>> = const { RefCell::new(None) };
     static TRAY_ACTION: RefCell<Option<TrayAction>> = const { RefCell::new(None) };
     static TASKS_ACTION: RefCell<Option<IndexFn>> = RefCell::new(None);
@@ -215,10 +240,8 @@ thread_local! {
     static TASKS_CLOSE: RefCell<Option<IndexFn>> = RefCell::new(None);
     /// Every app the launcher has read, loaded once.
     static APP_LIST: RefCell<Option<Vec<apps::App>>> = const { RefCell::new(None) };
-    /// The apps the page lists now, each with its category.
-    static APP_ROWS: RefCell<Vec<(apps::App, String)>> = const { RefCell::new(Vec::new()) };
-    /// The categories the "Move" list offers.
-    static PICKER_CATS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// The apps the page lists now.
+    static APP_ROWS: RefCell<Vec<apps::App>> = const { RefCell::new(Vec::new()) };
     /// The text the app list is filtered by.
     static APP_FILTER: RefCell<String> = const { RefCell::new(String::new()) };
     /// The pinned entries the page shows, in the same order.
@@ -251,6 +274,10 @@ fn current_tasks() -> Option<Rc<TasksPanel>> {
 
 fn current_settings() -> Option<Rc<Settings>> {
     SETTINGS.with(|s| s.borrow().clone())
+}
+
+fn current_weather() -> Option<Rc<WeatherPanel>> {
+    WEATHER.with(|w| w.borrow().clone())
 }
 
 /// The popup's position on screen: next to the launcher button, opening away
@@ -593,12 +620,9 @@ pub fn init() {
     values.on_layout_remove(layout_remove);
     values.on_set_spacer_size(set_spacer_size);
     values.on_toggle_pin(toggle_pin);
-    values.on_move_app(move_app);
     values.on_refresh_apps(refresh_apps);
     values.on_unpin_app(unpin_app);
     values.on_filter_apps(|text| filter_apps(&text));
-    values.on_add_category(|name| add_category(&name));
-    values.on_remove_category(remove_category);
     values.on_toggle_tray(toggle_tray);
     values.on_unpin_task(unpin_task);
     values.on_refresh_lists(refresh_lists);
@@ -606,15 +630,54 @@ pub fn init() {
     values.on_scroll_page(scroll_page);
     values.on_set_launcher_label(|text| launcher_label(&text));
     values.on_save_layout(|name| layout_save(&name));
+    values.on_save_over(layout_save_over);
     values.on_load_layout(layout_load);
     values.on_remove_layout(layout_file_remove);
     values.on_load_builtin(layout_builtin);
+    values.on_set_weather_city(|text| weather_city(&text));
+    values.on_use_weather_location(use_saved_weather_location);
+    values.on_forget_weather_location(forget_weather_location);
+    values.on_save_weather_location(save_weather_location);
     let _ = ui.show();
     let Some(surface) = Surface::new(hwnd, TIMER_SETTINGS) else {
         eprintln!("settings: Slint did not create a window");
         return;
     };
     SETTINGS.with(|slot| *slot.borrow_mut() = Some(Rc::new(Settings { surface, ui })));
+
+    // The weather panel is made last, so it gets the next adapter.
+    let hwnd = match create_window(
+        w!("OfficiumseraWeatherWindow"),
+        w!("Officiumsera Weather"),
+        Some(weather_wnd_proc),
+        true,
+    ) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("weather panel: could not create the window: {e}");
+            return;
+        }
+    };
+    let ui = match WeatherPopup::new() {
+        Ok(u) => u,
+        Err(e) => {
+            eprintln!("weather panel: could not create the UI: {e}");
+            return;
+        }
+    };
+    let _ = ui.show();
+    let Some(surface) = Surface::new(hwnd, TIMER_WEATHER) else {
+        eprintln!("weather panel: Slint did not create a window");
+        return;
+    };
+    WEATHER.with(|slot| {
+        *slot.borrow_mut() = Some(Rc::new(WeatherPanel {
+            surface,
+            ui,
+            outside: Cell::new(0),
+            keep: Cell::new(RECT::default()),
+        }))
+    });
 
     // The menus follow the bar's colours from the first frame.
     refresh_theme();
@@ -668,6 +731,9 @@ pub fn refresh_theme() {
     }
     if let Some(t) = current_tasks() {
         apply!(t.ui, t.surface.hwnd);
+    }
+    if let Some(w) = current_weather() {
+        apply!(w.ui, w.surface.hwnd);
     }
     if let Some(s) = current_settings() {
         // The settings window is a normal window: it stays solid.
@@ -1013,6 +1079,8 @@ fn push_values() {
     });
     // Not a config value: Windows holds this one.
     g.set_autostart(if crate::autostart::enabled() { 1 } else { 0 });
+    // The Windows key choice is the program's own too.
+    g.set_windows_key(all.keys.windows_key);
     // The layouts that can be loaded. The name typed in the box stays as it is.
     g.set_layout_names(strings(crate::config::layout_names().into_iter()));
     g.set_builtin_layouts(strings(
@@ -1127,11 +1195,33 @@ fn push_values() {
     g.set_title_background(tint(&cfg.title.background));
     g.set_tray_style(cfg.tray.style.code());
     g.set_system_style(cfg.system.style.code());
+    g.set_volume_steps(cfg.volume.steps);
+    g.set_volume_style(cfg.volume.style.code());
+    g.set_volume_background(tint(&cfg.volume.background));
+    g.set_weather_city(cfg.weather.city.clone().into());
+    g.set_weather_locations(strings(cfg.weather.locations.iter().cloned()));
+    g.set_weather_units(if cfg.weather.units.is_metric() { 1 } else { 0 });
+    g.set_weather_refresh(match cfg.weather.refresh {
+        ..=15 => 0,
+        16..=30 => 1,
+        31..=60 => 2,
+        _ => 3,
+    });
+    g.set_weather_style(cfg.weather.style.code());
+    g.set_weather_background(tint(&cfg.weather.background));
+    // The layout the config came from: its row shows the Save button.
+    g.set_current_layout(crate::config::current_layout().unwrap_or_default().into());
     g.set_tasks_text(if cfg.tasks.text == crate::config::TasksText::Running {
         0
     } else {
         1
     });
+    g.set_tasks_preview(if cfg.tasks.preview == crate::config::TaskPreview::Live {
+        1
+    } else {
+        0
+    });
+    g.set_tasks_quick_launch(if cfg.tasks.quick_launch { 1 } else { 0 });
     g.set_tasks_style(if cfg.tasks.style == crate::config::TaskStyle::Raised {
         1
     } else {
@@ -1176,8 +1266,8 @@ fn tray_on_other_bar(cfg: &Config, bar: usize) -> bool {
 
 /// The modules the bar knows. The mini bar offers the ones that are not on the
 /// bar yet.
-const KNOWN_MODULES: [&str; 7] = [
-    "launcher", "tasks", "tray", "clock", "system", "title", "spacer",
+const KNOWN_MODULES: [&str; 9] = [
+    "launcher", "tasks", "tray", "clock", "system", "title", "volume", "weather", "spacer",
 ];
 
 /// One module on the mini bar, or in the list of modules to add. `index` is the
@@ -1242,6 +1332,8 @@ fn default_item(kind: &str) -> (String, String) {
     let size = match kind {
         "tasks" => "\"fill\"",
         "tray" => "120",
+        "volume" => "46",
+        "weather" => "78",
         "clock" => "90",
         "system" => "36",
         "title" => "\"fill\"",
@@ -1330,6 +1422,98 @@ fn launcher_label(text: &str) {
     push_values();
 }
 
+/// Save the current setup back into the layout it came from. The settings
+/// window shows this button on that layout only.
+fn layout_save_over(index: i32) {
+    let names = crate::config::layout_names();
+    let Some(name) = names.get(index.max(0) as usize) else {
+        return;
+    };
+    if crate::config::current_layout().as_deref() != Some(name.as_str()) {
+        note("A change is saved only into the layout in use.");
+        return;
+    }
+    match crate::config::save_layout(name) {
+        Ok(clean) => {
+            push_values();
+            note(&format!("Saved the layout \"{clean}\"."));
+        }
+        Err(e) => note(&format!("Could not save the layout: {e}")),
+    }
+}
+
+/// The place the weather comes from. Saved when Enter is pressed in the box:
+/// a name, or a zip code in the United States. The place is shared, so every
+/// weather module changes to it.
+fn weather_city(text: &str) {
+    let city = text.trim();
+    let city = if city.is_empty() { "New York" } else { city };
+    write_weather("city", &quoted(city));
+}
+
+/// Use a saved place, from the settings page or the module's menu. Every
+/// weather module changes to it.
+pub fn use_weather_place(city: &str) -> Result<(), String> {
+    let city = city.trim();
+    if city.is_empty() {
+        return Ok(());
+    }
+    crate::config::set_weather_value(&config_path(), "city", &quoted(city))?;
+    // The settings window can be open behind the module's menu: show the new
+    // place in its box too.
+    if current_settings().is_some() {
+        push_values();
+    }
+    Ok(())
+}
+
+/// Add the place in the box to the saved places.
+fn save_weather_location() {
+    let cfg = file_config();
+    let city = cfg.weather.city.trim().to_string();
+    if city.is_empty() {
+        return;
+    }
+    let mut places = cfg.weather.locations.clone();
+    if places.iter().any(|p| p.eq_ignore_ascii_case(&city)) {
+        return;
+    }
+    if places.len() >= crate::config::WEATHER_LOCATIONS_MAX {
+        note("The saved places are full. Forget one first.");
+        return;
+    }
+    places.push(city);
+    match crate::config::set_weather_places(&config_path(), &places) {
+        Ok(()) => push_values(),
+        Err(e) => note(&format!("Could not save the place: {e}")),
+    }
+}
+
+/// Use one of the saved places.
+fn use_saved_weather_location(index: i32) {
+    let cfg = file_config();
+    let Some(city) = cfg.weather.locations.get(index.max(0) as usize).cloned() else {
+        return;
+    };
+    if let Err(e) = use_weather_place(&city) {
+        note(&format!("Could not change the place: {e}"));
+    }
+}
+
+/// Forget one of the saved places. The place in use stays.
+fn forget_weather_location(index: i32) {
+    let cfg = file_config();
+    let mut places = cfg.weather.locations.clone();
+    if index < 0 || index as usize >= places.len() {
+        return;
+    }
+    places.remove(index as usize);
+    match crate::config::set_weather_places(&config_path(), &places) {
+        Ok(()) => push_values(),
+        Err(e) => note(&format!("Could not save the places: {e}")),
+    }
+}
+
 fn layout_save(name: &str) {
     match crate::config::save_layout(name) {
         Ok(clean) => {
@@ -1392,6 +1576,18 @@ fn layout_applied(message: &str) {
     note(message);
 }
 
+/// Open the settings window on the page of a module, for the bar that was in
+/// use: the module's right-click menu asks for it.
+pub fn show_module_page(kind: &str) {
+    select_bar(crate::active_bar() as i32);
+    show_settings();
+    open_module(kind);
+    // Show the new page before the pointer moves again.
+    if let Some(s) = current_settings() {
+        s.surface.pump();
+    }
+}
+
 /// Show the settings page of a module the user clicked on the mini bar.
 fn open_module(kind: &str) {
     let Some(s) = current_settings() else {
@@ -1419,19 +1615,6 @@ fn all_apps() -> Vec<apps::App> {
             })
             .clone()
     })
-}
-
-/// The category the launcher puts an app in: a move of yours, or its own
-/// guess. A move wins, so a hidden app comes back when it is moved.
-fn category_of(cfg: &BarCfg, app: &apps::App) -> String {
-    for entry in &cfg.launcher.moves {
-        if let Some((name, category)) = apps::parse_move(entry) {
-            if name.eq_ignore_ascii_case(&app.title) {
-                return category;
-            }
-        }
-    }
-    apps::category(app).title().to_string()
 }
 
 /// A pinned entry or a tray key as a list shows it: its file name.
@@ -1473,8 +1656,7 @@ fn settings_bar_cfg(cfg: &Config) -> BarCfg {
     cfg.bars.get(settings_bar()).cloned().unwrap_or_default()
 }
 
-/// Fill the launcher page: the pinned apps, every app with its category, and
-/// the categories of your own.
+/// Fill the launcher page: the pinned apps, and every app.
 fn fill_launcher_lists(cfg: &BarCfg) {
     let Some(s) = current_settings() else {
         return;
@@ -1492,38 +1674,29 @@ fn fill_launcher_lists(cfg: &BarCfg) {
     };
     g.set_pinned(strings(pinned.iter().map(label)));
     PINNED.with(|p| *p.borrow_mut() = pinned.clone());
-    g.set_picker_app(-1);
     fill_app_rows(&g, cfg);
-    g.set_categories(strings(cfg.launcher.categories.iter().cloned()));
-    // The categories the "Move" list offers, "Hidden" at the end.
-    let names = apps::move_names(&cfg.launcher.categories);
-    g.set_picker_categories(strings(names.iter().cloned()));
-    PICKER_CATS.with(|c| *c.borrow_mut() = names);
 }
 
-/// The app list: every app, kept to the search text and the "hidden only"
-/// switch.
+/// The app list: every app, kept to the search text. Hidden items (readme
+/// and uninstaller files) are left out.
 fn fill_app_rows(g: &SettingsState, cfg: &BarCfg) {
     let query = APP_FILTER.with(|f| f.borrow().clone());
     let query = query.trim().to_lowercase();
-    let hidden_only = g.get_hidden_only();
     let pinned = &cfg.launcher.pinned;
-    let mut rows: Vec<(apps::App, String)> = Vec::new();
+    let mut rows: Vec<apps::App> = Vec::new();
     for app in all_apps() {
-        let category = category_of(cfg, &app);
-        if hidden_only && !category.eq_ignore_ascii_case(apps::HIDDEN) {
+        if app.hidden {
             continue;
         }
         if !query.is_empty() && !app.title.to_lowercase().contains(&query) {
             continue;
         }
-        rows.push((app, category));
+        rows.push(app);
     }
-    g.set_app_rows(strings(rows.iter().map(|(app, _)| app.title.clone())));
-    g.set_app_cats(strings(rows.iter().map(|(_, category)| category.clone())));
+    g.set_app_rows(strings(rows.iter().map(|app| app.title.clone())));
     let flags: Vec<bool> = rows
         .iter()
-        .map(|(app, _)| pinned.iter().any(|p| *p == app.path.to_string_lossy()))
+        .map(|app| pinned.iter().any(|p| *p == app.path.to_string_lossy()))
         .collect();
     g.set_app_pinned(ModelRc::new(slint::VecModel::from(flags)));
     APP_ROWS.with(|r| *r.borrow_mut() = rows);
@@ -1636,7 +1809,7 @@ fn unpin_task(index: i32) {
 
 /// Pin or unpin one of the apps the page lists.
 fn toggle_pin(index: i32) {
-    let Some((app, _)) = APP_ROWS.with(|r| r.borrow().get(index.max(0) as usize).cloned()) else {
+    let Some(app) = APP_ROWS.with(|r| r.borrow().get(index.max(0) as usize).cloned()) else {
         return;
     };
     let path = app.path.to_string_lossy().into_owned();
@@ -1648,31 +1821,6 @@ fn toggle_pin(index: i32) {
         pinned.push(path);
     }
     save_launcher_list("pinned", &pinned);
-}
-
-/// Move one of the apps the page lists to a category. "Hidden" sends it to
-/// the hidden list; any other category brings a hidden app back.
-fn move_app(index: i32, category: i32) {
-    let Some((app, _)) = APP_ROWS.with(|r| r.borrow().get(index.max(0) as usize).cloned()) else {
-        return;
-    };
-    let Some(category) = PICKER_CATS.with(|c| c.borrow().get(category.max(0) as usize).cloned())
-    else {
-        return;
-    };
-    let cfg = settings_bar_cfg(&file_config());
-    let mut moves = cfg.launcher.moves.clone();
-    moves.retain(|entry| match apps::parse_move(entry) {
-        Some((name, _)) => !name.eq_ignore_ascii_case(&app.title),
-        None => true,
-    });
-    moves.push(format!("{} = {category}", app.title));
-    let path = config_path();
-    if let Err(e) = crate::config::set_launcher_list(&path, "moves", &moves) {
-        eprintln!("settings: could not move {}: {e}", app.title);
-        return;
-    }
-    push_values();
 }
 
 /// Take one pinned app off the bar.
@@ -1700,42 +1848,6 @@ fn refresh_apps() {
     };
     let cfg = settings_bar_cfg(&file_config());
     fill_app_rows(&s.ui.global::<SettingsState>(), &cfg);
-}
-
-/// Add a category of your own to the app list.
-fn add_category(name: &str) {
-    let name = name.trim();
-    if name.is_empty() {
-        return;
-    }
-    let cfg = settings_bar_cfg(&file_config());
-    let mut categories = cfg.launcher.categories.clone();
-    if !categories.iter().any(|c| c.eq_ignore_ascii_case(name)) {
-        categories.push(name.to_string());
-    }
-    save_launcher_list("categories", &categories);
-}
-
-/// Remove a category of your own. Its apps go back to their own group.
-fn remove_category(index: i32) {
-    let cfg = settings_bar_cfg(&file_config());
-    let Some(name) = cfg.launcher.categories.get(index.max(0) as usize).cloned() else {
-        return;
-    };
-    let mut categories = cfg.launcher.categories.clone();
-    categories.retain(|c| !c.eq_ignore_ascii_case(&name));
-    let mut moves = cfg.launcher.moves.clone();
-    moves.retain(|entry| match apps::parse_move(entry) {
-        Some((_, category)) => !category.eq_ignore_ascii_case(&name),
-        None => true,
-    });
-    save_launcher_list("categories", &categories);
-    let path = config_path();
-    if let Err(e) = crate::config::set_launcher_list(&path, "moves", &moves) {
-        eprintln!("settings: could not reset the apps of {name}: {e}");
-        return;
-    }
-    push_values();
 }
 
 /// Hide or show one tray icon.
@@ -2090,6 +2202,17 @@ fn write_option(section: &str, key: &str, value: &str) {
     push_values();
 }
 
+/// Save one value of the shared weather settings, then show the values the
+/// file now holds. Every bar's weather module follows.
+fn write_weather(key: &str, value: &str) {
+    let path = config_path();
+    if let Err(e) = crate::config::set_weather_value(&path, key, value) {
+        eprintln!("settings: could not save the weather {key}: {e}");
+        return;
+    }
+    push_values();
+}
+
 /// Save one `[panel]` value, then show the values the file now holds.
 fn write_panel_option(key: &str, value: &str) {
     let path = config_path();
@@ -2118,6 +2241,13 @@ fn step_option(key: &str, delta: i32) {
         }
         return;
     }
+    if key == "volume.steps" {
+        let next = (cfg.volume.steps + delta).clamp(1, 10);
+        if next != cfg.volume.steps {
+            write_option("volume", "steps", &next.to_string());
+        }
+        return;
+    }
     let p = &cfg.panel;
     let (value, min, max) = match key {
         "thickness" => (
@@ -2143,6 +2273,18 @@ fn step_option(key: &str, delta: i32) {
 
 /// A choice was picked: write the key and the word the config file uses.
 fn choose_option(key: &str, value: i32) {
+    // The Windows key choice belongs to the program, not to a bar.
+    if key == "keys.windows_key" {
+        let on = value != 0;
+        let path = config_path();
+        if let Err(e) = crate::config::set_keys_value(&path, "windows_key", &on.to_string()) {
+            note(&format!("Could not save the Windows key option: {e}"));
+        }
+        // It works now, without waiting for the file watcher.
+        crate::keys::apply(on);
+        push_values();
+        return;
+    }
     // The start with Windows switch lives in the registry, not the file.
     if key == "autostart" {
         crate::autostart::set_enabled(value != 0);
@@ -2160,6 +2302,26 @@ fn choose_option(key: &str, value: i32) {
             } else {
                 "\"never\""
             },
+        );
+        return;
+    }
+    if key == "tasks.preview" {
+        write_option(
+            "tasks",
+            "preview",
+            if value == 0 {
+                "\"tooltip\""
+            } else {
+                "\"live\""
+            },
+        );
+        return;
+    }
+    if key == "tasks.quick_launch" {
+        write_option(
+            "tasks",
+            "quick_launch",
+            if value == 0 { "false" } else { "true" },
         );
         return;
     }
@@ -2206,11 +2368,26 @@ fn choose_option(key: &str, value: i32) {
         );
         return;
     }
-    if key == "tray.style" || key == "system.style" {
-        let section = if key == "tray.style" {
-            "tray"
-        } else {
-            "system"
+    if key == "weather.refresh" {
+        let minutes = match value {
+            0 => 15,
+            2 => 60,
+            3 => 120,
+            _ => 30,
+        };
+        write_weather("refresh", &minutes.to_string());
+        return;
+    }
+    if key == "tray.style"
+        || key == "system.style"
+        || key == "volume.style"
+        || key == "weather.style"
+    {
+        let section = match key {
+            "tray.style" => "tray",
+            "system.style" => "system",
+            "weather.style" => "weather",
+            _ => "volume",
         };
         let word = match value {
             1 => "\"raised\"",
@@ -2218,6 +2395,16 @@ fn choose_option(key: &str, value: i32) {
             _ => "\"flat\"",
         };
         write_option(section, "style", word);
+        return;
+    }
+    if key == "weather.units" {
+        let word = if value == 0 {
+            "\"imperial\""
+        } else {
+            "\"metric\""
+        };
+        // The units are shared by every weather module.
+        write_weather("units", word);
         return;
     }
     if key == "clock.sunken" {
@@ -2524,6 +2711,7 @@ pub fn show_system(anchor: i32, length: i32, dpi: i32) {
     hide_menu();
     hide_tray();
     hide_tasks();
+    hide_weather();
     let scale = dpi.max(96) as f32 / 96.0;
     let w = (SYSTEM_W as f32 * scale).round() as i32;
     let h = ((SYSTEM_PAD * 2 + SYSTEM_ROWS * SYSTEM_ROW) as f32 * scale).round() as i32;
@@ -2558,6 +2746,152 @@ pub fn system_open() -> bool {
     match current_system() {
         Some(s) => s.surface.visible(),
         None => false,
+    }
+}
+
+/// Show the weather panel next to the module, which starts at `anchor` device
+/// pixels along the bar and is `length` pixels long.
+pub fn show_weather(view: crate::weather::View, anchor: i32, length: i32) {
+    let Some(w) = current_weather() else {
+        return;
+    };
+    // One panel at a time.
+    hide();
+    hide_menu();
+    hide_tray();
+    hide_tasks();
+    hide_system();
+    let dpi = (unsafe { GetDpiForWindow(w.surface.hwnd) } as i32).max(96);
+    let scale = dpi as f32 / 96.0;
+    let rows = view.days.len().clamp(1, 7) as i32;
+    let width = (WX_W as f32 * scale).round() as i32;
+    let height = ((WX_TOP + rows * WX_ROW + WX_PAD) as f32 * scale).round() as i32;
+    set_weather(view);
+    w.surface.resize(width, height, w.surface.dpi());
+    w.outside.set(0);
+    w.keep.set(keep_rect(anchor, length, dpi));
+    let (x, y) = place(anchor, width, height);
+    w.surface.show_at(x, y, width, height);
+    unsafe {
+        SetTimer(w.surface.hwnd, TIMER_WEATHER_POLL, MENU_POLL_MS, None);
+    }
+    w.surface.pump();
+}
+
+/// Put a new report in the panel. The module calls this when the weather is
+/// read again while the panel is open.
+pub fn set_weather(view: crate::weather::View) {
+    let Some(w) = current_weather() else {
+        return;
+    };
+    w.ui.set_city(view.city.into());
+    w.ui.set_code(view.code);
+    w.ui.set_temp(view.temp.into());
+    w.ui.set_summary(view.summary.into());
+    let stats: Vec<WeatherStat> = view
+        .stats
+        .iter()
+        .map(|s| WeatherStat {
+            label: s.label.clone().into(),
+            value: s.value.clone().into(),
+        })
+        .collect();
+    w.ui.set_stats(ModelRc::new(slint::VecModel::from(stats)));
+    let days: Vec<WeatherDayItem> = view
+        .days
+        .iter()
+        .map(|d| WeatherDayItem {
+            day: d.day.clone().into(),
+            code: d.code,
+            hi: d.hi.clone().into(),
+            lo: d.lo.clone().into(),
+        })
+        .collect();
+    w.ui.set_days(ModelRc::new(slint::VecModel::from(days)));
+}
+
+/// Close the weather panel.
+pub fn hide_weather() {
+    if let Some(w) = current_weather() {
+        unsafe {
+            let _ = KillTimer(w.surface.hwnd, TIMER_WEATHER_POLL);
+        }
+        w.surface.hide();
+    }
+    crate::host::request_pump();
+}
+
+/// True while the weather panel is on screen.
+pub fn weather_open() -> bool {
+    match current_weather() {
+        Some(w) => w.surface.visible(),
+        None => false,
+    }
+}
+
+/// Has the pointer been away from the panel long enough to close it?
+fn weather_pointer_left(w: &WeatherPanel) -> bool {
+    let mut cursor = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut cursor);
+    }
+    let keep = w.keep.get();
+    let on_module = cursor.x >= keep.left
+        && cursor.x <= keep.right
+        && cursor.y >= keep.top
+        && cursor.y <= keep.bottom;
+    if on_module || w.surface.cursor_near(MENU_MARGIN) {
+        w.outside.set(0);
+        return false;
+    }
+    let checks = w.outside.get().saturating_add(1);
+    w.outside.set(checks);
+    checks >= MENU_GRACE
+}
+
+unsafe extern "system" fn weather_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let Some(w) = current_weather() else {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    };
+    let surface = &w.surface;
+    match msg {
+        WM_PAINT => {
+            surface.blit();
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_SIZE => {
+            let w = (lparam.0 & 0xFFFF) as i32;
+            let h = ((lparam.0 >> 16) & 0xFFFF) as i32;
+            surface.resize(w, h, surface.dpi());
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            if wparam.0 == TIMER_WEATHER_POLL {
+                if weather_pointer_left(&w) {
+                    hide_weather();
+                }
+                return LRESULT(0);
+            }
+            surface.pump();
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let (x, y) = mouse_pos(lparam);
+            surface.pointer_moved(x, y);
+            LRESULT(0)
+        }
+        WM_RBUTTONDOWN => {
+            hide_weather();
+            LRESULT(0)
+        }
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
 
@@ -2690,6 +3024,7 @@ pub fn show_tasks(items: Vec<TaskEntry>, anchor: i32, dpi: i32) {
     hide_system();
     hide_menu();
     hide_tray();
+    hide_weather();
     let rows = items.len().min(TASKS_MAX_ROWS) as i32;
     let scale = dpi.max(96) as f32 / 96.0;
     let w = (TASKS_W as f32 * scale).round() as i32;
@@ -2903,7 +3238,37 @@ pub fn show(anchor: i32, width: i32, height: i32) {
     p.surface.resize(width, height, p.surface.dpi());
     let (x, y) = place(anchor, width, height);
     p.surface.show_at(x, y, width, height);
+    // Take the keyboard, so typing goes to the search box at once.
+    activate(p.surface.hwnd);
+    // Put the cursor in the search box, so typing starts the search.
+    p.ui.invoke_focus_search();
     p.surface.pump();
+}
+
+/// Make the popup the foreground window and give it the focus. The bar's
+/// windows never activate, so the program has no right to the foreground on
+/// its own; the input queues are joined for the call, as the shell does for
+/// its own menus.
+fn activate(hwnd: HWND) {
+    unsafe {
+        let foreground = GetForegroundWindow();
+        if foreground == hwnd {
+            let _ = SetFocus(hwnd);
+            return;
+        }
+        let target = GetWindowThreadProcessId(foreground, None);
+        let me = GetCurrentThreadId();
+        let joined = target != 0 && target != me;
+        if joined {
+            let _ = AttachThreadInput(me, target, BOOL(1));
+        }
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+        let _ = SetFocus(hwnd);
+        if joined {
+            let _ = AttachThreadInput(me, target, BOOL(0));
+        }
+    }
 }
 
 /// Show a right-click menu at the cursor, `width` x `height` device pixels.
@@ -2963,14 +3328,6 @@ pub fn set_items(pinned: Vec<AppItem>, apps: slint::ModelRc<AppItem>) {
     if let Some(p) = current() {
         p.ui.set_pinned(slint::ModelRc::new(slint::VecModel::from(pinned)));
         p.ui.set_apps(apps);
-    }
-}
-
-/// Is the list waiting for a new category name?
-pub fn naming() -> bool {
-    match current() {
-        Some(p) => p.ui.get_naming(),
-        None => false,
     }
 }
 
@@ -3485,6 +3842,8 @@ unsafe extern "system" fn popup_wnd_proc(
         WM_SETFOCUS => {
             p.focused.set(true);
             surface.active(true);
+            // Typing goes to the search box as soon as the list is up.
+            p.ui.invoke_focus_search();
             LRESULT(0)
         }
         WM_KILLFOCUS => {

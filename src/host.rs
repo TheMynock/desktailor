@@ -9,7 +9,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use slint::platform::software_renderer::{
     MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
@@ -24,7 +24,8 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, KillTimer, PostMessageW, SetTimer, UpdateLayeredWindow, ULW_ALPHA, WM_APP,
+    GetClientRect, KillTimer, LoadCursorW, PostMessageW, SetCursor, SetTimer, UpdateLayeredWindow,
+    IDC_ARROW, IDC_SIZENS, IDC_SIZEWE, ULW_ALPHA, WM_APP,
 };
 
 use crate::config::{self, BarCfg};
@@ -45,6 +46,41 @@ pub const WM_RELAYOUT: u32 = WM_APP + 4;
 static PUMP_PENDING: AtomicBool = AtomicBool::new(false);
 static ULW_LOGGED: AtomicBool = AtomicBool::new(false);
 static RELAYOUT_PENDING: AtomicBool = AtomicBool::new(false);
+/// The pointer shape a module wants over the bar: 0 arrow, 1 left-right
+/// resize, 2 up-down resize.
+static CURSOR_KIND: AtomicU8 = AtomicU8::new(0);
+
+/// Change the pointer shape over the bar.
+pub fn set_cursor_kind(kind: u8) {
+    if CURSOR_KIND.swap(kind, Ordering::Relaxed) != kind {
+        put_cursor();
+    }
+}
+
+/// Put the cursor a module asked for in place.
+fn put_cursor() {
+    let id = match CURSOR_KIND.load(Ordering::Relaxed) {
+        1 => IDC_SIZEWE,
+        2 => IDC_SIZENS,
+        _ => IDC_ARROW,
+    };
+    unsafe {
+        if let Ok(cursor) = LoadCursorW(None, id) {
+            SetCursor(cursor);
+        }
+    }
+}
+
+/// For WM_SETCURSOR: keep a module's cursor over the bar. Windows sends this
+/// message on each move and would put the arrow back otherwise. Returns true
+/// when a module wants its own shape.
+pub fn keep_cursor() -> bool {
+    if CURSOR_KIND.load(Ordering::Relaxed) == 0 {
+        return false;
+    }
+    put_cursor();
+    true
+}
 
 /// The active bar's window, for anything that needs an owner window.
 pub fn panel_hwnd() -> HWND {
@@ -253,6 +289,16 @@ impl Host {
             mem: RefCell::new(None),
             logged_len: Cell::new(-1),
         }))
+    }
+
+    /// True when this bar's layout holds a module of that kind.
+    pub fn shows(&self, kind: &str) -> bool {
+        self.cfg.borrow().shows(kind)
+    }
+
+    /// Open or close the launcher, as its own button does.
+    pub fn toggle_launcher(&self) {
+        self.ui.global::<crate::ui::LauncherState>().invoke_toggle();
     }
 
     // ------------------------------------------------------------ config ---
@@ -726,6 +772,7 @@ impl Host {
 
     pub fn pointer_exited(&self) {
         crate::tooltip::hide();
+        set_cursor_kind(0);
         // A drag that leaves the bar ends here, and keeps the place it reached.
         if let Ok(mut mods) = self.modules.try_borrow_mut() {
             crate::with_bar(self.index, || {

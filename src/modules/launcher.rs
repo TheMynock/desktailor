@@ -15,15 +15,16 @@ use windows::Win32::UI::HiDpi::GetDpiForSystem;
 
 use super::{icons, Module};
 use crate::apps::{self, App};
-use crate::config::{self, BarCfg};
+use crate::config::BarCfg;
 use crate::layout::Size;
-use crate::power;
 use crate::ui::{AppItem, LauncherState, PanelWindow};
 
 /// Row height in the open list. Must match the row height in panel.slint.
 const ROW_LOGICAL: i32 = 32;
+/// The search box across the top of the popup.
+const SEARCH_LOGICAL: i32 = 40;
 /// Title row of the popup ("Pinned" / "All apps").
-const HEADER_LOGICAL: i32 = 32;
+const HEADER_LOGICAL: i32 = 24;
 /// Space under the list.
 const PAD_LOGICAL: i32 = 12;
 /// Power buttons along the bottom of the popup.
@@ -37,14 +38,48 @@ const LIST_ICON_LOGICAL: i32 = 20;
 /// doing them all before showing the list made the first open feel slow.
 const ICONS_PER_PUMP: usize = 6;
 
-/// One row of the list: a category name, or an app (index into `visible`).
+/// One row of the list: a letter, a Start menu folder, or an app.
 #[derive(Clone)]
 enum Row {
-    /// A category name. Its apps follow when the category is open.
-    Header(String),
+    /// A letter of the alphabet: a title, not a button.
+    Letter(String),
+    /// An app at the top of the list: an index into `shown`.
     App(usize),
-    /// The row that starts a new category of your own.
-    NewCategory,
+    /// A Start menu folder: an index into `folders`.
+    Folder(usize),
+    /// An item of a folder: its folder, then its place in that folder.
+    Item(usize, usize),
+}
+
+/// The letters of the list, in order: A to Z, then the names that start with
+/// a digit or a symbol.
+const ALPHABET: [char; 27] = [
+    'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S',
+    'T', 'U', 'V', 'W', 'X', 'Y', 'Z', '#',
+];
+
+/// The letter a name sits under.
+fn initial(name: &str) -> char {
+    let first = name.chars().next().unwrap_or('#').to_ascii_uppercase();
+    if first.is_ascii_alphabetic() {
+        first
+    } else {
+        '#'
+    }
+}
+
+/// The path whose icon a row shows, if it has one.
+fn icon_path(state: &State, row: &Row) -> Option<PathBuf> {
+    match row {
+        Row::Letter(_) => None,
+        Row::App(i) => state.shown.get(*i).map(|a| a.path.clone()),
+        Row::Folder(f) => state.folders.get(*f).map(|f| f.path.clone()),
+        Row::Item(f, i) => state
+            .folders
+            .get(*f)
+            .and_then(|folder| folder.items.get(*i))
+            .map(|a| a.path.clone()),
+    }
 }
 
 #[derive(Default)]
@@ -52,27 +87,31 @@ struct State {
     /// Pinned apps from the config, resolved when the config is applied.
     pinned: Vec<App>,
     pinned_items: Vec<AppItem>,
+    /// The apps at the top of the list, hidden ones left out.
     apps: Vec<App>,
+    /// The Start menu folders, each with its items.
+    folders: Vec<apps::Folder>,
     /// The apps the list shows now: `apps`, kept to the search text.
-    visible: Vec<App>,
+    shown: Vec<App>,
     /// The list model, kept so rows can be filled without resetting the
     /// scroll position.
     apps_model: Option<Rc<VecModel<AppItem>>>,
     app_items: Vec<AppItem>,
-    /// The rows of the list: category names and apps, in the order shown.
+    /// The rows of the list: letters, folders and apps, in the order shown.
     rows: Vec<Row>,
     /// Row indices in `rows` that still need an icon.
     pending_icons: Vec<usize>,
     /// Search text from the list's search box.
     query: String,
-    /// The category names of your own, from the config.
-    custom: Vec<String>,
-    /// Where you put an app: (app title, category name), from the config.
-    moves: Vec<(String, String)>,
-    /// The category rows that are open, by lower-case name.
+    /// The folders that are open, by lower-case name.
     expanded: HashSet<String>,
-    /// The row for a new category was clicked and is waiting for a name.
-    naming: bool,
+    /// The letters down the right edge of the list, and the row of each.
+    letters: Vec<String>,
+    letter_rows: Vec<i32>,
+    /// Results of the Windows search for settings, files and folders.
+    hits: Vec<crate::search::Hit>,
+    /// Goes up with every search, so an old answer is dropped.
+    search_seq: u64,
     icons: HashMap<PathBuf, Image>,
     open: bool,
     max_rows: i32,
@@ -122,9 +161,9 @@ fn make_items(state: &mut State, apps: &[App], px: i32) -> Vec<AppItem> {
             title: app.title.clone().into(),
             icon: icon_for(&mut state.icons, &app.path, px),
             header: false,
+            folder: false,
             expanded: false,
             indented: false,
-            create: false,
         })
         .collect()
 }
@@ -138,7 +177,9 @@ fn popup_size(state: &State) -> (i32, i32) {
 
     let mut width = (POPUP_W_LOGICAL as f32 * scale) as i32;
     let mut height =
-        ((HEADER_LOGICAL + rows * ROW_LOGICAL + POWER_LOGICAL + PAD_LOGICAL) as f32 * scale) as i32;
+        ((SEARCH_LOGICAL + HEADER_LOGICAL + rows * ROW_LOGICAL + POWER_LOGICAL + PAD_LOGICAL)
+            as f32
+            * scale) as i32;
     width = width.min(mon.right - mon.left - 16);
     height = height.min(mon.bottom - mon.top - 96);
     (width, height)
@@ -157,118 +198,188 @@ pub fn apps_for_settings() -> Option<Vec<App>> {
 
 /// Read the Start menu and build the list model, once.
 fn prepare(state: &Rc<RefCell<State>>) {
-    let loaded = {
-        let mut st = state.borrow_mut();
-        if st.apps.is_empty() {
-            st.apps = apps::all_apps();
+    if state.borrow().apps.is_empty() {
+        let list = apps::list();
+        // The settings window lists every app, the folder items too.
+        let mut all = list.apps.clone();
+        for folder in &list.folders {
+            all.extend(folder.items.iter().cloned());
         }
-        st.apps.clone()
-    };
-    LIVE_APPS.with(|apps| *apps.borrow_mut() = Some(loaded));
+        all.sort_by_key(|a| a.title.to_lowercase());
+        LIVE_APPS.with(|apps| *apps.borrow_mut() = Some(all));
+        let mut st = state.borrow_mut();
+        st.apps = list.apps;
+        st.folders = list.folders;
+    }
     filter_apps(state);
 }
 
-/// The category of an app: where you put it, or the best guess.
-fn category_of(state: &State, app: &App) -> String {
-    for (title, category) in &state.moves {
-        if title.eq_ignore_ascii_case(&app.title) {
-            return category.clone();
-        }
-    }
-    apps::category(app).title().to_string()
-}
-
-/// Build the list from the search text and the open categories. With no search
-/// text the list is the category names only; a search shows a flat list of the
-/// apps that match.
+/// Build the rows from the search text. With no search text the rows are the
+/// letters A–Z, the apps, and the Start menu folders, which open to show
+/// their items. A search shows one flat list of the apps that match.
 fn filter_apps(state: &Rc<RefCell<State>>) {
     let mut st = state.borrow_mut();
     let query = st.query.trim().to_lowercase();
-    // The category of every app, before a search drops any of them.
-    let all: Vec<(App, String)> = {
-        let fixed: &State = &st;
-        st.apps
-            .iter()
-            .map(|app| (app.clone(), category_of(fixed, app)))
-            .collect()
-    };
-    // "Hidden" apps show in no list, not even a search: to see them again, move
-    // them with "Move to...".
-    let picked: Vec<(App, String)> = all
-        .into_iter()
-        .filter(|(app, category)| {
-            query.is_empty()
-                || (!category.eq_ignore_ascii_case(apps::HIDDEN)
-                    && app.title.to_lowercase().contains(&query))
-        })
-        .collect();
-    st.visible = picked.iter().map(|(app, _)| app.clone()).collect();
-    let categories: Vec<String> = picked.into_iter().map(|(_, category)| category).collect();
+    let mut rows: Vec<Row> = Vec::new();
 
-    let mut rows: Vec<Row> = Vec::with_capacity(st.visible.len() + 8);
     if query.is_empty() {
-        for name in apps::group_names(&st.custom) {
-            let here: Vec<usize> = categories
-                .iter()
-                .enumerate()
-                .filter(|(_, category)| category.eq_ignore_ascii_case(&name))
-                .map(|(i, _)| i)
-                .collect();
-            if here.is_empty() {
+        let apps = st.apps.clone();
+        let folders = st.folders.clone();
+        st.shown = apps.clone();
+        for letter in ALPHABET {
+            let mut entries: Vec<(String, Row)> = Vec::new();
+            for (i, app) in apps.iter().enumerate() {
+                if initial(&app.title) == letter {
+                    entries.push((app.title.to_lowercase(), Row::App(i)));
+                }
+            }
+            for (fi, folder) in folders.iter().enumerate() {
+                if initial(&folder.name) == letter {
+                    entries.push((folder.name.to_lowercase(), Row::Folder(fi)));
+                }
+            }
+            if entries.is_empty() {
                 continue;
             }
-            rows.push(Row::Header(name.clone()));
-            if st.expanded.contains(&name.to_lowercase()) {
-                rows.extend(here.into_iter().map(Row::App));
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            rows.push(Row::Letter(letter.to_string()));
+            for (_, row) in entries {
+                if let Row::Folder(fi) = row {
+                    rows.push(Row::Folder(fi));
+                    if st.expanded.contains(&folders[fi].name.to_lowercase()) {
+                        rows.extend((0..folders[fi].items.len()).map(|ii| Row::Item(fi, ii)));
+                    }
+                } else {
+                    rows.push(row);
+                }
             }
         }
-        rows.push(Row::NewCategory);
     } else {
-        rows.extend((0..st.visible.len()).map(Row::App));
+        let mut found: Vec<App> = st
+            .apps
+            .iter()
+            .filter(|a| a.title.to_lowercase().contains(&query))
+            .cloned()
+            .collect();
+        for folder in &st.folders {
+            found.extend(
+                folder
+                    .items
+                    .iter()
+                    .filter(|a| a.title.to_lowercase().contains(&query))
+                    .cloned(),
+            );
+        }
+        found.sort_by_key(|a| a.title.to_lowercase());
+        found.dedup_by_key(|a| a.title.to_lowercase());
+
+        // The Windows search results: settings first, then files and folders.
+        let hits = st.hits.clone();
+        let to_app = |hit: &crate::search::Hit| App {
+            title: hit.title.clone(),
+            path: hit.target.clone(),
+            hidden: false,
+        };
+        let settings: Vec<App> = hits
+            .iter()
+            .filter(|h| h.kind == crate::search::Kind::Setting)
+            .map(&to_app)
+            .collect();
+        let files: Vec<App> = hits
+            .iter()
+            .filter(|h| h.kind == crate::search::Kind::File)
+            .map(&to_app)
+            .collect();
+
+        // One flat list in sections: apps, settings, files and folders.
+        st.shown = found.clone();
+        st.shown.extend(settings.iter().cloned());
+        st.shown.extend(files.iter().cloned());
+        if !found.is_empty() {
+            rows.push(Row::Letter("Apps".to_string()));
+            rows.extend((0..found.len()).map(Row::App));
+        }
+        if !settings.is_empty() {
+            let start = found.len();
+            rows.push(Row::Letter("Settings".to_string()));
+            rows.extend((0..settings.len()).map(|i| Row::App(start + i)));
+        }
+        if !files.is_empty() {
+            let start = found.len() + settings.len();
+            rows.push(Row::Letter("Files and folders".to_string()));
+            rows.extend((0..files.len()).map(|i| Row::App(start + i)));
+        }
     }
 
-    let visible = &st.visible;
-    let expanded = &st.expanded;
-    let grouped = query.is_empty();
+    // The alphabet index only sits beside the full A–Z list.
+    let (letters, letter_rows) = if query.is_empty() {
+        rows.iter()
+            .enumerate()
+            .filter_map(|(i, row)| match row {
+                Row::Letter(text) => Some((text.clone(), i as i32)),
+                _ => None,
+            })
+            .unzip()
+    } else {
+        (Vec::new(), Vec::new())
+    };
+
     let items: Vec<AppItem> = rows
         .iter()
         .map(|row| match row {
-            Row::Header(name) => AppItem {
-                title: name.as_str().into(),
+            Row::Letter(text) => AppItem {
+                title: text.as_str().into(),
                 icon: Image::default(),
                 header: true,
-                expanded: expanded.contains(&name.to_lowercase()),
-                indented: false,
-                create: false,
-            },
-            Row::NewCategory => AppItem {
-                title: "New category...".into(),
-                icon: Image::default(),
-                header: true,
+                folder: false,
                 expanded: false,
                 indented: false,
-                create: true,
             },
-            Row::App(i) => AppItem {
-                title: visible[*i].title.clone().into(),
-                icon: st.icons.get(&visible[*i].path).cloned().unwrap_or_default(),
-                header: false,
-                expanded: false,
-                indented: grouped,
-                create: false,
-            },
+            Row::App(i) => {
+                let app = &st.shown[*i];
+                AppItem {
+                    title: app.title.as_str().into(),
+                    icon: st.icons.get(&app.path).cloned().unwrap_or_default(),
+                    header: false,
+                    folder: false,
+                    expanded: false,
+                    indented: false,
+                }
+            }
+            Row::Folder(fi) => {
+                let folder = &st.folders[*fi];
+                AppItem {
+                    title: folder.name.as_str().into(),
+                    icon: st.icons.get(&folder.path).cloned().unwrap_or_default(),
+                    header: false,
+                    folder: true,
+                    expanded: st.expanded.contains(&folder.name.to_lowercase()),
+                    indented: false,
+                }
+            }
+            Row::Item(fi, ii) => {
+                let app = &st.folders[*fi].items[*ii];
+                AppItem {
+                    title: app.title.as_str().into(),
+                    icon: st.icons.get(&app.path).cloned().unwrap_or_default(),
+                    header: false,
+                    folder: false,
+                    expanded: false,
+                    indented: true,
+                }
+            }
         })
         .collect();
     let pending: Vec<usize> = rows
         .iter()
         .enumerate()
-        .filter_map(|(r, row)| match row {
-            Row::App(i) if !st.icons.contains_key(&visible[*i].path) => Some(r),
-            _ => None,
-        })
+        .filter(|(_, row)| icon_path(&st, row).is_some_and(|path| !st.icons.contains_key(&path)))
+        .map(|(r, _)| r)
         .rev()
         .collect();
 
+    st.letters = letters;
+    st.letter_rows = letter_rows;
     st.app_items = items;
     st.rows = rows;
     st.pending_icons = pending;
@@ -281,17 +392,13 @@ fn load_icons(state: &Rc<RefCell<State>>, budget: usize) -> usize {
     for _ in 0..budget {
         let next = {
             let mut st = state.borrow_mut();
-            st.pending_icons
-                .pop()
-                .and_then(|row| match st.rows.get(row) {
-                    Some(Row::App(i)) => st
-                        .visible
-                        .get(*i)
-                        .map(|a| (row, a.title.clone(), a.path.clone())),
-                    _ => None,
-                })
+            let row = st.pending_icons.pop();
+            row.and_then(|row| {
+                let path = icon_path(&st, st.rows.get(row)?)?;
+                Some((row, path))
+            })
         };
-        let Some((row, title, path)) = next else {
+        let Some((row, path)) = next else {
             break;
         };
 
@@ -299,25 +406,15 @@ fn load_icons(state: &Rc<RefCell<State>>, budget: usize) -> usize {
             let mut st = state.borrow_mut();
             icon_for(&mut st.icons, &path, icon_px(LIST_ICON_LOGICAL))
         };
-        let model = {
+        let (model, item) = {
             let mut st = state.borrow_mut();
             if let Some(item) = st.app_items.get_mut(row) {
-                item.icon = image.clone();
+                item.icon = image;
             }
-            st.apps_model.clone()
+            (st.apps_model.clone(), st.app_items.get(row).cloned())
         };
-        if let Some(model) = model {
-            model.set_row_data(
-                row,
-                AppItem {
-                    title: title.into(),
-                    icon: image,
-                    header: false,
-                    expanded: false,
-                    indented: true,
-                    create: false,
-                },
-            );
+        if let (Some(model), Some(item)) = (model, item) {
+            model.set_row_data(row, item);
         }
         loaded += 1;
     }
@@ -328,19 +425,39 @@ fn load_icons(state: &Rc<RefCell<State>>, budget: usize) -> usize {
     loaded
 }
 
-/// The app on a list row, if that row is an app and not a category name.
+/// The app on a list row: an app at the top, or an item of a folder.
 fn app_at(state: &Rc<RefCell<State>>, row: i32) -> Option<App> {
     let st = state.borrow();
-    match st.rows.get(row as usize) {
-        Some(Row::App(i)) => st.visible.get(*i).cloned(),
+    match st.rows.get(row as usize)? {
+        Row::App(i) => st.shown.get(*i).cloned(),
+        Row::Item(f, i) => st
+            .folders
+            .get(*f)
+            .and_then(|folder| folder.items.get(*i))
+            .cloned(),
         _ => None,
     }
+}
+
+/// Put the alphabet index into the popup: the letters present in the list,
+/// and the row of each.
+fn push_letters(state: &Rc<RefCell<State>>) {
+    let (letters, rows) = {
+        let st = state.borrow();
+        (st.letters.clone(), st.letter_rows.clone())
+    };
+    crate::popup::with_ui(|popup| {
+        let labels: Vec<slint::SharedString> = letters.iter().map(|l| l.as_str().into()).collect();
+        popup.set_letters(ModelRc::new(VecModel::from(labels)));
+        popup.set_letter_rows(ModelRc::new(VecModel::from(rows)));
+    });
 }
 
 /// Build the list again and put it in the popup. The window keeps its size;
 /// the list shrinks and scrolls inside it.
 fn update_list(state: &Rc<RefCell<State>>) {
     filter_apps(state);
+    push_letters(state);
     let (model, pinned) = {
         let st = state.borrow();
         (st.apps_model.clone(), st.pinned_items.clone())
@@ -358,19 +475,15 @@ fn open_list(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
     // half-typed category name.
     {
         let mut st = state.borrow_mut();
-        // Every open starts fresh: no search text, no half-typed name, and no
-        // category left open.
-        let reset = !st.query.is_empty() || st.naming || !st.expanded.is_empty();
+        // Every open starts fresh: no search text, and no folder left open.
+        let reset = !st.query.is_empty() || !st.expanded.is_empty();
         st.query.clear();
-        st.naming = false;
         st.expanded.clear();
+        st.hits.clear();
+        st.search_seq = st.search_seq.wrapping_add(1);
         drop(st);
         if reset {
-            crate::popup::with_ui(|popup| {
-                popup.set_query("".into());
-                popup.set_new_name("".into());
-                popup.set_naming(false);
-            });
+            crate::popup::with_ui(|popup| popup.set_query("".into()));
         }
     }
     prepare(state);
@@ -411,6 +524,7 @@ fn show_list(state: &Rc<RefCell<State>>) {
         return;
     };
     crate::popup::set_items(pinned_items, ModelRc::from(model));
+    push_letters(state);
     crate::popup::show(anchor, width, height);
 }
 
@@ -472,137 +586,55 @@ fn wire_popup(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
         });
     });
 
-    // Right click on a category name: a small menu with "Delete category", for
-    // the categories you made. A built-in category has no such menu.
-    let local = state.clone();
-    crate::popup::with_ui(|popup| {
-        popup.on_context_category(move |row| {
-            let name = {
-                let st = local.borrow();
-                match st.rows.get(row as usize) {
-                    Some(Row::Header(name)) => Some(name.clone()),
-                    _ => None,
-                }
-            };
-            let Some(name) = name else {
-                return;
-            };
-            let mine = local
-                .borrow()
-                .custom
-                .iter()
-                .any(|c| c.eq_ignore_ascii_case(&name));
-            if mine {
-                crate::menu::show_category(name);
-            }
-        });
-    });
-
-    // Search: keep the apps whose name matches. The window does not resize.
+    // Search: keep the apps whose name matches, and ask the Windows search
+    // for settings, files and folders. The window does not resize.
     let local = state.clone();
     crate::popup::with_ui(|popup| {
         popup.on_search_changed(move |text| {
-            local.borrow_mut().query = text.to_string();
+            let seq = {
+                let mut st = local.borrow_mut();
+                st.query = text.to_string();
+                st.hits.clear();
+                st.search_seq = st.search_seq.wrapping_add(1);
+                st.search_seq
+            };
+            crate::search::submit(seq, text.to_string());
             update_list(&local);
             crate::host::request_pump();
         });
     });
 
-    // A category row opens or closes its apps. The last row starts a new
-    // category.
+    // A folder row opens or closes its items.
     let local = state.clone();
     crate::popup::with_ui(|popup| {
-        popup.on_toggle_category(move |row| {
-            let clicked = {
+        popup.on_toggle_folder(move |row| {
+            let folder = {
                 let st = local.borrow();
-                st.rows.get(row as usize).cloned()
-            };
-            match clicked {
-                Some(Row::Header(name)) => {
-                    let key = name.to_lowercase();
-                    let mut st = local.borrow_mut();
-                    if !st.expanded.remove(&key) {
-                        st.expanded.insert(key);
-                    }
-                    drop(st);
-                    update_list(&local);
-                    crate::host::request_pump();
+                match st.rows.get(row as usize) {
+                    Some(Row::Folder(fi)) => st.folders.get(*fi).map(|f| f.name.clone()),
+                    _ => None,
                 }
-                Some(Row::NewCategory) => {
-                    local.borrow_mut().naming = true;
-                    crate::popup::with_ui(|popup| {
-                        popup.set_new_name("".into());
-                        popup.set_naming(true);
-                    });
-                    update_list(&local);
-                    crate::host::request_pump();
-                }
-                _ => {}
-            }
-        });
-    });
-
-    // The name for the new category was typed and Enter was pressed.
-    let local = state.clone();
-    crate::popup::with_ui(|popup| {
-        popup.on_new_category(move |name| {
-            add_category(&local, name.as_str());
-        });
-    });
-
-    // Power buttons along the bottom.
-    let weak = panel;
-    crate::popup::with_ui(|popup| {
-        popup.on_power(move |index| {
-            let action = match index {
-                0 => power::Power::LogOut,
-                1 => power::Power::Sleep,
-                2 => power::Power::Restart,
-                _ => power::Power::ShutDown,
             };
-            finish(&weak);
-            if let Err(e) = power::run(action) {
-                eprintln!("power: {e}");
+            let Some(name) = folder else {
+                return;
+            };
+            let key = name.to_lowercase();
+            let mut st = local.borrow_mut();
+            if !st.expanded.remove(&key) {
+                st.expanded.insert(key);
             }
+            drop(st);
+            update_list(&local);
+            crate::host::request_pump();
         });
     });
-}
 
-/// Add a category of your own, open it, and save it in the config.
-fn add_category(state: &Rc<RefCell<State>>, name: &str) {
-    let name = name.trim();
-    if name.is_empty() {
-        return;
-    }
-    // "Hidden" belongs to the list, not to you.
-    if name.eq_ignore_ascii_case(apps::HIDDEN) {
-        let mut st = state.borrow_mut();
-        st.naming = false;
-        drop(st);
-        update_list(state);
-        crate::host::request_pump();
-        return;
-    }
-    let cfg = crate::current_bar();
-    let mut list = cfg.launcher.categories.clone();
-    if !list.iter().any(|c| c.eq_ignore_ascii_case(name)) {
-        list.push(name.to_string());
-    }
-    let path = config::config_path();
-    // The launcher's lists are shared by every bar.
-    if let Err(e) = config::set_launcher_list(&path, "categories", &list) {
-        eprintln!("could not save the new category: {e}");
-    }
-    {
-        let mut st = state.borrow_mut();
-        st.naming = false;
-        st.custom = list;
-        st.expanded.insert(name.to_lowercase());
-    }
-    // The name row itself goes away in `poll`: taking it away inside its own
-    // key callback would pull it from under Slint.
-    update_list(state);
-    crate::host::request_pump();
+    // Power at the bottom: a menu with the actions and lock. The list stays
+    // open under it, as the Start menu does; the list's own close rule waits
+    // while a menu is up, and the menu's close rule then checks the pointer.
+    crate::popup::with_ui(|popup| {
+        popup.on_power_menu(crate::menu::show_power);
+    });
 }
 
 /// Show the right-click menu for one launcher app.
@@ -683,17 +715,6 @@ impl Module for LauncherModule {
         let mut st = self.state.borrow_mut();
         st.cfg = cfg.clone();
         st.max_rows = cfg.launcher.max_rows;
-        st.custom = cfg.launcher.categories.clone();
-        // A move only counts when its category still exists. A category you
-        // deleted, or a name you edited by hand, would hide the app.
-        let known = apps::move_names(&st.custom);
-        st.moves = cfg
-            .launcher
-            .moves
-            .iter()
-            .filter_map(|entry| apps::parse_move(entry))
-            .filter(|(_, category)| known.iter().any(|name| name.eq_ignore_ascii_case(category)))
-            .collect();
         read_pinned(&mut st);
         let pinned = st.pinned.clone();
         st.pinned_items = make_items(&mut st, &pinned, icon_px(PINNED_ICON_LOGICAL));
@@ -714,8 +735,17 @@ impl Module for LauncherModule {
             }
         });
 
+        // Right click on the button: the Windows Start menu, since the panel
+        // has none of its own.
+        ui.global::<LauncherState>()
+            .on_start_menu(crate::keys::show_start_menu);
+
         wire_popup(&self.state, ui);
         crate::menu::wire();
+
+        // Start the Windows search thread now, so its settings list is ready
+        // before the first search.
+        crate::search::start();
 
         // Read the Start menu now and fill the icons while the bar is idle, so
         // the first open has nothing to wait for.
@@ -728,20 +758,48 @@ impl Module for LauncherModule {
     }
 
     fn poll(&mut self, ui: &PanelWindow) {
+        // An answer from the Windows search: show it if the text has not
+        // changed since the search was sent.
+        if let Some((seq, hits)) = crate::search::take() {
+            let apply = {
+                let mut st = self.state.borrow_mut();
+                if seq != st.search_seq {
+                    false
+                } else {
+                    // Settings pages all show the Settings app's own icon.
+                    let px = icon_px(LIST_ICON_LOGICAL);
+                    let exe = std::env::var_os("windir")
+                        .map(|w| {
+                            Path::new(&w)
+                                .join("ImmersiveControlPanel")
+                                .join("SystemSettings.exe")
+                        })
+                        .unwrap_or_else(|| {
+                            PathBuf::from(r"C:\Windows\ImmersiveControlPanel\SystemSettings.exe")
+                        });
+                    for hit in &hits {
+                        if hit.kind == crate::search::Kind::Setting
+                            && !st.icons.contains_key(&hit.target)
+                        {
+                            let icon = icon_for(&mut st.icons, &exe, px);
+                            st.icons.insert(hit.target.clone(), icon);
+                        }
+                    }
+                    st.hits = hits;
+                    true
+                }
+            };
+            if apply {
+                update_list(&self.state);
+                crate::host::request_pump();
+            }
+        }
         // The popup closes itself when the pointer leaves; keep our flag and
         // the button highlight in step with it.
         let open = crate::popup::is_open();
         if self.state.borrow().open != open {
             self.state.borrow_mut().open = open;
             ui.global::<LauncherState>().set_open(open);
-        }
-        // A typed category name was taken: hide the name row here, not inside
-        // its own key callback.
-        if !self.state.borrow().naming && crate::popup::naming() {
-            crate::popup::with_ui(|popup| {
-                popup.set_naming(false);
-                popup.set_new_name("".into());
-            });
         }
         if self.state.borrow().pending_icons.is_empty() {
             return;
@@ -752,5 +810,21 @@ impl Module for LauncherModule {
         if !self.state.borrow().pending_icons.is_empty() {
             crate::host::request_pump();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_go_under_their_letter() {
+        assert_eq!(initial("Steam"), 'S');
+        assert_eq!(initial("steam"), 'S');
+        assert_eq!(initial("7-Zip"), '#');
+        assert_eq!(initial(""), '#');
+        // The list ends with the names that have no letter.
+        assert_eq!(ALPHABET.len(), 27);
+        assert_eq!(ALPHABET.last(), Some(&'#'));
     }
 }
