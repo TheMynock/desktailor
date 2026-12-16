@@ -894,31 +894,6 @@ impl Default for WeatherSharedCfg {
     }
 }
 
-/// The system monitor module: which parts show on the bar and in the panel.
-#[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
-#[serde(default)]
-pub struct MonitorCfg {
-    pub cpu: bool,
-    pub memory: bool,
-    pub disk: bool,
-    pub network: bool,
-    pub gpu: bool,
-    pub battery: bool,
-}
-
-impl Default for MonitorCfg {
-    fn default() -> Self {
-        MonitorCfg {
-            cpu: true,
-            memory: true,
-            disk: false,
-            network: false,
-            gpu: false,
-            battery: true,
-        }
-    }
-}
-
 /// The keys that open the panel's own windows, from the top-level `[keys]`
 /// table.
 #[derive(Deserialize, Clone, Debug)]
@@ -951,7 +926,7 @@ pub struct BarCfg {
     pub media: MediaCfg,
     pub volume: VolumeCfg,
     pub weather: WeatherCfg,
-    pub monitor: MonitorCfg,
+    pub monitor: crate::monitor::Parts,
 }
 
 impl BarCfg {

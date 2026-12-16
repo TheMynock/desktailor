@@ -9,6 +9,8 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use serde::Deserialize;
+
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::FILETIME;
 use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2};
@@ -23,7 +25,8 @@ use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTAT
 use windows::Win32::System::Threading::GetSystemTimes;
 
 /// Which parts of the monitor are turned on for a bar.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(default)]
 pub struct Parts {
     pub cpu: bool,
     pub memory: bool,
@@ -61,14 +64,24 @@ pub struct Battery {
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
     pub cpu: Option<f32>,
+    /// The use of each CPU core, in core order.
+    pub cores: Vec<f32>,
     pub mem_used: u64,
     pub mem_total: u64,
+    /// Physical memory free for use now.
+    pub mem_avail: u64,
+    /// Page file use and size.
+    pub page_used: u64,
+    pub page_total: u64,
     pub disk_used: u64,
     pub disk_total: u64,
     pub disk_free: u64,
     /// Bytes per second, from the delta between two reads.
     pub net_down: f64,
     pub net_up: f64,
+    /// Bytes received and sent since the last start of Windows.
+    pub net_rx_total: u64,
+    pub net_tx_total: u64,
     pub gpu: Option<f32>,
     pub gpu_memory: Option<u64>,
     pub battery: Option<Battery>,
@@ -79,6 +92,7 @@ struct Collector {
     snapshot: Snapshot,
     last: Option<Instant>,
     prev_cpu: Option<(u64, u64, u64)>,
+    prev_cores: Vec<(i64, i64, i64)>,
     prev_net: Option<(u64, u64, Instant)>,
     gpu: Option<GpuCounters>,
     gpu_checked: bool,
@@ -93,6 +107,7 @@ pub fn sample() -> Snapshot {
         snapshot: Snapshot::default(),
         last: None,
         prev_cpu: None,
+        prev_cores: Vec::new(),
         prev_net: None,
         gpu: None,
         gpu_checked: false,
@@ -111,7 +126,8 @@ pub fn sample() -> Snapshot {
 impl Collector {
     fn read(&mut self) -> Snapshot {
         let cpu = self.read_cpu();
-        let (mem_used, mem_total) = read_memory();
+        let cores = self.read_cores();
+        let (mem_used, mem_total, mem_avail, page_used, page_total) = read_memory();
         let (disk_used, disk_total, disk_free) = read_disk();
         let net = read_net_totals();
         let now = Instant::now();
@@ -136,19 +152,70 @@ impl Collector {
             Some(counters) => counters.read(),
             None => (None, None),
         };
+        let (net_rx_total, net_tx_total) = net.unwrap_or((0, 0));
         Snapshot {
             cpu,
+            cores,
             mem_used,
             mem_total,
+            mem_avail,
+            page_used,
+            page_total,
             disk_used,
             disk_total,
             disk_free,
             net_down,
             net_up,
+            net_rx_total,
+            net_tx_total,
             gpu,
             gpu_memory,
             battery: read_battery(),
         }
+    }
+
+    /// The use of each CPU core, from the change in its times since the last
+    /// read.
+    fn read_cores(&mut self) -> Vec<f32> {
+        let mut buf = vec![CoreTimes::default(); 256];
+        let mut bytes = 0u32;
+        let status = unsafe {
+            NtQuerySystemInformation(
+                8,
+                buf.as_mut_ptr().cast(),
+                (buf.len() * std::mem::size_of::<CoreTimes>()) as u32,
+                &mut bytes,
+            )
+        };
+        if status != 0 {
+            self.prev_cores.clear();
+            return Vec::new();
+        }
+        let count = (bytes as usize / std::mem::size_of::<CoreTimes>()).min(buf.len());
+        let mut out = Vec::with_capacity(count);
+        let mut prev = Vec::with_capacity(count);
+        for (i, core) in buf.iter().take(count).enumerate() {
+            let (idle, kernel, user) = (core.idle, core.kernel, core.user);
+            let value = match self.prev_cores.get(i) {
+                Some(&(prev_idle, prev_kernel, prev_user)) => {
+                    let d_idle = idle.saturating_sub(prev_idle);
+                    let d_kernel = kernel.saturating_sub(prev_kernel);
+                    let d_user = user.saturating_sub(prev_user);
+                    let total = d_kernel.saturating_add(d_user);
+                    if total == 0 {
+                        0.0
+                    } else {
+                        let busy = total.saturating_sub(d_idle);
+                        ((busy as f64 / total as f64) * 100.0).clamp(0.0, 100.0) as f32
+                    }
+                }
+                None => 0.0,
+            };
+            out.push(value);
+            prev.push((idle, kernel, user));
+        }
+        self.prev_cores = prev;
+        out
     }
 
     fn read_cpu(&mut self) -> Option<f32> {
@@ -184,7 +251,7 @@ impl Collector {
     }
 }
 
-fn read_memory() -> (u64, u64) {
+fn read_memory() -> (u64, u64, u64, u64, u64) {
     unsafe {
         let mut status = MEMORYSTATUSEX {
             dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
@@ -194,11 +261,38 @@ fn read_memory() -> (u64, u64) {
             (
                 status.ullTotalPhys.saturating_sub(status.ullAvailPhys),
                 status.ullTotalPhys,
+                status.ullAvailPhys,
+                status
+                    .ullTotalPageFile
+                    .saturating_sub(status.ullAvailPageFile),
+                status.ullTotalPageFile,
             )
         } else {
-            (0, 0)
+            (0, 0, 0, 0, 0)
         }
     }
+}
+
+/// The times of one CPU core, as Windows stores them.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct CoreTimes {
+    idle: i64,
+    kernel: i64,
+    user: i64,
+    dpc: i64,
+    interrupt: i64,
+    interrupt_count: u32,
+}
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn NtQuerySystemInformation(
+        class: u32,
+        info: *mut std::ffi::c_void,
+        len: u32,
+        ret: *mut u32,
+    ) -> i32;
 }
 
 fn read_disk() -> (u64, u64, u64) {
@@ -683,6 +777,17 @@ pub fn detail_rows(parts: Parts, snapshot: &Snapshot) -> Vec<(String, String)> {
                     format_size(snapshot.mem_total)
                 ),
             );
+            push("Available", format_size(snapshot.mem_avail));
+            if snapshot.page_total > 0 {
+                push(
+                    "Page file",
+                    format!(
+                        "{} / {}",
+                        format_size(snapshot.page_used),
+                        format_size(snapshot.page_total)
+                    ),
+                );
+            }
         } else {
             push("Memory", "Not available".to_string());
         }
@@ -708,6 +813,8 @@ pub fn detail_rows(parts: Parts, snapshot: &Snapshot) -> Vec<(String, String)> {
     if parts.network {
         push("Download", format_speed(snapshot.net_down));
         push("Upload", format_speed(snapshot.net_up));
+        push("Downloaded", format_size(snapshot.net_rx_total));
+        push("Uploaded", format_size(snapshot.net_tx_total));
     }
     if parts.gpu {
         push(
@@ -753,6 +860,24 @@ pub fn detail_rows(parts: Parts, snapshot: &Snapshot) -> Vec<(String, String)> {
         rows.push(("Monitor".to_string(), "No items turned on".to_string()));
     }
     rows
+}
+
+/// One cell for each CPU core: its number and its use.
+pub fn detail_cores(parts: Parts, snapshot: &Snapshot) -> Vec<(String, String)> {
+    if !parts.cpu || snapshot.cores.is_empty() {
+        return Vec::new();
+    }
+    snapshot
+        .cores
+        .iter()
+        .enumerate()
+        .map(|(i, value)| {
+            (
+                format!("Core {}", i + 1),
+                format!("{}%", value.round().clamp(0.0, 100.0) as i32),
+            )
+        })
+        .collect()
 }
 
 fn percent(used: u64, total: u64) -> i32 {
@@ -830,13 +955,19 @@ mod tests {
     fn snapshot() -> Snapshot {
         Snapshot {
             cpu: Some(12.4),
+            cores: vec![10.0, 20.0],
             mem_used: 8 * 1024 * 1024 * 1024,
             mem_total: 16 * 1024 * 1024 * 1024,
+            mem_avail: 8 * 1024 * 1024 * 1024,
+            page_used: 3 * 1024 * 1024 * 1024,
+            page_total: 12 * 1024 * 1024 * 1024,
             disk_used: 250_000_000_000,
             disk_total: 500_000_000_000,
             disk_free: 250_000_000_000,
             net_down: 1_250_000.0,
             net_up: 80_000.0,
+            net_rx_total: 4 * 1024 * 1024 * 1024,
+            net_tx_total: 512 * 1024 * 1024,
             gpu: Some(33.0),
             gpu_memory: Some(2 * 1024 * 1024 * 1024),
             battery: Some(Battery {
@@ -950,8 +1081,16 @@ mod tests {
         let rows = detail_rows(parts, &snap);
         assert!(rows.contains(&("CPU use".to_string(), "12%".to_string())));
         assert!(rows.contains(&("Memory".to_string(), "8.0 GB / 16.0 GB".to_string())));
+        assert!(rows.contains(&("Available".to_string(), "8.0 GB".to_string())));
+        assert!(rows.contains(&("Page file".to_string(), "3.0 GB / 12.0 GB".to_string())));
         assert!(rows.contains(&("Download".to_string(), "1.2 MB/s".to_string())));
         assert!(rows.contains(&("Upload".to_string(), "80.0 KB/s".to_string())));
+        assert!(rows.contains(&("Downloaded".to_string(), "4.0 GB".to_string())));
+        assert!(rows.contains(&("Uploaded".to_string(), "512 MB".to_string())));
+        let cores = detail_cores(parts, &snap);
+        assert_eq!(cores.len(), 2);
+        assert_eq!(cores[0], ("Core 1".to_string(), "10%".to_string()));
+        assert_eq!(cores[1], ("Core 2".to_string(), "20%".to_string()));
         assert!(rows.contains(&("GPU memory".to_string(), "2.0 GB".to_string())));
         assert!(rows.contains(&("Power".to_string(), "Charging".to_string())));
     }

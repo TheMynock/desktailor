@@ -1,7 +1,7 @@
 //! Media: previous, play/pause and next buttons for the bar's own music
 //! player, and the window of its playlist.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver};
@@ -20,15 +20,10 @@ const COVER_PX: u32 = 128;
 struct State {
     /// The player's version when this module last read it.
     seen: u64,
+    /// The cover of the current song, read on a worker thread.
+    cover: CoverLoader,
     /// Where the module sits on the bar, in device pixels along its main
     /// axis. The playlist opens beside it.
-    anchor: Rc<Cell<i32>>,
-    /// The song whose cover is on the bar now.
-    cover_path: Option<PathBuf>,
-    cover: Option<Image>,
-    /// A cover being read on a worker thread: the song and the result.
-    cover_job: Option<(PathBuf, Receiver<Option<Vec<u8>>>)>,
-    /// Where the module sits on the bar, in device pixels.
     slot_offset: i32,
     slot_length: i32,
 }
@@ -43,10 +38,7 @@ impl MediaModule {
         MediaModule {
             state: Rc::new(RefCell::new(State {
                 seen: u64::MAX,
-                anchor: Rc::new(Cell::new(0)),
-                cover_path: None,
-                cover: None,
-                cover_job: None,
+                cover: CoverLoader::new(COVER_PX),
                 slot_offset: 0,
                 slot_length: 0,
             })),
@@ -71,7 +63,6 @@ impl Module for MediaModule {
         let weak = ui.as_weak();
         let state = self.state.clone();
         let g = ui.global::<MediaState>();
-        let anchor = self.state.borrow().anchor.clone();
 
         let weak_prev = weak.clone();
         let state_prev = state.clone();
@@ -103,8 +94,10 @@ impl Module for MediaModule {
             crate::host::request_pump();
         });
 
+        let state_playlist = self.state.clone();
         g.on_playlist(move || {
-            crate::popup::open_playlist(anchor.get());
+            let offset = state_playlist.borrow().slot_offset;
+            crate::popup::open_playlist(offset);
         });
 
         sync(ui, &self.state);
@@ -127,7 +120,6 @@ impl Module for MediaModule {
 
     fn set_slot(&mut self, offset: i32, length: i32) {
         let mut st = self.state.borrow_mut();
-        st.anchor.set(offset);
         st.slot_offset = offset;
         st.slot_length = length;
     }
@@ -248,20 +240,8 @@ impl Module for MediaModule {
         };
         let cover_under_pointer = cover_rect.filter(|&(rx, ry, rw, rh)| inside(rx, ry, rw, rh));
         if let Some(rect) = cover_under_pointer {
-            let dash = |s: &str| {
-                let s = s.trim();
-                if s.is_empty() {
-                    "---".to_string()
-                } else {
-                    s.to_string()
-                }
-            };
-            let text = format!(
-                "Artist: {}\nSong: {}\nAlbum: {}",
-                dash(&view.artist),
-                dash(&view.title),
-                dash(&view.album)
-            );
+            let (artist, title, album) = view.fields();
+            let text = format!("Artist: {artist}\nSong: {title}\nAlbum: {album}");
             tip = Some((text, rect));
         } else if inside(start_x, start_y, key, key) {
             tip = Some(("Previous".to_string(), (start_x, start_y, key, key)));
@@ -308,45 +288,12 @@ fn sync(ui: &PanelWindow, state: &Rc<RefCell<State>>) {
     let view = player::view();
     let (show_cover, changed): (Option<Image>, bool) = {
         let mut st = state.borrow_mut();
-        let mut cover_done = false;
-        // Take a finished cover from the worker thread.
-        if let Some((path, rx)) = st.cover_job.take() {
-            match rx.try_recv() {
-                Ok(bytes) => {
-                    if st.cover_path.as_deref() == Some(path.as_path()) {
-                        st.cover = bytes.map(to_image);
-                        cover_done = true;
-                    }
-                }
-                Err(mpsc::TryRecvError::Empty) => {
-                    st.cover_job = Some((path, rx));
-                }
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    if st.cover_path.as_deref() == Some(path.as_path()) {
-                        st.cover = None;
-                        cover_done = true;
-                    }
-                }
-            }
-        }
-        if st.cover_path != view.track {
-            st.cover_path = view.track.clone();
-            st.cover = None;
-            st.cover_job = None;
-            if let Some(path) = view.track.clone() {
-                let (tx, rx) = mpsc::channel();
-                let worker_path = path.clone();
-                std::thread::spawn(move || {
-                    let _ = tx.send(load_cover(&worker_path));
-                });
-                st.cover_job = Some((path, rx));
-            }
-        }
-        if st.seen == view.version && !cover_done {
+        let cover_changed = st.cover.update(&view.track);
+        if st.seen == view.version && !cover_changed {
             (None, false)
         } else {
             st.seen = view.version;
-            (st.cover.clone(), true)
+            (st.cover.image(), true)
         }
     };
     if !changed {
@@ -373,15 +320,72 @@ fn sync(ui: &PanelWindow, state: &Rc<RefCell<State>>) {
     crate::popup::sync_playlist();
 }
 
-/// Read the cover picture of a song, cut it to a square and make it small
-/// enough for the bar. Runs on a worker thread and returns RGBA pixels.
-fn load_cover(path: &Path) -> Option<Vec<u8>> {
-    cover_rgba(path, COVER_PX)
+/// The cover of a song, read on a worker thread. The bar module and the
+/// playlist window each keep one.
+pub(crate) struct CoverLoader {
+    px: u32,
+    path: Option<PathBuf>,
+    image: Option<Image>,
+    /// A cover being read on a worker thread: the song and the result.
+    job: Option<(PathBuf, Receiver<Option<Vec<u8>>>)>,
+}
+
+impl CoverLoader {
+    pub(crate) fn new(px: u32) -> Self {
+        CoverLoader {
+            px,
+            path: None,
+            image: None,
+            job: None,
+        }
+    }
+
+    /// Follow the cover of `track`. Returns true when the picture changed.
+    pub(crate) fn update(&mut self, track: &Option<PathBuf>) -> bool {
+        let mut changed = false;
+        if let Some((path, rx)) = self.job.take() {
+            match rx.try_recv() {
+                Ok(bytes) => {
+                    if self.path.as_deref() == Some(path.as_path()) {
+                        self.image = bytes.map(|b| rgba_to_image(b, self.px));
+                        changed = true;
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => self.job = Some((path, rx)),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    if self.path.as_deref() == Some(path.as_path()) {
+                        self.image = None;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if self.path != *track {
+            self.path = track.clone();
+            self.image = None;
+            self.job = None;
+            if let Some(path) = track.clone() {
+                let (tx, rx) = mpsc::channel();
+                let worker_path = path.clone();
+                let px = self.px;
+                std::thread::spawn(move || {
+                    let _ = tx.send(cover_rgba(&worker_path, px));
+                });
+                self.job = Some((path, rx));
+            }
+            changed = true;
+        }
+        changed
+    }
+
+    pub(crate) fn image(&self) -> Option<Image> {
+        self.image.clone()
+    }
 }
 
 /// Read a song's cover and cut it to a square `px` by `px`, as RGBA bytes.
-/// Runs on a worker thread for both the bar module and the playlist window.
-pub(crate) fn cover_rgba(path: &Path, px: u32) -> Option<Vec<u8>> {
+/// Runs on a worker thread.
+fn cover_rgba(path: &Path, px: u32) -> Option<Vec<u8>> {
     let bytes = player::cover_of(path)?;
     let image = image::load_from_memory(&bytes).ok()?.to_rgba8();
     let (w, h) = image.dimensions();
@@ -397,16 +401,11 @@ pub(crate) fn cover_rgba(path: &Path, px: u32) -> Option<Vec<u8>> {
 }
 
 /// Put RGBA pixels back into a square Slint image.
-pub(crate) fn rgba_to_image(rgba: Vec<u8>, px: u32) -> Image {
+fn rgba_to_image(rgba: Vec<u8>, px: u32) -> Image {
     let mut buffer = SharedPixelBuffer::<slint::Rgba8Pixel>::new(px, px);
     let bytes = buffer.make_mut_bytes();
     if rgba.len() == bytes.len() {
         bytes.copy_from_slice(&rgba);
     }
     Image::from_rgba8(buffer)
-}
-
-/// Put RGBA pixels back into a bar-sized image.
-fn to_image(rgba: Vec<u8>) -> Image {
-    rgba_to_image(rgba, COVER_PX)
 }

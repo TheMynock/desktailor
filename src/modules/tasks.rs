@@ -213,7 +213,7 @@ impl Module for TasksModule {
             }
         }
 
-        let px = icon_px();
+        let px = icon_px_for(cfg);
         // A new thickness means new icon sizes: load every icon again.
         if st.icon_px != px {
             st.icons.clear();
@@ -323,10 +323,13 @@ impl Module for TasksModule {
 
         let weak = ui.as_weak();
         let state = self.state.clone();
+        let bar = self.state.borrow().bar;
         self.heartbeat
             .start(TimerMode::Repeated, Duration::from_secs(2), move || {
                 if let Some(ui) = weak.upgrade() {
-                    refresh(&state, &ui);
+                    // Slint runs every bar's timer in whichever bar pumps, so
+                    // make this bar the active one for the work below.
+                    crate::with_bar(bar, || refresh(&state, &ui));
                 }
             });
     }
@@ -643,8 +646,8 @@ fn enumerate() -> Vec<isize> {
 
 // ----------------------------------------------------------- refresh -------
 
-fn icon_px() -> i32 {
-    let thickness = crate::current_bar().panel.thickness as f32;
+fn icon_px_for(cfg: &BarCfg) -> i32 {
+    let thickness = cfg.panel.thickness as f32;
     (thickness * 0.5).clamp(ICON_MIN, ICON_MAX) as i32 * dpi() / 96
 }
 
@@ -682,6 +685,9 @@ fn icon_for(path: &Path, px: i32) -> Image {
 }
 
 fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
+    // The bar's own settings, not whichever bar happens to be active while
+    // its timer runs.
+    let cfg = state.borrow().cfg.clone();
     let current = enumerate();
     let (fg, fg_root) = unsafe {
         let fg = GetForegroundWindow();
@@ -739,7 +745,7 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
         }
     }
 
-    let px = icon_px();
+    let px = icon_px_for(&cfg);
     for e in entries.iter_mut() {
         let hwnd = HWND(e.hwnd as *mut c_void);
         e.title = window_title(hwnd);
@@ -845,7 +851,7 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
 
     // Geometry for this list: button sizes along the main axis, then their
     // offsets. Dragging uses the same numbers.
-    let m = metrics(split);
+    let m = metrics_in(&cfg, split);
     let lay = layout_rows(&rows, available, vertical, m, ql_width);
     let Layout {
         widths,
@@ -1041,8 +1047,9 @@ struct Metrics {
     split: Option<usize>,
 }
 
-fn metrics(split: Option<usize>) -> Metrics {
-    let cfg = crate::current_bar();
+/// The button metrics of one bar. The timer of a bar can run while another
+/// bar is active, so a refresh passes its own bar's config here.
+fn metrics_in(cfg: &BarCfg, split: Option<usize>) -> Metrics {
     let thickness = cfg.panel.thickness as f32;
     let icon = (thickness * 0.5).clamp(ICON_MIN, ICON_MAX);
     Metrics {
@@ -1053,6 +1060,10 @@ fn metrics(split: Option<usize>) -> Metrics {
         gap: cfg.tasks.spacing.clamp(0, 24) as f32,
         split,
     }
+}
+
+fn metrics(split: Option<usize>) -> Metrics {
+    metrics_in(&crate::current_bar(), split)
 }
 
 /// Quick Launch splits the rows into pins, then open windows, when both are

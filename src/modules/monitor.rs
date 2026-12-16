@@ -7,10 +7,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use slint::{ComponentHandle, ModelRc, Timer, TimerMode, VecModel};
-use windows::Win32::UI::HiDpi::GetDpiForSystem;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 
 use super::Module;
-use crate::config::MonitorCfg;
 use crate::layout::Size;
 use crate::monitor::{self, BarMode, PartKind, Parts, Snapshot};
 use crate::ui::{MonitorCell, MonitorState, PanelWindow};
@@ -112,6 +111,8 @@ pub struct MonitorModule {
     /// Where the bar put this module, in device pixels along its main axis.
     offset: Rc<Cell<i32>>,
     length: Rc<Cell<i32>>,
+    /// The bar that owns this monitor.
+    bar: usize,
     timer: Timer,
 }
 
@@ -123,6 +124,7 @@ impl MonitorModule {
             history: Rc::new(RefCell::new(History::default())),
             offset: Rc::new(Cell::new(0)),
             length: Rc::new(Cell::new(200)),
+            bar: 0,
             timer: Timer::default(),
         }
     }
@@ -135,17 +137,14 @@ impl Default for MonitorModule {
 }
 
 fn dpi() -> i32 {
-    (unsafe { GetDpiForSystem() } as i32).max(96)
+    (unsafe { GetDpiForWindow(crate::host::panel_hwnd()) } as i32).max(96)
 }
 
-fn parts_from(cfg: &MonitorCfg) -> Parts {
-    Parts {
-        cpu: cfg.cpu,
-        memory: cfg.memory,
-        disk: cfg.disk,
-        network: cfg.network,
-        gpu: cfg.gpu,
-        battery: cfg.battery,
+/// Set the lit state of the module to match the open panel.
+fn sync_open(ui: &PanelWindow, open: bool) {
+    let g = ui.global::<MonitorState>();
+    if g.get_open() != open {
+        g.set_open(open);
     }
 }
 
@@ -175,10 +174,7 @@ fn show(ui: &PanelWindow, parts: Parts, snapshot: &Snapshot, mode: BarMode, hist
         })
         .collect();
     g.set_cells(ModelRc::new(VecModel::from(cells)));
-    let open = crate::popup::monitor_open();
-    if g.get_open() != open {
-        g.set_open(open);
-    }
+    sync_open(ui, crate::popup::monitor_open());
 }
 
 impl Module for MonitorModule {
@@ -187,7 +183,8 @@ impl Module for MonitorModule {
     }
 
     fn configure(&mut self, cfg: &crate::config::BarCfg) {
-        self.parts.set(parts_from(&cfg.monitor));
+        self.bar = crate::active_bar();
+        self.parts.set(cfg.monitor);
         let inset = if cfg.panel.classic { 1.0 } else { 4.0 };
         let content = (cfg.panel.thickness as f32 - 2.0 * inset).max(0.0);
         self.mode
@@ -211,13 +208,21 @@ impl Module for MonitorModule {
         let offset = self.offset.clone();
         let length = self.length.clone();
         let parts = self.parts.clone();
+        let bar = self.bar;
         ui.global::<MonitorState>().on_toggle(move || {
             if crate::popup::monitor_open() {
                 crate::popup::hide_monitor();
                 return;
             }
             let snapshot = monitor::sample();
-            crate::popup::show_monitor(parts.get(), &snapshot, offset.get(), length.get(), dpi());
+            crate::popup::show_monitor(
+                bar,
+                parts.get(),
+                &snapshot,
+                offset.get(),
+                length.get(),
+                dpi(),
+            );
         });
 
         let snapshot = monitor::sample();
@@ -239,21 +244,21 @@ impl Module for MonitorModule {
                 let Some(ui) = weak.upgrade() else {
                     return;
                 };
-                let snapshot = monitor::sample();
-                history.borrow_mut().push(&snapshot);
-                show(&ui, parts.get(), &snapshot, mode.get(), &history.borrow());
-                if crate::popup::monitor_open() {
-                    crate::popup::set_monitor(parts.get(), &snapshot);
-                }
+                // Slint runs every bar's timer in whichever bar pumps, so
+                // make this bar the active one for the work below.
+                crate::with_bar(bar, || {
+                    let snapshot = monitor::sample();
+                    history.borrow_mut().push(&snapshot);
+                    show(&ui, parts.get(), &snapshot, mode.get(), &history.borrow());
+                    if crate::popup::monitor_open() {
+                        crate::popup::set_monitor(bar, parts.get(), &snapshot);
+                    }
+                });
             });
     }
 
     fn poll(&mut self, ui: &PanelWindow) {
         // The panel closes itself when the pointer leaves: clear the lit state.
-        let open = crate::popup::monitor_open();
-        let g = ui.global::<MonitorState>();
-        if g.get_open() != open {
-            g.set_open(open);
-        }
+        sync_open(ui, crate::popup::monitor_open());
     }
 }

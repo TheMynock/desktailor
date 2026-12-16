@@ -3,6 +3,21 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
 /// Bumped every time the reminders file changes. The clock watches it to know
 /// when to read the file again.
 static REVISION: AtomicU64 = AtomicU64::new(1);
@@ -84,20 +99,6 @@ pub fn date_key(year: i32, month: u32, day: u32) -> String {
 
 /// The month as "December 2026".
 pub fn month_title(year: i32, month: u32) -> String {
-    const MONTHS: [&str; 12] = [
-        "January",
-        "February",
-        "March",
-        "April",
-        "May",
-        "June",
-        "July",
-        "August",
-        "September",
-        "October",
-        "November",
-        "December",
-    ];
     format!("{} {year}", MONTHS[(month as usize).clamp(1, 12) - 1])
 }
 
@@ -111,20 +112,6 @@ pub fn long_date(year: i32, month: u32, day: u32) -> String {
         "Thursday",
         "Friday",
         "Saturday",
-    ];
-    const MONTHS: [&str; 12] = [
-        "January",
-        "February",
-        "March",
-        "April",
-        "May",
-        "June",
-        "July",
-        "August",
-        "September",
-        "October",
-        "November",
-        "December",
     ];
     format!(
         "{}, {} {day}, {year}",

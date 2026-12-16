@@ -1,9 +1,9 @@
 //! System button: a gear at the end of the bar that is always there.
 //!
-//! A click opens a small panel with the power actions, the Windows pages for
-//! network and Bluetooth, and the place where the bar's own settings window
-//! will open. The panel is its own window (see `src/popup.rs`), like the app
-//! list, so it stays small whatever the length of the bar.
+//! A left click opens the bar's settings window. A right click opens a small
+//! panel with the power actions, the Windows pages for network and Bluetooth,
+//! and the settings window. The panel is its own window (see `src/popup.rs`),
+//! like the app list, so it stays small whatever the length of the bar.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -77,6 +77,10 @@ impl Module for SystemModule {
             } else {
                 crate::popup::show_system(offset.get(), length.get(), dpi());
             }
+        });
+        // A left click on the gear opens the settings window at once.
+        ui.global::<SystemState>().on_settings(|| {
+            crate::popup::show_settings();
         });
         // The bell opens the bar's own notification panel beside it. The
         // footer of that panel opens the Windows notification panel.

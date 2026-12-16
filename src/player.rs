@@ -120,6 +120,25 @@ pub struct View {
     pub current: Option<usize>,
     /// Changes only when songs are added, removed or cleared.
     pub list_version: u64,
+    /// How far the current song has played, in seconds.
+    pub position: f64,
+    /// The length of the current song, in seconds, or 0 when unknown.
+    pub duration: f64,
+}
+
+impl View {
+    /// The artist, song and album, with "---" where a field is empty.
+    pub fn fields(&self) -> (String, String, String) {
+        let dash = |s: &str| {
+            let s = s.trim();
+            if s.is_empty() {
+                "---".to_string()
+            } else {
+                s.to_string()
+            }
+        };
+        (dash(&self.artist), dash(&self.title), dash(&self.album))
+    }
 }
 
 /// The cover picture in a song's tags, as the file stores it.
@@ -431,23 +450,44 @@ fn load_progress() -> Option<(String, f64)> {
     }
 }
 
+/// Save the song and its position in the background, so the bar does not wait
+/// on the disk. Only the newest text waits to be written.
 fn save_progress(seconds: f64, path: Option<&Path>) {
-    let file = progress_path();
-    if let Some(dir) = file.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
     let text = match path {
         Some(p) => format!("{seconds:.3}\n{}\n", p.display()),
         None => String::new(),
     };
-    let _ = std::fs::write(&file, text);
+    SAVER_PROGRESS.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.is_none() {
+            let (tx, rx) = mpsc::channel::<String>();
+            std::thread::spawn(move || {
+                let file = progress_path();
+                if let Some(dir) = file.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                while let Ok(mut text) = rx.recv() {
+                    while let Ok(newer) = rx.try_recv() {
+                        text = newer;
+                    }
+                    let _ = std::fs::write(&file, text);
+                }
+            });
+            *slot = Some(tx);
+        }
+        if let Some(tx) = slot.as_ref() {
+            if tx.send(text).is_err() {
+                eprintln!("media: the progress saver stopped");
+            }
+        }
+    });
 }
 
 /// A song ready to play: the normal decoder, or the Ogg Opus decoder when the
 /// normal one does not know the file's format.
 enum TrackSource {
     Standard(Decoder<BufReader<File>>),
-    Opus(crate::opus::OpusSource<File>),
+    Opus(Box<crate::opus::OpusSource<File>>),
 }
 
 impl Iterator for TrackSource {
@@ -548,6 +588,8 @@ struct State {
     rng: u64,
     /// Counts the changes to the songs in the playlist.
     list_version: u64,
+    /// The length of the current song, in seconds, or 0 when unknown.
+    duration: f64,
 }
 
 impl State {
@@ -567,6 +609,15 @@ impl State {
         self.play_inner(index, true)
     }
 
+    /// The song could not start: keep it selected, stopped, and update the bars.
+    fn play_failed(&mut self, index: usize) -> bool {
+        self.current = Some(index);
+        self.playing = false;
+        self.duration = 0.0;
+        self.bump();
+        false
+    }
+
     /// Play one song. `remember` adds the old song to the history.
     fn play_inner(&mut self, index: usize, remember: bool) -> bool {
         if index >= self.playlist.len() {
@@ -575,19 +626,13 @@ impl State {
         let path = self.playlist[index].path.clone();
         if let Err(e) = self.ensure_audio() {
             eprintln!("media: cannot open the audio output: {e}");
-            self.current = Some(index);
-            self.playing = false;
-            self.bump();
-            return false;
+            return self.play_failed(index);
         }
         let file = match File::open(&path) {
             Ok(f) => f,
             Err(e) => {
                 eprintln!("media: cannot open {}: {e}", path.display());
-                self.current = Some(index);
-                self.playing = false;
-                self.bump();
-                return false;
+                return self.play_failed(index);
             }
         };
         let decoder = match Decoder::try_from(file) {
@@ -596,16 +641,22 @@ impl State {
                 .ok()
                 .and_then(|f| crate::opus::OpusSource::new(f).ok())
             {
-                Some(source) => TrackSource::Opus(source),
+                Some(source) => TrackSource::Opus(Box::new(source)),
                 None => {
                     eprintln!("media: cannot decode {}: {e}", path.display());
-                    self.current = Some(index);
-                    self.playing = false;
-                    self.bump();
-                    return false;
+                    return self.play_failed(index);
                 }
             },
         };
+        let duration = decoder
+            .total_duration()
+            .or_else(|| {
+                read_from_path(&path)
+                    .ok()
+                    .map(|file| file.properties().duration())
+            })
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0);
         let old = self.current;
         // A restored position is used once, when that song starts.
         let seek = match self.resume.take() {
@@ -636,6 +687,7 @@ impl State {
         }
         self.current = Some(index);
         self.playing = true;
+        self.duration = duration;
         let mut seconds = self.position();
         if seconds.is_nan() || seconds < 0.0 {
             seconds = 0.0;
@@ -652,6 +704,23 @@ impl State {
             return audio.player.get_pos().as_secs_f64();
         }
         self.resume.map(|(_, d)| d.as_secs_f64()).unwrap_or(0.0)
+    }
+
+    /// How far the current song has played for the seek bar: the audio
+    /// position when it is loaded, else the place it will resume from.
+    fn shown_position(&self) -> f64 {
+        if let Some(audio) = &self.audio {
+            if !audio.player.empty() {
+                let secs = audio.player.get_pos().as_secs_f64();
+                if secs.is_finite() && secs >= 0.0 {
+                    return secs;
+                }
+            }
+        }
+        match (self.current, self.resume) {
+            (Some(i), Some((ri, d))) if i == ri => d.as_secs_f64(),
+            _ => 0.0,
+        }
     }
 
     /// Write the current song and its position for the next start.
@@ -793,6 +862,7 @@ thread_local! {
         last_save: Instant::now(),
         rng: 0,
         list_version: 0,
+        duration: 0.0,
     });
     /// Playlist additions that run on a worker thread, with the playlist
     /// generation they belong to.
@@ -800,6 +870,8 @@ thread_local! {
     static GENERATION: Cell<u64> = const { Cell::new(0) };
     /// Sends the playlist to the thread that writes it to disk.
     static SAVER: RefCell<Option<Sender<Vec<Track>>>> = const { RefCell::new(None) };
+    /// Sends the progress text to the thread that writes it to disk.
+    static SAVER_PROGRESS: RefCell<Option<Sender<String>>> = const { RefCell::new(None) };
 }
 
 /// A bar started to show the media module.
@@ -857,6 +929,12 @@ pub fn view() -> View {
             track: track.map(|t| t.path.clone()),
             current: st.current,
             list_version: st.list_version,
+            position: if track.is_some() {
+                st.shown_position()
+            } else {
+                0.0
+            },
+            duration: if track.is_some() { st.duration } else { 0.0 },
         }
     })
 }
@@ -1028,6 +1106,7 @@ pub fn clear() {
         st.current = None;
         st.playing = false;
         st.audio = None;
+        st.duration = 0.0;
         st.history.clear();
         st.resume = None;
         st.restore = None;
@@ -1080,6 +1159,7 @@ pub fn remove_index(index: usize) {
                 }
                 st.current = None;
                 st.playing = false;
+                st.duration = 0.0;
                 save_progress(0.0, None);
                 st.last_save = Instant::now();
             } else if index < current {
@@ -1106,6 +1186,33 @@ pub fn toggle_repeat_one() {
     STATE.with(|s| {
         let mut st = s.borrow_mut();
         st.repeat = if st.repeat == 2 { 0 } else { 2 };
+        st.bump();
+    });
+}
+
+/// Move the current song to a place in it, from 0 to 1 of its length.
+pub fn seek_fraction(fraction: f32) {
+    STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        let Some(index) = st.current else {
+            return;
+        };
+        if st.duration <= 0.0 || !fraction.is_finite() {
+            return;
+        }
+        let target = (fraction.clamp(0.0, 1.0) as f64) * st.duration;
+        let pos = Duration::from_secs_f64(target.max(0.0));
+        if let Some(audio) = &st.audio {
+            if !audio.player.empty() {
+                if audio.player.try_seek(pos).is_ok() {
+                    st.store_progress(Some(target));
+                    st.bump();
+                }
+                return;
+            }
+        }
+        // Nothing is loaded yet (stopped): start there when play is pressed.
+        st.resume = Some((index, pos));
         st.bump();
     });
 }

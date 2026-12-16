@@ -4,7 +4,7 @@
 //! user once if the bar may read the notifications. When the answer is no, or
 //! the API is not there, the list stays empty and the bar shows no bell.
 
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Mutex, Once, OnceLock};
 
@@ -15,7 +15,6 @@ use windows::UI::Notifications::Management::{
 use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds};
 
 static STARTED: Once = Once::new();
-static COUNT: AtomicUsize = AtomicUsize::new(0);
 static REVISION: AtomicU64 = AtomicU64::new(1);
 static LIST: OnceLock<Mutex<Vec<Notice>>> = OnceLock::new();
 static SENDER: OnceLock<Mutex<Option<Sender<Command>>>> = OnceLock::new();
@@ -39,9 +38,14 @@ pub struct Notice {
     pub body: String,
 }
 
+/// The store of notifications on screen now.
+fn store() -> &'static Mutex<Vec<Notice>> {
+    LIST.get_or_init(|| Mutex::new(Vec::new()))
+}
+
 /// How many toast notifications are on screen now.
 pub fn count() -> usize {
-    COUNT.load(Ordering::Relaxed)
+    store().lock().map(|g| g.len()).unwrap_or(0)
 }
 
 /// Bumped every time the list changes, so an open panel can read it again.
@@ -51,10 +55,7 @@ pub fn revision() -> u64 {
 
 /// The notifications on screen now, in the order Windows gives them.
 pub fn list() -> Vec<Notice> {
-    LIST.get_or_init(|| Mutex::new(Vec::new()))
-        .lock()
-        .map(|g| g.clone())
-        .unwrap_or_default()
+    store().lock().map(|g| g.clone()).unwrap_or_default()
 }
 
 /// Send a command to the watcher thread. It does nothing until the watcher is
@@ -97,7 +98,7 @@ pub fn start() {
                     },
                     Err(_) => return,
                 }
-                let store = LIST.get_or_init(|| Mutex::new(Vec::new()));
+                let store = store();
                 let _ = SENDER.set(Mutex::new(Some(tx)));
                 loop {
                     if let Ok(op) = listener.GetNotificationsAsync(NotificationKinds::Toast) {
@@ -174,7 +175,6 @@ pub fn start() {
                                 }
                                 Err(_) => false,
                             };
-                            COUNT.store(size as usize, Ordering::Relaxed);
                             if changed {
                                 REVISION.fetch_add(1, Ordering::Relaxed);
                             }
@@ -191,9 +191,7 @@ pub fn start() {
                             }
                         }
                         Err(RecvTimeoutError::Timeout) => {}
-                        Err(RecvTimeoutError::Disconnected) => {
-                            std::thread::sleep(std::time::Duration::from_secs(3));
-                        }
+                        Err(RecvTimeoutError::Disconnected) => break,
                     }
                 }
             });

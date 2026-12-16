@@ -14,11 +14,10 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::mpsc;
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
 use slint::platform::{PointerEventButton, WindowEvent};
-use slint::{ComponentHandle, Image, LogicalPosition, Model, ModelRc, PhysicalSize};
+use slint::{ComponentHandle, LogicalPosition, Model, ModelRc, PhysicalSize};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -40,7 +39,7 @@ use crate::apps;
 use crate::config::{config_path, BarCfg, Config, Edge, ItemCfg, Mode, SizeSpec, TaskbarMode};
 use crate::ui::{
     AppItem, CalendarDay, CalendarWindow, LauncherPopup, MenuEntry, MiniItem, MonitorPopup,
-    MonitorRow, NoticeItem, NotificationsPopup, PanelMenu, PlaylistWindow, PopupTheme,
+    MonitorRow, NoticeItem, NotificationsPopup, PanelMenu, PlaylistWindow, PopupTheme, SearchHit,
     SettingsState, SettingsWindow, SystemPopup, TaskEntry, TasksPopup, TrackItem, TrayItem,
     TrayPopup, WeatherDayItem, WeatherPopup, WeatherStat,
 };
@@ -74,16 +73,30 @@ const TIMER_NOTIF_POLL: usize = 37;
 const TIMER_MONITOR: usize = 38;
 /// Checks where the pointer is while the monitor detail panel is open.
 const TIMER_MONITOR_POLL: usize = 39;
-/// The monitor detail panel, logical pixels. Must match MonitorPopup in
-/// panel.slint.
-const MONITOR_W: i32 = 300;
-const MONITOR_ROW: i32 = 26;
-/// The heading above the first row, including the top and bottom padding.
-const MONITOR_TOP: i32 = 42;
+/// The monitor detail panel, logical pixels. The item positions are worked
+/// out here and MonitorPopup in panel.slint draws them.
+const MONITOR_W: i32 = 320;
+/// Space from the top of the window to the first heading.
+const MONITOR_TOP: i32 = 34;
+/// Height of a group heading, including its gap above the first row.
+const MONITOR_HEADING: i32 = 22;
+/// Height of one reading card and the gap below it.
+const MONITOR_ROW: i32 = 28;
+const MONITOR_GAP: i32 = 4;
+/// Height of the "Per-core CPU" heading, including its gap above the grid.
+const MONITOR_CORE_HEAD: i32 = 24;
+/// Height of one core card and the gap between two lines of cores.
+const MONITOR_CORE_ROW: i32 = 32;
+const MONITOR_CORE_GAP: i32 = 4;
+/// Core cards to a line. Must match MonitorPopup in panel.slint.
+const MONITOR_CORE_COLS: usize = 4;
+const MONITOR_PAD: i32 = 10;
 /// The notification panel, logical pixels. Must match NotificationsPopup in
 /// panel.slint.
 const NOTIF_W: i32 = 300;
 const NOTIF_ROW: i32 = 60;
+/// The height of one open notification row, logical pixels.
+const NOTIF_EXPANDED: i32 = 160;
 const NOTIF_MAX_ROWS: usize = 8;
 /// The calendar window, logical pixels. Must match CalendarWindow in
 /// panel.slint.
@@ -250,9 +263,7 @@ struct PlaylistPanel {
     /// A scroll to the active row waits for the window to lay out.
     scroll_pending: Cell<bool>,
     /// The cover of the current song, read on a worker thread.
-    cover_path: RefCell<Option<PathBuf>>,
-    cover: RefCell<Option<Image>>,
-    cover_job: RefCell<Option<(PathBuf, mpsc::Receiver<Option<Vec<u8>>>)>>,
+    cover: RefCell<crate::modules::media::CoverLoader>,
 }
 
 /// The notification panel beside the bell.
@@ -270,9 +281,11 @@ struct NotificationsPanel {
     seen: Cell<u64>,
     /// The Windows IDs of the rows shown now, in the same order.
     ids: RefCell<Vec<u32>>,
-    /// The panel's old screen area after it shrinks, so the click that removed
-    /// a row does not also count as the pointer leaving the panel.
+    /// The panel's old screen area after it changes size, so a click that
+    /// changes the list does not also count as the pointer leaving the panel.
     stay: Cell<RECT>,
+    /// The row that is open to show all its text, or -1.
+    expanded: Cell<i32>,
 }
 
 /// The calendar window: the month, holidays and reminders.
@@ -306,6 +319,13 @@ struct MonitorPanel {
     outside: Cell<u8>,
     /// The module on the bar, where the pointer rests just after it opens.
     keep: Cell<RECT>,
+    /// The bar whose monitor opened the panel. Only that bar's readings
+    /// update the open panel; the other bars have their own monitor parts.
+    bar: Cell<usize>,
+    /// Where the module starts along the bar, in device pixels, and the scale
+    /// it opened at, so the panel can be placed again when its size changes.
+    anchor: Cell<i32>,
+    dpi: Cell<i32>,
 }
 
 /// The window with the task buttons that did not fit on the bar.
@@ -410,6 +430,58 @@ fn current_notifications() -> Option<Rc<NotificationsPanel>> {
 
 fn current_monitor() -> Option<Rc<MonitorPanel>> {
     MONITOR.with(|m| m.borrow().clone())
+}
+
+/// A panel or window that shares the screen with the others. The launcher and
+/// its right-click menu may stay open together; every other panel closes the
+/// rest when it opens. The settings window stays open while a panel opens.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Panel {
+    Launcher,
+    Menu,
+    Tray,
+    System,
+    Tasks,
+    Weather,
+    Playlist,
+    Calendar,
+    Notifications,
+    Monitor,
+}
+
+/// Close every panel except the ones in `keep`.
+fn close_panels(keep: &[Panel]) {
+    let has = |p: Panel| keep.contains(&p);
+    if !has(Panel::Launcher) {
+        hide();
+    }
+    if !has(Panel::Menu) {
+        hide_menu();
+    }
+    if !has(Panel::Tray) {
+        hide_tray();
+    }
+    if !has(Panel::System) {
+        hide_system();
+    }
+    if !has(Panel::Tasks) {
+        hide_tasks();
+    }
+    if !has(Panel::Weather) {
+        hide_weather();
+    }
+    if !has(Panel::Playlist) {
+        hide_playlist();
+    }
+    if !has(Panel::Calendar) {
+        hide_calendar();
+    }
+    if !has(Panel::Notifications) {
+        hide_notifications();
+    }
+    if !has(Panel::Monitor) {
+        hide_monitor();
+    }
 }
 
 /// The popup's position on screen: next to the launcher button, opening away
@@ -760,6 +832,8 @@ pub fn init() {
     values.on_refresh_lists(refresh_lists);
     values.on_copy_bar(copy_bar_from);
     values.on_scroll_page(scroll_page);
+    values.on_search_changed(|text| search_changed(&text));
+    values.on_open_hit(open_search_hit);
     values.on_set_launcher_label(|text| launcher_label(&text));
     values.on_save_layout(|name| layout_save(&name));
     values.on_save_over(layout_save_over);
@@ -905,18 +979,14 @@ pub fn init() {
         // The list is rebuilt on the next pump, not inside the text event.
         crate::host::request_pump();
     });
-    ui.on_hover_control(show_playlist_tip);
-    ui.on_unhover_control(|| {
-        let Some(p) = current_playlist() else {
-            return;
-        };
-        let mut pt = POINT::default();
-        let over = unsafe { GetCursorPos(&mut pt).is_ok() }
-            && playlist_control_at(&p, pt.x, pt.y).is_some();
-        if !over {
-            crate::tooltip::hide();
+    ui.on_seek(|fraction| {
+        crate::player::seek_fraction(fraction);
+        if let Some(p) = current_playlist() {
+            sync_playlist_now(&p);
         }
     });
+    ui.on_hover_control(show_playlist_tip);
+    ui.on_unhover_control(crate::tooltip::hide);
     let _ = ui.show();
     let Some(surface) = Surface::new(hwnd, TIMER_PLAYLIST) else {
         eprintln!("playlist: Slint did not create a window");
@@ -935,9 +1005,7 @@ pub fn init() {
             filter: RefCell::new(String::new()),
             synced_filter: RefCell::new(String::new()),
             scroll_pending: Cell::new(false),
-            cover_path: RefCell::new(None),
-            cover: RefCell::new(None),
-            cover_job: RefCell::new(None),
+            cover: RefCell::new(crate::modules::media::CoverLoader::new(PLAYLIST_COVER_PX)),
         }))
     });
 
@@ -1050,6 +1118,23 @@ pub fn init() {
     ui.on_clear_all(|| {
         crate::notices::clear_all();
     });
+    ui.on_toggle(|index| {
+        let Some(n) = current_notifications() else {
+            return;
+        };
+        let rows = n.ids.borrow().len() as i32;
+        let next = if n.expanded.get() == index || index < 0 || index >= rows {
+            -1
+        } else {
+            index
+        };
+        n.expanded.set(next);
+        n.ui.set_expanded(next);
+        let mut old = RECT::default();
+        let _ = unsafe { GetWindowRect(n.surface.hwnd, &mut old) };
+        resize_notifications(&n, rows, Some(old));
+        n.surface.pump();
+    });
     let _ = ui.show();
     let Some(surface) = Surface::new(hwnd, TIMER_NOTIF) else {
         eprintln!("notifications: Slint did not create a window");
@@ -1066,6 +1151,7 @@ pub fn init() {
             seen: Cell::new(0),
             ids: RefCell::new(Vec::new()),
             stay: Cell::new(RECT::default()),
+            expanded: Cell::new(-1),
         }))
     });
 
@@ -1101,6 +1187,9 @@ pub fn init() {
             ui,
             outside: Cell::new(0),
             keep: Cell::new(RECT::default()),
+            bar: Cell::new(0),
+            anchor: Cell::new(0),
+            dpi: Cell::new(96),
         }))
     });
 
@@ -1125,10 +1214,15 @@ pub fn refresh_theme() {
     let font: slint::SharedString = cfg.panel.font.clone().into();
     // A menu is as see-through as the bar, but not so faint that its words
     // are hard to read. A clear bar has no colour of its own, so its menus
-    // keep the bar's colour and stay solid.
+    // keep the bar's colour and stay solid. A light menu behind dark words
+    // loses contrast faster over a dark desktop, so it stays more solid.
+    let luma = (r as u32 * 299 + g as u32 * 587 + b as u32 * 114) / 1000;
     let alpha = match cfg.panel.transparency {
         crate::config::Transparency::Off | crate::config::Transparency::Clear => 255,
-        _ => cfg.alpha().max(170),
+        _ => {
+            let floor = if luma > 140 { 245 } else { 205 };
+            cfg.alpha().max(floor)
+        }
     };
 
     // Each window has its own copy of a Slint global, so each one is set.
@@ -1360,12 +1454,7 @@ fn gear_icon(px: i32) -> Option<HICON> {
 
 /// Open the settings window, at the values the bar uses now.
 pub fn show_settings() {
-    // One panel at a time.
-    hide();
-    hide_menu();
-    hide_tray();
-    hide_system();
-    hide_tasks();
+    close_panels(&[]);
     let Some(s) = current_settings() else {
         return;
     };
@@ -1501,6 +1590,8 @@ fn push_values() {
     g.set_background(slint::Color::from_rgb_u8(r, gr, b));
     let (tr, tg, tb) = crate::config::parse_color(&p.text_color).unwrap_or((255, 255, 255));
     g.set_text(slint::Color::from_rgb_u8(tr, tg, tb));
+    g.set_tile(slint::Color::from_argb_u8(0x26, tr, tg, tb));
+    g.set_tile_edge(slint::Color::from_argb_u8(0x55, tr, tg, tb));
     g.set_font(match p.font.as_str() {
         "Arial" => 1,
         "Tahoma" => 2,
@@ -2468,7 +2559,10 @@ fn module_title(kind: &str) -> String {
         return "Virtual desktops".to_string();
     }
     if kind == "monitor" {
-        return "System monitor".to_string();
+        return "Monitors".to_string();
+    }
+    if kind == "system" {
+        return "Gear menu".to_string();
     }
     let mut title = kind.to_string();
     if let Some(first) = kind.get(0..1) {
@@ -3194,6 +3288,196 @@ fn create_playlist_window() -> Result<HWND, String> {
     }
 }
 
+/// One option the settings search can find: its name, the page it is on, the
+/// page number, and extra words that also match it.
+struct SearchOption {
+    title: String,
+    page: String,
+    target: i32,
+    words: &'static str,
+}
+
+fn opt(title: &str, page: &str, target: i32, words: &'static str) -> SearchOption {
+    SearchOption {
+        title: title.to_string(),
+        page: page.to_string(),
+        target,
+        words,
+    }
+}
+
+/// The options of one module page, by module kind.
+fn module_options(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "clock" => &["Face", "Box", "Date", "Background"],
+        "launcher" => &[
+            "App rows",
+            "Button word",
+            "Icon",
+            "Circle",
+            "Background",
+            "Button",
+            "Pinned apps",
+            "Apps",
+        ],
+        "tray" => &["Style", "Background", "Tray icons"],
+        "tasks" => &[
+            "Text",
+            "Preview",
+            "Quick Launch",
+            "Style",
+            "Spacing",
+            "Center icons",
+            "Pinned task buttons",
+            "Background",
+        ],
+        "system" => &["Style", "Background"],
+        "title" => &["Background"],
+        "volume" => &["Wheel step", "Style", "Background"],
+        "weather" => &[
+            "City",
+            "Saved places",
+            "Units",
+            "Refresh",
+            "Style",
+            "Background",
+        ],
+        "monitor" => &["CPU", "Memory", "Disk", "Network", "GPU", "Battery"],
+        "media" => &["Style", "Background"],
+        _ => &[],
+    }
+}
+
+/// The words of a module page that also match its options.
+fn module_words(kind: &str) -> &'static str {
+    match kind {
+        "system" => "gear bell notifications menu settings power",
+        "monitor" => "system monitor performance",
+        "clock" => "time date 12h 24h",
+        "launcher" => "start menu apps pin",
+        "tray" => "icons hidden chevron",
+        "tasks" => "taskbar windows buttons",
+        "title" => "window title",
+        "volume" => "sound speaker mute",
+        "weather" => "temperature forecast",
+        "media" => "music player playlist",
+        "desktops" => "virtual desktops workspaces",
+        "command" => "command script",
+        _ => "",
+    }
+}
+
+/// Find the options that match the search text. Every word typed must match.
+fn search_hits(g: &SettingsState, text: &str) -> Vec<SearchHit> {
+    let needle = text.trim().to_lowercase();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let words: Vec<&str> = needle.split_whitespace().collect();
+    let mut options: Vec<SearchOption> = vec![
+        opt(
+            "Start with Windows",
+            "Program",
+            0,
+            "autostart startup login",
+        ),
+        opt("Windows taskbar", "Program", 0, "hide auto-hide taskbar"),
+        opt("Windows key", "Program", 0, "launcher start menu hotkey"),
+        opt("Bar name", "Bar", 1, "rename"),
+        opt("Edge", "Bar", 1, "position top bottom left right"),
+        opt("Mode", "Bar", 1, "whole edge dock"),
+        opt("Screen", "Bar", 1, "monitor display"),
+        opt("Auto-hide", "Bar", 1, "hide edge"),
+        opt("Bar thickness", "Bar", 1, "height size"),
+        opt("Dock maximum", "Bar", 1, "length size"),
+        opt("Dock margin", "Bar", 1, "gap"),
+        opt("End padding", "Bar", 1, "space"),
+        opt("Item spacing", "Bar", 1, "gap"),
+        opt("Corners", "Bar", 1, "round radius"),
+        opt("Opacity", "Bar", 1, "solid transparent"),
+        opt("Transparency", "Bar", 1, "clear glass frosted"),
+        opt("Background", "Bar", 1, "colour color"),
+        opt("Text colour", "Bar", 1, "color font text"),
+        opt("Font", "Bar", 1, "typeface text"),
+        opt("Mini bar", "Bar", 1, "modules layout drag add remove"),
+        opt("Copy layout from", "Bar", 1, "copy bar"),
+        opt("Restore defaults", "Bar", 1, "reset"),
+        opt("Save layout", "Layouts", 2, "preset theme"),
+        opt("Load layout", "Layouts", 2, "preset theme"),
+        opt("Built-in layouts", "Layouts", 2, "preset theme"),
+        opt("Remove layout", "Layouts", 2, "delete"),
+    ];
+    let kinds = g.get_module_kinds();
+    for i in 0..kinds.row_count() {
+        let Some(kind) = kinds.row_data(i) else {
+            continue;
+        };
+        let kind = kind.as_str();
+        let name = module_title(kind);
+        let target = i as i32 + 3;
+        let words = module_words(kind);
+        // The page itself is a result too.
+        options.push(opt(&name, &name, target, words));
+        for label in module_options(kind) {
+            options.push(opt(label, &name, target, words));
+        }
+    }
+    options
+        .into_iter()
+        .filter(|item| {
+            let hay = format!("{} {} {}", item.title, item.page, item.words).to_lowercase();
+            words.iter().all(|w| hay.contains(w))
+        })
+        .take(80)
+        .map(|item| SearchHit {
+            title: item.title.into(),
+            page: item.page.into(),
+            target: item.target,
+        })
+        .collect()
+}
+
+/// The search box changed: show the options that match.
+fn search_changed(text: &str) {
+    let Some(s) = current_settings() else {
+        return;
+    };
+    let g = s.ui.global::<SettingsState>();
+    let hits = search_hits(&g, text);
+    g.set_search_hits(ModelRc::new(slint::VecModel::from(hits)));
+    s.surface.pump();
+}
+
+/// A search result was clicked: open its page and clear the search.
+fn open_search_hit(target: i32) {
+    let Some(s) = current_settings() else {
+        return;
+    };
+    let g = s.ui.global::<SettingsState>();
+    let last = g.get_modules().row_count() as i32 + 2;
+    g.set_page(target.clamp(0, last));
+    g.set_search_text("".into());
+    g.set_search_hits(ModelRc::new(slint::VecModel::from(Vec::<SearchHit>::new())));
+    refresh_lists();
+    s.surface.pump();
+}
+
+/// A time for the song's seek bar: `m:ss`, or `h:mm:ss` for a long song.
+fn clock_text(seconds: f64) -> String {
+    if !seconds.is_finite() || seconds < 0.0 {
+        return "0:00".to_string();
+    }
+    let total = seconds as u64;
+    let hours = total / 3600;
+    let minutes = (total % 3600) / 60;
+    let secs = total % 60;
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{secs:02}")
+    } else {
+        format!("{minutes}:{secs:02}")
+    }
+}
+
 /// Put the playlist and the current song into the playlist window.
 pub fn sync_playlist() {
     let Some(p) = current_playlist() else {
@@ -3250,66 +3534,16 @@ fn sync_playlist_now(p: &PlaylistPanel) {
     }
     // The cover is read on a worker thread, so the window never waits on a
     // big picture.
-    let mut cover_changed = false;
-    {
-        let mut job = p.cover_job.borrow_mut();
-        if let Some((path, rx)) = job.take() {
-            match rx.try_recv() {
-                Ok(bytes) => {
-                    if p.cover_path.borrow().as_deref() == Some(path.as_path()) {
-                        *p.cover.borrow_mut() = bytes
-                            .map(|b| crate::modules::media::rgba_to_image(b, PLAYLIST_COVER_PX));
-                        cover_changed = true;
-                    }
-                }
-                Err(mpsc::TryRecvError::Empty) => *job = Some((path, rx)),
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    if p.cover_path.borrow().as_deref() == Some(path.as_path()) {
-                        *p.cover.borrow_mut() = None;
-                        cover_changed = true;
-                    }
-                }
-            }
-        }
-        drop(job);
-        if *p.cover_path.borrow() != view.track {
-            *p.cover_path.borrow_mut() = view.track.clone();
-            *p.cover.borrow_mut() = None;
-            *p.cover_job.borrow_mut() = None;
-            if let Some(path) = view.track.clone() {
-                let (tx, rx) = mpsc::channel();
-                let worker_path = path.clone();
-                std::thread::spawn(move || {
-                    let _ = tx.send(crate::modules::media::cover_rgba(
-                        &worker_path,
-                        PLAYLIST_COVER_PX,
-                    ));
-                });
-                *p.cover_job.borrow_mut() = Some((path, rx));
-            }
-            cover_changed = true;
-        }
-    }
-    if cover_changed {
-        let has_cover = p.cover.borrow().is_some();
+    if p.cover.borrow_mut().update(&view.track) {
+        let has_cover = p.cover.borrow().image().is_some();
         if p.ui.get_has_cover() != has_cover {
             p.ui.set_has_cover(has_cover);
         }
-        if let Some(cover) = p.cover.borrow().clone() {
+        if let Some(cover) = p.cover.borrow().image() {
             p.ui.set_cover(cover);
         }
     }
-    let dash = |s: &str| {
-        let s = s.trim();
-        if s.is_empty() {
-            "---".to_string()
-        } else {
-            s.to_string()
-        }
-    };
-    let artist = dash(&view.artist);
-    let title = dash(&view.title);
-    let album = dash(&view.album);
+    let (artist, title, album) = view.fields();
     if p.ui.get_now_artist().as_str() != artist {
         p.ui.set_now_artist(artist.into());
     }
@@ -3324,6 +3558,31 @@ fn sync_playlist_now(p: &PlaylistPanel) {
     }
     if p.ui.get_has_track() != view.has_track {
         p.ui.set_has_track(view.has_track);
+    }
+    // The seek bar and its time texts.
+    let progress = if view.has_track && view.duration > 0.0 {
+        (view.position / view.duration).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    };
+    if (p.ui.get_progress() - progress).abs() > 0.001 {
+        p.ui.set_progress(progress);
+    }
+    let elapsed = if view.has_track {
+        clock_text(view.position)
+    } else {
+        "0:00".to_string()
+    };
+    if p.ui.get_elapsed_text().as_str() != elapsed {
+        p.ui.set_elapsed_text(elapsed.into());
+    }
+    let total = if view.has_track && view.duration > 0.0 {
+        clock_text(view.duration)
+    } else {
+        "--:--".to_string()
+    };
+    if p.ui.get_total_text().as_str() != total {
+        p.ui.set_total_text(total.into());
     }
     if p.ui.get_shuffling() != view.shuffle {
         p.ui.set_shuffling(view.shuffle);
@@ -3466,14 +3725,7 @@ pub fn open_playlist(anchor: i32) {
         }
         return;
     }
-    // One panel at a time.
-    hide();
-    hide_menu();
-    hide_tray();
-    hide_system();
-    hide_tasks();
-    hide_weather();
-    hide_calendar();
+    close_panels(&[Panel::Playlist]);
     let dpi = p.surface.dpi();
     let scale = dpi as f32 / 96.0;
     let w = (PLAYLIST_W as f32 * scale).round() as i32;
@@ -3562,36 +3814,9 @@ pub fn hide_playlist() {
     crate::host::request_pump();
 }
 
-/// Where a playlist control sits, in logical pixels of its window.
-fn playlist_control_rect(id: i32) -> (f32, f32, f32, f32) {
-    (
-        12.0 + 34.0 * id as f32,
-        PLAYLIST_H as f32 - 46.0,
-        32.0,
-        32.0,
-    )
-}
-
-/// Which playlist control is under a screen point, if any.
-fn playlist_control_at(p: &PlaylistPanel, sx: i32, sy: i32) -> Option<i32> {
-    let scale = p.surface.dpi() as f32 / 96.0;
-    let mut origin = POINT::default();
-    unsafe {
-        let _ = ClientToScreen(p.surface.hwnd, &mut origin);
-    }
-    let lx = (sx - origin.x) as f32 / scale;
-    let ly = (sy - origin.y) as f32 / scale;
-    for id in 0..7 {
-        let (x, y, w, h) = playlist_control_rect(id);
-        if lx >= x && lx < x + w && ly >= y && ly < y + h {
-            return Some(id);
-        }
-    }
-    None
-}
-
-/// Show the tooltip of a playlist control.
-fn show_playlist_tip(id: i32) {
+/// Show the tooltip of a playlist control. `lx`, `ly`, `lw`, `lh` are its place
+/// in the window, in logical pixels, as the Slint layout puts it.
+fn show_playlist_tip(id: i32, lx: f32, ly: f32, lw: f32, lh: f32) {
     let Some(p) = current_playlist() else {
         return;
     };
@@ -3624,7 +3849,6 @@ fn show_playlist_tip(id: i32) {
         .to_string(),
         _ => return,
     };
-    let (lx, ly, lw, lh) = playlist_control_rect(id);
     let scale = p.surface.dpi() as f32 / 96.0;
     let mut origin = POINT::default();
     unsafe {
@@ -4042,14 +4266,7 @@ pub fn open_calendar(offset: i32, length: i32) {
         }
         return;
     }
-    // One panel at a time.
-    hide();
-    hide_menu();
-    hide_tray();
-    hide_system();
-    hide_tasks();
-    hide_weather();
-    hide_playlist();
+    close_panels(&[Panel::Calendar]);
     c.reminders.replace(crate::calendar::load_reminders());
     let dpi = c.surface.dpi();
     let scale = dpi as f32 / 96.0;
@@ -4200,8 +4417,13 @@ unsafe extern "system" fn calendar_wnd_proc(
 
 // -------------------------------------------------------- notifications ---
 
-fn notif_height(rows: i32) -> i32 {
-    44 + rows.max(1) * NOTIF_ROW
+fn notif_height(rows: i32, expanded: i32) -> i32 {
+    let extra = if expanded >= 0 && expanded < rows {
+        NOTIF_EXPANDED - 56
+    } else {
+        0
+    };
+    44 + rows.max(1) * NOTIF_ROW + extra
 }
 
 /// Put the current notifications into the panel. Gives the number of rows.
@@ -4217,10 +4439,28 @@ fn fill_notifications(n: &NotificationsPanel) -> i32 {
             body: item.body.into(),
         })
         .collect();
+    n.expanded.set(-1);
+    n.ui.set_expanded(-1);
     let rows = items.len().max(1) as i32;
     n.ui.set_items(ModelRc::new(slint::VecModel::from(items)));
     n.seen.set(crate::notices::revision());
     rows
+}
+
+/// Set the panel to the size of its rows and the open row, beside the bell.
+/// `stay` is the old screen area to keep under the pointer for a moment.
+fn resize_notifications(n: &NotificationsPanel, rows: i32, stay: Option<RECT>) {
+    let dpi = n.dpi.get().max(96);
+    let scale = dpi as f32 / 96.0;
+    let w = (NOTIF_W as f32 * scale).round() as i32;
+    let h = (notif_height(rows, n.expanded.get()) as f32 * scale).round() as i32;
+    let (x, y) = place(n.anchor.get(), w, h);
+    n.surface.resize(w, h, n.surface.dpi());
+    n.surface.show_at(x, y, w, h);
+    if let Some(old) = stay {
+        n.stay.set(old);
+    }
+    n.outside.set(0);
 }
 
 /// True while the notification panel is on screen.
@@ -4237,15 +4477,7 @@ pub fn show_notifications(anchor: i32, dpi: i32) {
     let Some(n) = current_notifications() else {
         return;
     };
-    // One panel at a time.
-    hide();
-    hide_menu();
-    hide_tray();
-    hide_system();
-    hide_tasks();
-    hide_weather();
-    hide_calendar();
-    hide_playlist();
+    close_panels(&[Panel::Notifications]);
     let dpi = dpi.max(96);
     n.anchor.set(anchor);
     n.dpi.set(dpi);
@@ -4253,12 +4485,7 @@ pub fn show_notifications(anchor: i32, dpi: i32) {
     n.keep.set(keep_rect(anchor, 28, dpi));
     n.stay.set(RECT::default());
     let rows = fill_notifications(&n);
-    let scale = dpi as f32 / 96.0;
-    let w = (NOTIF_W as f32 * scale).round() as i32;
-    let h = (notif_height(rows) as f32 * scale).round() as i32;
-    n.surface.resize(w, h, n.surface.dpi());
-    let (x, y) = place(anchor, w, h);
-    n.surface.show_at(x, y, w, h);
+    resize_notifications(&n, rows, None);
     unsafe {
         SetTimer(n.surface.hwnd, TIMER_NOTIF_POLL, MENU_POLL_MS, None);
     }
@@ -4339,15 +4566,7 @@ unsafe extern "system" fn notifications_wnd_proc(
                     let mut old = RECT::default();
                     let _ = GetWindowRect(n.surface.hwnd, &mut old);
                     let rows = fill_notifications(&n);
-                    let dpi = n.dpi.get().max(96);
-                    let scale = dpi as f32 / 96.0;
-                    let w = (NOTIF_W as f32 * scale).round() as i32;
-                    let h = (notif_height(rows) as f32 * scale).round() as i32;
-                    let (x, y) = place(n.anchor.get(), w, h);
-                    n.surface.resize(w, h, n.surface.dpi());
-                    n.surface.show_at(x, y, w, h);
-                    n.stay.set(old);
-                    n.outside.set(0);
+                    resize_notifications(&n, rows, Some(old));
                     n.surface.pump();
                 }
                 return LRESULT(0);
@@ -4412,12 +4631,7 @@ pub fn show_system(anchor: i32, length: i32, dpi: i32) {
     let Some(s) = current_system() else {
         return;
     };
-    // One panel at a time.
-    hide();
-    hide_menu();
-    hide_tray();
-    hide_tasks();
-    hide_weather();
+    close_panels(&[Panel::System]);
     let scale = dpi.max(96) as f32 / 96.0;
     let w = (SYSTEM_W as f32 * scale).round() as i32;
     let h = ((SYSTEM_PAD * 2 + SYSTEM_ROWS * SYSTEM_ROW) as f32 * scale).round() as i32;
@@ -4461,12 +4675,7 @@ pub fn show_weather(view: crate::weather::View, anchor: i32, length: i32) {
     let Some(w) = current_weather() else {
         return;
     };
-    // One panel at a time.
-    hide();
-    hide_menu();
-    hide_tray();
-    hide_tasks();
-    hide_system();
+    close_panels(&[Panel::Weather]);
     let dpi = (unsafe { GetDpiForWindow(w.surface.hwnd) } as i32).max(96);
     let scale = dpi as f32 / 96.0;
     let rows = view.days.len().clamp(1, 7) as i32;
@@ -4603,26 +4812,102 @@ unsafe extern "system" fn weather_wnd_proc(
 
 // -------------------------------------------------------- monitor panel ---
 
-fn monitor_height(rows: usize) -> i32 {
-    MONITOR_TOP + rows.max(1) as i32 * MONITOR_ROW
+fn percent_fraction(value: &str) -> f32 {
+    value
+        .strip_suffix('%')
+        .and_then(|text| text.trim().parse::<f32>().ok())
+        .map(|v| (v / 100.0).clamp(0.0, 1.0))
+        .unwrap_or(-1.0)
 }
 
-fn monitor_rows(
+/// The heading a monitor reading belongs under.
+fn monitor_group(label: &str) -> &'static str {
+    match label {
+        "CPU use" => "CPU",
+        "Memory use" | "Memory" | "Available" | "Page file" => "Memory",
+        "Disk use" | "Disk free" | "Disk" => "Disk",
+        "Download" | "Upload" | "Downloaded" | "Uploaded" => "Network",
+        "GPU use" | "GPU memory" => "GPU",
+        "Battery" | "Power" => "Battery",
+        _ => "",
+    }
+}
+
+/// Everything the monitor detail panel draws: the reading cards, the core
+/// cards, and the height of the window they need.
+struct MonitorLayout {
+    rows: Vec<MonitorRow>,
+    cpus: Vec<MonitorRow>,
+    core_title_y: f32,
+    height: i32,
+}
+
+fn monitor_layout(
     parts: crate::monitor::Parts,
     snapshot: &crate::monitor::Snapshot,
-) -> Vec<MonitorRow> {
-    crate::monitor::detail_rows(parts, snapshot)
-        .into_iter()
-        .map(|(label, value)| MonitorRow {
+) -> MonitorLayout {
+    let mut rows: Vec<MonitorRow> = Vec::new();
+    let mut y = MONITOR_TOP;
+    let mut last_group = "";
+    for (label, value) in crate::monitor::detail_rows(parts, snapshot) {
+        let group = monitor_group(&label);
+        let heading = if !group.is_empty() && group != last_group {
+            last_group = group;
+            group
+        } else {
+            ""
+        };
+        if !heading.is_empty() {
+            y += MONITOR_HEADING;
+        }
+        rows.push(MonitorRow {
             label: label.into(),
-            value: value.into(),
-        })
-        .collect()
+            value: value.clone().into(),
+            heading: heading.into(),
+            fraction: percent_fraction(&value),
+            y: y as f32,
+        });
+        y += MONITOR_ROW + MONITOR_GAP;
+    }
+    let mut cpus: Vec<MonitorRow> = Vec::new();
+    let mut core_title_y = -100.0f32;
+    let cores = crate::monitor::detail_cores(parts, snapshot);
+    if !cores.is_empty() {
+        if !rows.is_empty() {
+            y += 2;
+        }
+        core_title_y = y as f32;
+        y += MONITOR_CORE_HEAD;
+        for (i, (label, value)) in cores.into_iter().enumerate() {
+            let line = i / MONITOR_CORE_COLS;
+            let cy = y + line as i32 * (MONITOR_CORE_ROW + MONITOR_CORE_GAP);
+            cpus.push(MonitorRow {
+                label: label.into(),
+                value: value.clone().into(),
+                heading: "".into(),
+                fraction: percent_fraction(&value),
+                y: cy as f32,
+            });
+        }
+        let lines = cpus.len().div_ceil(MONITOR_CORE_COLS) as i32;
+        y += lines * (MONITOR_CORE_ROW + MONITOR_CORE_GAP) - MONITOR_CORE_GAP;
+    } else if !rows.is_empty() {
+        y -= MONITOR_GAP;
+    } else {
+        y += MONITOR_ROW;
+    }
+    MonitorLayout {
+        rows,
+        cpus,
+        core_title_y,
+        height: y + MONITOR_PAD,
+    }
 }
 
-/// Show the monitor detail panel beside the module, which starts at `anchor`
-/// device pixels along the bar and is `length` pixels long.
+/// Show the monitor detail panel for `bar` beside the module, which starts at
+/// `anchor` device pixels along the bar and is `length` pixels long.
 pub fn show_monitor(
+    bar: usize,
     parts: crate::monitor::Parts,
     snapshot: &crate::monitor::Snapshot,
     anchor: i32,
@@ -4632,27 +4917,24 @@ pub fn show_monitor(
     let Some(m) = current_monitor() else {
         return;
     };
-    // One panel at a time.
-    hide();
-    hide_menu();
-    hide_tray();
-    hide_tasks();
-    hide_system();
-    hide_weather();
-    hide_calendar();
-    hide_playlist();
-    hide_notifications();
-    let rows = monitor_rows(parts, snapshot);
-    let count = rows.len().max(1);
+    close_panels(&[Panel::Monitor]);
+    let layout = monitor_layout(parts, snapshot);
     let dpi = dpi.max(96);
     let scale = dpi as f32 / 96.0;
     let w = (MONITOR_W as f32 * scale).round() as i32;
-    let h = (monitor_height(count) as f32 * scale).round() as i32;
-    m.ui.set_rows(ModelRc::new(slint::VecModel::from(rows)));
+    let h = (layout.height as f32 * scale).round() as i32;
+    m.ui.set_rows(ModelRc::new(slint::VecModel::from(layout.rows)));
+    m.ui.set_cpus(ModelRc::new(slint::VecModel::from(layout.cpus)));
+    m.ui.set_core_title_y(layout.core_title_y);
     m.surface.resize(w, h, m.surface.dpi());
     m.outside.set(0);
-    m.keep.set(keep_rect(anchor, length, dpi));
-    let (x, y) = place(anchor, w, h);
+    m.bar.set(bar);
+    m.anchor.set(anchor);
+    m.dpi.set(dpi);
+    let (x, y) = crate::with_bar(bar, || {
+        m.keep.set(keep_rect(anchor, length, dpi));
+        place(anchor, w, h)
+    });
     m.surface.show_at(x, y, w, h);
     unsafe {
         SetTimer(m.surface.hwnd, TIMER_MONITOR_POLL, MENU_POLL_MS, None);
@@ -4660,16 +4942,30 @@ pub fn show_monitor(
     m.surface.pump();
 }
 
-/// Put new readings in the open panel.
-pub fn set_monitor(parts: crate::monitor::Parts, snapshot: &crate::monitor::Snapshot) {
+/// Put new readings from the bar that opened the panel into the open panel.
+/// Readings from the other bars are ignored: each bar has its own monitor
+/// parts, and letting them all write here made the panel flicker.
+pub fn set_monitor(bar: usize, parts: crate::monitor::Parts, snapshot: &crate::monitor::Snapshot) {
     let Some(m) = current_monitor() else {
         return;
     };
-    if !m.surface.visible() {
+    if !m.surface.visible() || m.bar.get() != bar {
         return;
     }
-    let rows = monitor_rows(parts, snapshot);
-    m.ui.set_rows(ModelRc::new(slint::VecModel::from(rows)));
+    let layout = monitor_layout(parts, snapshot);
+    let dpi = m.dpi.get().max(96);
+    let scale = dpi as f32 / 96.0;
+    let w = (MONITOR_W as f32 * scale).round() as i32;
+    let h = (layout.height as f32 * scale).round() as i32;
+    m.ui.set_rows(ModelRc::new(slint::VecModel::from(layout.rows)));
+    m.ui.set_cpus(ModelRc::new(slint::VecModel::from(layout.cpus)));
+    m.ui.set_core_title_y(layout.core_title_y);
+    if m.surface.size.get() != (w, h) {
+        m.surface.resize(w, h, m.surface.dpi());
+        let anchor = m.anchor.get();
+        let (x, y) = crate::with_bar(bar, || place(anchor, w, h));
+        m.surface.show_at(x, y, w, h);
+    }
     m.surface.pump();
 }
 
@@ -4883,11 +5179,7 @@ pub fn show_tasks(items: Vec<TaskEntry>, anchor: i32, dpi: i32) {
     if items.is_empty() {
         return;
     }
-    // One panel at a time.
-    hide_system();
-    hide_menu();
-    hide_tray();
-    hide_weather();
+    close_panels(&[Panel::Tasks]);
     let rows = items.len().min(TASKS_MAX_ROWS) as i32;
     let scale = dpi.max(96) as f32 / 96.0;
     let w = (TASKS_W as f32 * scale).round() as i32;
@@ -5013,7 +5305,7 @@ pub fn show_tray(items: Vec<TrayItem>, anchor: i32, dpi: i32) {
     if items.is_empty() {
         return;
     }
-    hide_tasks();
+    close_panels(&[Panel::Tray]);
     let rows = (items.len() as i32 + TRAY_COLS - 1) / TRAY_COLS;
     let scale = dpi.max(96) as f32 / 96.0;
     let w = ((TRAY_MARGIN * 2 + TRAY_COLS * TRAY_PITCH) as f32 * scale).round() as i32;
@@ -5092,6 +5384,7 @@ pub fn show(anchor: i32, width: i32, height: i32) {
     let Some(p) = current() else {
         return;
     };
+    close_panels(&[Panel::Launcher]);
     p.bar.set(crate::active_bar());
     // Remember who had focus, so it can get it back when the list closes.
     let foreground = unsafe { GetForegroundWindow() };
@@ -5140,6 +5433,8 @@ pub fn show_menu(entries: Vec<MenuEntry>, width: i32, height: i32) {
     let Some(m) = current_menu() else {
         return;
     };
+    // The app list behind a right-click menu stays open.
+    close_panels(&[Panel::Launcher, Panel::Menu]);
     m.bar.set(crate::active_bar());
     m.ui.set_menu(slint::ModelRc::new(slint::VecModel::from(entries)));
     m.surface.resize(width, height, m.surface.dpi());
