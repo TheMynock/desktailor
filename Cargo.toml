@@ -9,6 +9,23 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
 notify = "6"
+rodio = { version = "0.23", default-features = false, features = [
+    "playback",
+    "flac",
+    "mp3",
+    "mp4",
+    "vorbis",
+    "wav",
+] }
+lofty = "0.22"
+opus-pure = "0.2"
+image = { version = "0.25", default-features = false, features = [
+    "jpeg",
+    "png",
+    "gif",
+    "webp",
+    "bmp",
+] }
 
 # Slint with ONLY the software renderer and no windowing backend: we own the
 # Win32 window and just ask Slint to draw into a pixel buffer.
@@ -18,6 +35,9 @@ slint = { version = "1.15", default-features = false, features = [
     "renderer-software",
     "software-renderer-systemfonts",
 ] }
+# The ListView widget embeds pictures of its scroll arrows; the Slint runtime
+# needs its picture decoders to load them.
+i-slint-core = { version = "1.15", features = ["image-decoders", "svg"] }
 
 [build-dependencies]
 slint-build = "1.15"
@@ -30,6 +50,8 @@ features = [
     "Win32_Graphics_Gdi",
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
     "Win32_Networking_WinHttp",
     "Win32_Security",
     "Win32_Storage_FileSystem",
@@ -39,12 +61,14 @@ features = [
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Console",
     "Win32_System_LibraryLoader",
+    "Win32_System_Performance",
     "Win32_System_Power",
     "Win32_System_Registry",
     "Win32_System_Search",
     "Win32_System_Shutdown",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_System_WinRT",
     "Win32_UI_Accessibility",
     "Win32_UI_Controls",
     "Win32_UI_Controls_Dialogs",
@@ -54,4 +78,9 @@ features = [
     "Win32_UI_Shell_Common",
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
+    "ApplicationModel",
+    "Foundation",
+    "Foundation_Collections",
+    "UI_Notifications",
+    "UI_Notifications_Management",
 ]

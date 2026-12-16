@@ -15,7 +15,8 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, SendInput, UnregisterHotKey, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
     KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, VIRTUAL_KEY,
-    VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_RWIN, VK_SPACE,
+    VK_CONTROL, VK_ESCAPE, VK_LEFT, VK_LWIN, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE,
+    VK_MEDIA_PREV_TRACK, VK_MEDIA_STOP, VK_RIGHT, VK_RWIN, VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, PostMessageW, SetWindowsHookExW,
@@ -23,9 +24,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
-/// Ids of the two hotkeys, as `WM_HOTKEY` reports them.
+/// Ids of the hotkeys, as `WM_HOTKEY` reports them.
 pub const HOTKEY_LAUNCHER: i32 = 1;
 pub const HOTKEY_SETTINGS: i32 = 2;
+pub const HOTKEY_MEDIA_PLAY: i32 = 3;
+pub const HOTKEY_MEDIA_NEXT: i32 = 4;
+pub const HOTKEY_MEDIA_PREV: i32 = 5;
+pub const HOTKEY_MEDIA_STOP: i32 = 6;
 
 /// Posted to the bar window when the Windows key was tapped.
 pub const WM_WIN_TAP: u32 = WM_APP + 10;
@@ -70,8 +75,16 @@ pub fn bind(hwnd: HWND) {
         let old = TARGET.swap(hwnd.0 as isize, Ordering::SeqCst);
         if old != 0 && old != hwnd.0 as isize {
             let old = HWND(old as *mut _);
-            let _ = UnregisterHotKey(old, HOTKEY_LAUNCHER);
-            let _ = UnregisterHotKey(old, HOTKEY_SETTINGS);
+            for id in [
+                HOTKEY_LAUNCHER,
+                HOTKEY_SETTINGS,
+                HOTKEY_MEDIA_PLAY,
+                HOTKEY_MEDIA_NEXT,
+                HOTKEY_MEDIA_PREV,
+                HOTKEY_MEDIA_STOP,
+            ] {
+                let _ = UnregisterHotKey(old, id);
+            }
         }
         let mods = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
         for (id, vk, what) in [
@@ -80,6 +93,17 @@ pub fn bind(hwnd: HWND) {
         ] {
             if let Err(e) = RegisterHotKey(hwnd, id, mods, vk as u32) {
                 crate::warn!("Ctrl+Alt+{what}: another program owns that key ({e})");
+            }
+        }
+        // The media keys on the keyboard. Another program may own them.
+        for (id, vk, what) in [
+            (HOTKEY_MEDIA_PLAY, VK_MEDIA_PLAY_PAUSE.0, "play/pause"),
+            (HOTKEY_MEDIA_NEXT, VK_MEDIA_NEXT_TRACK.0, "next track"),
+            (HOTKEY_MEDIA_PREV, VK_MEDIA_PREV_TRACK.0, "previous track"),
+            (HOTKEY_MEDIA_STOP, VK_MEDIA_STOP.0, "stop"),
+        ] {
+            if let Err(e) = RegisterHotKey(hwnd, id, MOD_NOREPEAT, vk as u32) {
+                crate::warn!("media key {what}: another program owns that key ({e})");
             }
         }
         BOUND.store(true, Ordering::SeqCst);
@@ -94,6 +118,61 @@ pub fn show_start_menu() {
         key_input(VK_ESCAPE.0, false),
         key_input(VK_ESCAPE.0, true),
         key_input(VK_CONTROL.0, true),
+    ];
+    send(&inputs);
+}
+
+/// Switch to the virtual desktop before (-1) or after (1) this one, with
+/// Windows' own keys: Win+Ctrl+Left or Win+Ctrl+Right.
+pub fn switch_desktop(direction: i32) {
+    let vk = if direction < 0 { VK_LEFT.0 } else { VK_RIGHT.0 };
+    let inputs = [
+        key_input(VK_LWIN.0, false),
+        key_input(VK_CONTROL.0, false),
+        key_input(vk, false),
+        key_input(vk, true),
+        key_input(VK_CONTROL.0, true),
+        key_input(VK_LWIN.0, true),
+    ];
+    send(&inputs);
+}
+
+/// True on Windows 11 (build 22000 and later).
+fn is_windows_11() -> bool {
+    use windows::core::w;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
+    let mut buf = [0u16; 32];
+    let mut size = (buf.len() * 2) as u32;
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"),
+            w!("CurrentBuildNumber"),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr() as *mut _),
+            Some(&mut size),
+        )
+    };
+    if r != windows::Win32::Foundation::ERROR_SUCCESS {
+        return true;
+    }
+    let len = (size as usize / 2).min(buf.len());
+    String::from_utf16_lossy(&buf[..len])
+        .trim_matches(char::from(0))
+        .parse::<u32>()
+        .map(|b| b >= 22000)
+        .unwrap_or(true)
+}
+
+/// The Windows notification panel: Win+N on Windows 11, Win+A on Windows 10.
+pub fn notification_center() {
+    let key = if is_windows_11() { 0x4E } else { 0x41 };
+    let inputs = [
+        key_input(VK_LWIN.0, false),
+        key_input(key, false),
+        key_input(key, true),
+        key_input(VK_LWIN.0, true),
     ];
     send(&inputs);
 }

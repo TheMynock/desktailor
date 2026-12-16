@@ -17,8 +17,11 @@
 
 mod clock;
 mod command;
+mod desktops;
 mod icons;
 pub mod launcher;
+pub mod media;
+mod monitor;
 mod system;
 mod tasks;
 pub mod title;
@@ -62,7 +65,10 @@ pub fn create(kind: &str) -> Option<Box<dyn Module>> {
     match kind {
         "clock" => Some(Box::new(clock::ClockModule::new())),
         "command" => Some(Box::new(command::CommandModule::new())),
+        "desktops" => Some(Box::new(desktops::DesktopsModule::new())),
         "launcher" => Some(Box::new(launcher::LauncherModule::new())),
+        "media" => Some(Box::new(media::MediaModule::new())),
+        "monitor" => Some(Box::new(monitor::MonitorModule::new())),
         "tasks" => Some(Box::new(tasks::TasksModule::new())),
         "tray" => Some(Box::new(tray::TrayModule::new())),
         "system" => Some(Box::new(system::SystemModule::new())),
@@ -80,7 +86,10 @@ pub fn is_builtin(kind: &str) -> bool {
         kind,
         "clock"
             | "command"
+            | "desktops"
             | "launcher"
+            | "media"
+            | "monitor"
             | "tasks"
             | "tray"
             | "system"

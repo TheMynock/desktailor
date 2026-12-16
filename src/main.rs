@@ -4,6 +4,7 @@
 
 mod apps;
 mod autostart;
+mod calendar;
 mod config;
 mod host;
 mod import;
@@ -13,6 +14,10 @@ mod layout;
 mod log;
 mod menu;
 mod modules;
+mod monitor;
+mod notices;
+mod opus;
+mod player;
 mod popup;
 mod power;
 mod search;
@@ -1482,6 +1487,22 @@ unsafe fn handle_message(
             match wparam.0 as i32 {
                 keys::HOTKEY_LAUNCHER => toggle_launcher(),
                 keys::HOTKEY_SETTINGS => crate::popup::show_settings(),
+                keys::HOTKEY_MEDIA_PLAY => {
+                    crate::player::toggle();
+                    crate::host::request_pump();
+                }
+                keys::HOTKEY_MEDIA_NEXT => {
+                    crate::player::next();
+                    crate::host::request_pump();
+                }
+                keys::HOTKEY_MEDIA_PREV => {
+                    crate::player::prev();
+                    crate::host::request_pump();
+                }
+                keys::HOTKEY_MEDIA_STOP => {
+                    crate::player::stop();
+                    crate::host::request_pump();
+                }
                 _ => {}
             }
             LRESULT(0)

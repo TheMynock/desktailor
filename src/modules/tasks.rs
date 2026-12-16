@@ -132,6 +132,8 @@ struct State {
     dock_need: i32,
     /// Size the icons were loaded at, so a new bar thickness reloads them.
     icon_px: i32,
+    /// Length the centred task list asked for last, logical pixels.
+    centered_need: i32,
 }
 
 #[derive(Clone, Copy)]
@@ -337,9 +339,11 @@ impl Module for TasksModule {
     }
 
     fn preferred_size(&self, dpi: i32) -> Option<Size> {
-        // In a dock, the buttons say how long the bar has to be.
+        // In a dock the buttons say how long the bar has to be. When the
+        // icons are centred, the buttons say how long this module is, so the
+        // layout can centre it and its neighbours on the bar.
         let cfg = crate::current_bar();
-        if cfg.panel.mode != Mode::Dock {
+        if cfg.panel.mode != Mode::Dock && !cfg.tasks.centered {
             return None;
         }
         let st = self.state.borrow();
@@ -696,6 +700,7 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
         available,
         vertical,
         dock,
+        centered,
         quick,
         ql_width,
     ) = {
@@ -712,6 +717,7 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
             st.slot_length as f32 / scale,
             !st.cfg.panel.edge.is_horizontal(),
             st.cfg.panel.mode == Mode::Dock,
+            st.cfg.tasks.centered,
             st.cfg.tasks.quick_launch,
             st.cfg.tasks.quick_launch_width.max(0) as f32,
         )
@@ -857,13 +863,20 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
     // A dock is only as long as its modules need, and `preferred_size` says
     // how long this list is. When that changes, the bar must be laid out
     // again: the host then adds up every module's length and resizes the dock.
-    if dock {
+    if dock || centered {
         let need = dock_need(&rows, vertical, m);
         let changed = {
             let mut st = state.borrow_mut();
-            let changed = st.dock_need != need;
+            let changed = if centered {
+                let c = st.centered_need != need;
+                st.centered_need = need;
+                c
+            } else {
+                false
+            };
+            let d = st.dock_need != need;
             st.dock_need = need;
-            changed
+            changed || (dock && d)
         };
         if changed {
             crate::host::request_relayout();
@@ -1228,7 +1241,8 @@ fn index_at(
             return Some(i);
         }
     }
-    widths.len().checked_sub(1)
+    // Past the last button is empty bar: no button there.
+    None
 }
 
 // ------------------------------------------------------------ layout -------
@@ -1735,7 +1749,7 @@ mod tests {
         assert_eq!(index_at(&offsets, &widths, 40.0, 4.0, None), Some(0));
         assert_eq!(index_at(&offsets, &widths, 60.0, 4.0, None), Some(1));
         assert_eq!(index_at(&offsets, &widths, 250.0, 4.0, None), Some(2));
-        assert_eq!(index_at(&offsets, &widths, 900.0, 4.0, None), Some(2));
+        assert_eq!(index_at(&offsets, &widths, 900.0, 4.0, None), None);
         assert_eq!(index_at(&[], &[], 10.0, 4.0, None), None);
     }
 

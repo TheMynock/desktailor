@@ -26,6 +26,9 @@ pub struct ClockModule {
     /// The width the layout gives the clock, in logical pixels. The module
     /// asks for more only when that width is too small.
     given: Rc<Cell<i32>>,
+    /// Where the module sits on the bar, for the calendar panel.
+    offset: Rc<Cell<i32>>,
+    length: Rc<Cell<i32>>,
 }
 
 impl ClockModule {
@@ -35,6 +38,8 @@ impl ClockModule {
             format: Rc::new(Cell::new(ClockFormat::default())),
             need: Rc::new(Cell::new(0)),
             given: Rc::new(Cell::new(0)),
+            offset: Rc::new(Cell::new(0)),
+            length: Rc::new(Cell::new(48)),
         }
     }
 }
@@ -94,20 +99,56 @@ impl Module for ClockModule {
 
     fn start(&mut self, ui: &PanelWindow) {
         let format = self.format.clone();
-        update(ui, format.get());
+        let offset = self.offset.clone();
+        let length = self.length.clone();
+        ui.global::<ClockState>().on_toggle(move || {
+            if crate::popup::calendar_open() {
+                crate::popup::hide_calendar();
+            } else {
+                crate::popup::open_calendar(offset.get(), length.get());
+            }
+        });
+        // What the marks were read for: today's date and the reminders revision.
+        let seen = Rc::new(Cell::new((0i32, 0u32, 0u32, u64::MAX)));
+        let marks = Rc::new(Cell::new((false, false)));
+        refresh_marks(&seen, &marks);
+        update(ui, format.get(), marks.get());
         let weak = ui.as_weak();
         // Setting an unchanged property doesn't trigger a repaint, so polling
         // twice a second costs essentially nothing while the minute is stable.
         self.timer
             .start(TimerMode::Repeated, Duration::from_millis(500), move || {
                 if let Some(ui) = weak.upgrade() {
-                    update(&ui, format.get());
+                    refresh_marks(&seen, &marks);
+                    update(&ui, format.get(), marks.get());
                 }
             });
     }
+
+    fn set_slot(&mut self, offset: i32, length: i32) {
+        self.offset.set(offset);
+        self.length.set(length);
+    }
 }
 
-fn update(ui: &PanelWindow, format: ClockFormat) {
+/// Re-read today's reminders and holiday only when the day or the reminders
+/// file changed.
+fn refresh_marks(seen: &Rc<Cell<(i32, u32, u32, u64)>>, marks: &Rc<Cell<(bool, bool)>>) {
+    let (y, m, d) = crate::calendar::today();
+    let rev = crate::calendar::revision();
+    if seen.get() == (y, m, d, rev) {
+        return;
+    }
+    seen.set((y, m, d, rev));
+    let list = crate::calendar::load_reminders();
+    let key = crate::calendar::date_key(y, m, d);
+    marks.set((
+        crate::calendar::has_reminder(&key, &list),
+        crate::calendar::is_holiday(y, m, d),
+    ));
+}
+
+fn update(ui: &PanelWindow, format: ClockFormat, marks: (bool, bool)) {
     let t = unsafe { GetLocalTime() };
     let day = DAYS[(t.wDayOfWeek as usize).min(6)];
     let month = MONTHS[(t.wMonth as usize).clamp(1, 12) - 1];
@@ -129,4 +170,10 @@ fn update(ui: &PanelWindow, format: ClockFormat) {
     state.set_minutes(format!("{:02}", t.wMinute).into());
     state.set_ampm(ampm.into());
     state.set_date(format!("{day} {} {month}", t.wDay).into());
+    if state.get_reminder_mark() != marks.0 {
+        state.set_reminder_mark(marks.0);
+    }
+    if state.get_holiday_mark() != marks.1 {
+        state.set_holiday_mark(marks.1);
+    }
 }

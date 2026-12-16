@@ -85,6 +85,8 @@ struct Tip {
     /// An item under the pointer, waiting out its delay.
     pending: Option<Ask>,
     anchor: Item,
+    /// True: put the tip above the item itself, not outside the bar.
+    near: bool,
 }
 
 thread_local! {
@@ -113,6 +115,16 @@ pub fn end_move() {
 /// The pointer rests on an item: show `text` for it after the usual delay.
 /// `item` is the item's rectangle on the screen.
 pub fn show(text: &str, item: Item) {
+    show_with(text, item, false);
+}
+
+/// Like `show`, but the tip sits just above the item itself. For windows that
+/// are not the bar.
+pub fn show_near(text: &str, item: Item) {
+    show_with(text, item, true);
+}
+
+fn show_with(text: &str, item: Item, near: bool) {
     CLAIMED.with(|c| c.set(true));
     if text.is_empty() {
         hide();
@@ -124,15 +136,16 @@ pub fn show(text: &str, item: Item) {
         let Some(tip) = slot.as_mut() else {
             return;
         };
-        if tip.text == text {
+        if tip.text == text && tip.near == near {
             return; // already up
         }
-        if matches!(&tip.pending, Some(Ask::Text(p)) if p == text) {
+        if matches!(&tip.pending, Some(Ask::Text(p)) if p == text) && tip.near == near {
             return; // already waiting its turn
         }
         hide_now(tip);
         tip.pending = Some(Ask::Text(text.to_string()));
         tip.anchor = item;
+        tip.near = near;
         unsafe {
             SetTimer(crate::host::panel_hwnd(), TIMER_TIP, DELAY_MS, None);
         }
@@ -378,8 +391,7 @@ fn place(tip: &mut Tip, text: &str, item: Item) {
     let mut wide: Vec<u16> = text.encode_utf16().collect();
     wide.push(0);
     let mut info = tool_info(tip.owner, PWSTR(wide.as_mut_ptr()));
-    let edge = crate::bar_edge();
-    let bar = crate::bar_rect();
+    let near = tip.near;
     unsafe {
         SendMessageW(
             tip.window,
@@ -389,7 +401,11 @@ fn place(tip: &mut Tip, text: &str, item: Item) {
         );
         // The tip sizes itself when it first shows, so show it near its place,
         // then move it to the exact place with its real size.
-        let (rx, ry) = position(edge, bar, item, MAX_WIDTH, 30);
+        let (rx, ry) = if near {
+            position_near(item, MAX_WIDTH, 30)
+        } else {
+            position(crate::bar_edge(), crate::bar_rect(), item, MAX_WIDTH, 30)
+        };
         SendMessageW(
             tip.window,
             TTM_TRACKPOSITION,
@@ -404,13 +420,13 @@ fn place(tip: &mut Tip, text: &str, item: Item) {
         );
         let mut rect = RECT::default();
         let _ = GetWindowRect(tip.window, &mut rect);
-        let (tx, ty) = position(
-            edge,
-            bar,
-            item,
-            (rect.right - rect.left).max(0),
-            (rect.bottom - rect.top).max(0),
-        );
+        let w = (rect.right - rect.left).max(0);
+        let h = (rect.bottom - rect.top).max(0);
+        let (tx, ty) = if near {
+            position_near(item, w, h)
+        } else {
+            position(crate::bar_edge(), crate::bar_rect(), item, w, h)
+        };
         SendMessageW(
             tip.window,
             TTM_TRACKPOSITION,
@@ -442,6 +458,20 @@ fn position(edge: Edge, bar: Option<RECT>, item: Item, w: i32, h: i32) -> (i32, 
     };
     x = x.clamp(mon.left + EDGE, (mon.right - w - EDGE).max(mon.left + EDGE));
     y = y.clamp(mon.top + EDGE, (mon.bottom - h - EDGE).max(mon.top + EDGE));
+    (x, y)
+}
+
+/// Top left corner of a tip just above the item (or below it when there is no
+/// room above), centred on the item and kept inside the monitor.
+fn position_near(item: Item, w: i32, h: i32) -> (i32, i32) {
+    let mon = crate::monitor_rect();
+    let cx = item.x + item.width / 2;
+    let mut y = item.y - h - GAP;
+    if y < mon.top + EDGE {
+        y = item.y + item.height + GAP;
+    }
+    let x = (cx - w / 2).clamp(mon.left + EDGE, (mon.right - w - EDGE).max(mon.left + EDGE));
+    let y = y.clamp(mon.top + EDGE, (mon.bottom - h - EDGE).max(mon.top + EDGE));
     (x, y)
 }
 
@@ -524,6 +554,7 @@ fn ensure(tip: &mut Option<Tip>) -> &mut Option<Tip> {
         text: String::new(),
         pending: None,
         anchor: Item::default(),
+        near: false,
     });
     tip
 }

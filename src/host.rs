@@ -352,9 +352,10 @@ impl Host {
             .set_bar_background(Color::from_argb_u8(cfg.alpha(), r, g, b));
         self.ui.set_font(cfg.panel.font.clone().into());
         let (tr, tg, tb) = config::parse_color(&cfg.panel.text_color).unwrap_or((255, 255, 255));
-        self.ui
-            .global::<PanelTheme>()
-            .set_text(Color::from_rgb_u8(tr, tg, tb));
+        let (hr, hg, hb) = crate::config::holiday_color(r, g, b);
+        let theme = self.ui.global::<PanelTheme>();
+        theme.set_text(Color::from_rgb_u8(tr, tg, tb));
+        theme.set_holiday(Color::from_rgb_u8(hr, hg, hb));
         // The menus and the settings window follow the bar.
         crate::popup::refresh_theme();
         // A pin made from the app list or the task list shows on the settings

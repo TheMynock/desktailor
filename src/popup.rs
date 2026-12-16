@@ -10,29 +10,39 @@
 //! changing the app list behind it.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::ffi::c_void;
+use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::mpsc;
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
 use slint::platform::{PointerEventButton, WindowEvent};
-use slint::{ComponentHandle, LogicalPosition, Model, ModelRc, PhysicalSize};
+use slint::{ComponentHandle, Image, LogicalPosition, Model, ModelRc, PhysicalSize};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Controls::Dialogs::{ChooseColorW, CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW};
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+use windows::Win32::UI::Shell::{
+    FileOpenDialog, FileSaveDialog, IFileOpenDialog, IFileSaveDialog, ShellExecuteW,
+    FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT,
+    FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::apps;
 use crate::config::{config_path, BarCfg, Config, Edge, ItemCfg, Mode, SizeSpec, TaskbarMode};
 use crate::ui::{
-    AppItem, LauncherPopup, MenuEntry, MiniItem, PanelMenu, PopupTheme, SettingsState,
-    SettingsWindow, SystemPopup, TaskEntry, TasksPopup, TrayItem, TrayPopup, WeatherDayItem,
-    WeatherPopup, WeatherStat,
+    AppItem, CalendarDay, CalendarWindow, LauncherPopup, MenuEntry, MiniItem, MonitorPopup,
+    MonitorRow, NoticeItem, NotificationsPopup, PanelMenu, PlaylistWindow, PopupTheme,
+    SettingsState, SettingsWindow, SystemPopup, TaskEntry, TasksPopup, TrackItem, TrayItem,
+    TrayPopup, WeatherDayItem, WeatherPopup, WeatherStat,
 };
 
 /// Not exported by the windows-crate modules we import.
@@ -54,6 +64,37 @@ const TIMER_SETTINGS: usize = 30;
 const TIMER_WEATHER: usize = 31;
 /// Checks where the pointer is while the weather panel is open.
 const TIMER_WEATHER_POLL: usize = 32;
+const TIMER_PLAYLIST: usize = 33;
+/// One-shot timer that scrolls the list to the playing song after it shows.
+const TIMER_PLAYLIST_SCROLL: usize = 34;
+const TIMER_CALENDAR: usize = 35;
+const TIMER_NOTIF: usize = 36;
+/// Checks where the pointer is while the notification panel is open.
+const TIMER_NOTIF_POLL: usize = 37;
+const TIMER_MONITOR: usize = 38;
+/// Checks where the pointer is while the monitor detail panel is open.
+const TIMER_MONITOR_POLL: usize = 39;
+/// The monitor detail panel, logical pixels. Must match MonitorPopup in
+/// panel.slint.
+const MONITOR_W: i32 = 300;
+const MONITOR_ROW: i32 = 26;
+/// The heading above the first row, including the top and bottom padding.
+const MONITOR_TOP: i32 = 42;
+/// The notification panel, logical pixels. Must match NotificationsPopup in
+/// panel.slint.
+const NOTIF_W: i32 = 300;
+const NOTIF_ROW: i32 = 60;
+const NOTIF_MAX_ROWS: usize = 8;
+/// The calendar window, logical pixels. Must match CalendarWindow in
+/// panel.slint.
+const CALENDAR_W: i32 = 320;
+const CALENDAR_H: i32 = 470;
+/// The playlist window, logical pixels. Must match PlaylistWindow in
+/// panel.slint.
+const PLAYLIST_W: i32 = 380;
+const PLAYLIST_H: i32 = 600;
+/// Size of the cover pictures in the playlist window, device pixels.
+const PLAYLIST_COVER_PX: u32 = 192;
 /// The settings window, logical pixels. Must match SettingsWindow in
 /// panel.slint.
 const SETTINGS_W: i32 = 600;
@@ -186,10 +227,81 @@ struct Settings {
     ui: SettingsWindow,
 }
 
+/// The playlist window of the bar's own music player.
+struct PlaylistPanel {
+    surface: Surface,
+    ui: PlaylistWindow,
+    /// True while a button is held, so a drag draws at once.
+    dragging: Cell<bool>,
+    /// The rows last put into the window's list model.
+    rows: RefCell<Vec<TrackItem>>,
+    /// For each song in the playlist, its row in the window.
+    row_of_track: RefCell<Vec<usize>>,
+    /// The list model of the window.
+    model: RefCell<Option<Rc<slint::VecModel<TrackItem>>>>,
+    /// The playlist list version that `rows` was made from.
+    list_version: Cell<Option<u64>>,
+    /// The song that `rows` marks as active.
+    synced_current: Cell<Option<usize>>,
+    /// The search text, as typed in the window.
+    filter: RefCell<String>,
+    /// The search text that `rows` was made with.
+    synced_filter: RefCell<String>,
+    /// A scroll to the active row waits for the window to lay out.
+    scroll_pending: Cell<bool>,
+    /// The cover of the current song, read on a worker thread.
+    cover_path: RefCell<Option<PathBuf>>,
+    cover: RefCell<Option<Image>>,
+    cover_job: RefCell<Option<(PathBuf, mpsc::Receiver<Option<Vec<u8>>>)>>,
+}
+
+/// The notification panel beside the bell.
+struct NotificationsPanel {
+    surface: Surface,
+    ui: NotificationsPopup,
+    /// Checks in a row with the pointer away from the panel.
+    outside: Cell<u8>,
+    /// The bell on the bar. The pointer rests there just after opening.
+    keep: Cell<RECT>,
+    /// Where the bell starts, in device pixels along the bar.
+    anchor: Cell<i32>,
+    dpi: Cell<i32>,
+    /// The notification list revision the panel shows.
+    seen: Cell<u64>,
+    /// The Windows IDs of the rows shown now, in the same order.
+    ids: RefCell<Vec<u32>>,
+    /// The panel's old screen area after it shrinks, so the click that removed
+    /// a row does not also count as the pointer leaving the panel.
+    stay: Cell<RECT>,
+}
+
+/// The calendar window: the month, holidays and reminders.
+struct CalendarPanel {
+    surface: Surface,
+    ui: CalendarWindow,
+    /// The month on screen.
+    year: Cell<i32>,
+    month: Cell<u32>,
+    /// The day the reminder list belongs to.
+    selected: Cell<(i32, u32, u32)>,
+    /// Every saved reminder.
+    reminders: RefCell<Vec<(String, String)>>,
+}
+
 /// The weather panel under the weather module.
 struct WeatherPanel {
     surface: Surface,
     ui: WeatherPopup,
+    /// Checks in a row with the pointer away from the panel.
+    outside: Cell<u8>,
+    /// The module on the bar, where the pointer rests just after it opens.
+    keep: Cell<RECT>,
+}
+
+/// The system monitor detail panel under the monitor module.
+struct MonitorPanel {
+    surface: Surface,
+    ui: MonitorPopup,
     /// Checks in a row with the pointer away from the panel.
     outside: Cell<u8>,
     /// The module on the bar, where the pointer rests just after it opens.
@@ -233,6 +345,10 @@ thread_local! {
     static SYSTEM: RefCell<Option<Rc<SystemPanel>>> = const { RefCell::new(None) };
     static TASKS: RefCell<Option<Rc<TasksPanel>>> = const { RefCell::new(None) };
     static WEATHER: RefCell<Option<Rc<WeatherPanel>>> = const { RefCell::new(None) };
+    static PLAYLIST: RefCell<Option<Rc<PlaylistPanel>>> = const { RefCell::new(None) };
+    static CALENDAR: RefCell<Option<Rc<CalendarPanel>>> = const { RefCell::new(None) };
+    static NOTIFICATIONS: RefCell<Option<Rc<NotificationsPanel>>> = const { RefCell::new(None) };
+    static MONITOR: RefCell<Option<Rc<MonitorPanel>>> = const { RefCell::new(None) };
     static SETTINGS: RefCell<Option<Rc<Settings>>> = const { RefCell::new(None) };
     static TRAY_ACTION: RefCell<Option<TrayAction>> = const { RefCell::new(None) };
     static TASKS_ACTION: RefCell<Option<IndexFn>> = RefCell::new(None);
@@ -278,6 +394,22 @@ fn current_settings() -> Option<Rc<Settings>> {
 
 fn current_weather() -> Option<Rc<WeatherPanel>> {
     WEATHER.with(|w| w.borrow().clone())
+}
+
+fn current_playlist() -> Option<Rc<PlaylistPanel>> {
+    PLAYLIST.with(|p| p.borrow().clone())
+}
+
+fn current_calendar() -> Option<Rc<CalendarPanel>> {
+    CALENDAR.with(|c| c.borrow().clone())
+}
+
+fn current_notifications() -> Option<Rc<NotificationsPanel>> {
+    NOTIFICATIONS.with(|n| n.borrow().clone())
+}
+
+fn current_monitor() -> Option<Rc<MonitorPanel>> {
+    MONITOR.with(|m| m.borrow().clone())
 }
 
 /// The popup's position on screen: next to the launcher button, opening away
@@ -679,6 +811,299 @@ pub fn init() {
         }))
     });
 
+    // The playlist window of the music player is a normal window too, made
+    // last so it gets the next adapter.
+    let hwnd = match create_playlist_window() {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("playlist: could not create the window: {e}");
+            return;
+        }
+    };
+    let ui = match PlaylistWindow::new() {
+        Ok(u) => u,
+        Err(e) => {
+            eprintln!("playlist: could not create the UI: {e}");
+            return;
+        }
+    };
+    ui.on_add_files(|| {
+        let owner = current_playlist()
+            .map(|p| p.surface.hwnd)
+            .unwrap_or_default();
+        let paths = pick_paths(owner, false);
+        if !paths.is_empty() {
+            crate::player::add_paths(&paths);
+            playlist_changed();
+        }
+    });
+    ui.on_add_folder(|| {
+        let owner = current_playlist()
+            .map(|p| p.surface.hwnd)
+            .unwrap_or_default();
+        let paths = pick_paths(owner, true);
+        if !paths.is_empty() {
+            crate::player::add_paths(&paths);
+            playlist_changed();
+        }
+    });
+    ui.on_clear(|| {
+        crate::player::clear();
+        playlist_changed();
+    });
+    ui.on_save(|| {
+        let owner = current_playlist()
+            .map(|p| p.surface.hwnd)
+            .unwrap_or_default();
+        let Some(path) = pick_save_path(owner) else {
+            return;
+        };
+        if let Err(e) = crate::player::save_m3u(&path) {
+            eprintln!("playlist: cannot save {}: {e}", path.display());
+        }
+    });
+    ui.on_play(|index| {
+        crate::player::play_index(index.max(0) as usize);
+        playlist_changed();
+    });
+    ui.on_remove(|index| {
+        crate::player::remove_index(index.max(0) as usize);
+        playlist_changed();
+    });
+    ui.on_prev(|| {
+        crate::player::prev();
+        playlist_changed();
+    });
+    ui.on_toggle(|| {
+        crate::player::toggle();
+        playlist_changed();
+    });
+    ui.on_stop(|| {
+        crate::player::stop();
+        playlist_changed();
+    });
+    ui.on_next(|| {
+        crate::player::next();
+        playlist_changed();
+    });
+    ui.on_random(|| {
+        crate::player::toggle_shuffle();
+        playlist_changed();
+    });
+    ui.on_repeat_all(|| {
+        crate::player::toggle_repeat_all();
+        playlist_changed();
+    });
+    ui.on_repeat_one(|| {
+        crate::player::toggle_repeat_one();
+        playlist_changed();
+    });
+    ui.on_filter_changed(|text| {
+        if let Some(p) = current_playlist() {
+            *p.filter.borrow_mut() = text.to_string();
+        }
+        // The list is rebuilt on the next pump, not inside the text event.
+        crate::host::request_pump();
+    });
+    ui.on_hover_control(show_playlist_tip);
+    ui.on_unhover_control(|| {
+        let Some(p) = current_playlist() else {
+            return;
+        };
+        let mut pt = POINT::default();
+        let over = unsafe { GetCursorPos(&mut pt).is_ok() }
+            && playlist_control_at(&p, pt.x, pt.y).is_some();
+        if !over {
+            crate::tooltip::hide();
+        }
+    });
+    let _ = ui.show();
+    let Some(surface) = Surface::new(hwnd, TIMER_PLAYLIST) else {
+        eprintln!("playlist: Slint did not create a window");
+        return;
+    };
+    PLAYLIST.with(|slot| {
+        *slot.borrow_mut() = Some(Rc::new(PlaylistPanel {
+            surface,
+            ui,
+            dragging: Cell::new(false),
+            rows: RefCell::new(Vec::new()),
+            row_of_track: RefCell::new(Vec::new()),
+            model: RefCell::new(None),
+            list_version: Cell::new(None),
+            synced_current: Cell::new(None),
+            filter: RefCell::new(String::new()),
+            synced_filter: RefCell::new(String::new()),
+            scroll_pending: Cell::new(false),
+            cover_path: RefCell::new(None),
+            cover: RefCell::new(None),
+            cover_job: RefCell::new(None),
+        }))
+    });
+
+    // The calendar window is a normal window, made after the playlist so it
+    // gets the next adapter.
+    let hwnd = match create_calendar_window() {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("calendar: could not create the window: {e}");
+            return;
+        }
+    };
+    let ui = match CalendarWindow::new() {
+        Ok(u) => u,
+        Err(e) => {
+            eprintln!("calendar: could not create the UI: {e}");
+            return;
+        }
+    };
+    ui.set_weekdays(ModelRc::new(slint::VecModel::from(vec![
+        slint::SharedString::from("Sun"),
+        slint::SharedString::from("Mon"),
+        slint::SharedString::from("Tue"),
+        slint::SharedString::from("Wed"),
+        slint::SharedString::from("Thu"),
+        slint::SharedString::from("Fri"),
+        slint::SharedString::from("Sat"),
+    ])));
+    ui.on_prev_month(|| shift_calendar_month(-1));
+    ui.on_next_month(|| shift_calendar_month(1));
+    ui.on_today(|| {
+        if let Some(c) = current_calendar() {
+            let t = crate::calendar::today();
+            c.year.set(t.0);
+            c.month.set(t.1);
+            c.selected.set(t);
+            sync_calendar(&c);
+        }
+    });
+    ui.on_pick(|index| {
+        if let Some(c) = current_calendar() {
+            let (y, m) = (c.year.get(), c.month.get());
+            let first = crate::calendar::weekday(y, m, 1) as i32;
+            let (sy, sm, sd) = crate::calendar::add_days(y, m, 1, -first);
+            let d = crate::calendar::add_days(sy, sm, sd, index);
+            c.year.set(d.0);
+            c.month.set(d.1);
+            c.selected.set(d);
+            sync_calendar(&c);
+        }
+    });
+    ui.on_input_changed(|text| {
+        if let Some(c) = current_calendar() {
+            if c.ui.get_reminder_input().as_str() != text.as_str() {
+                c.ui.set_reminder_input(text);
+            }
+        }
+    });
+    ui.on_add_reminder(add_calendar_reminder);
+    ui.on_remove_reminder(remove_calendar_reminder);
+    let _ = ui.show();
+    let Some(surface) = Surface::new(hwnd, TIMER_CALENDAR) else {
+        eprintln!("calendar: Slint did not create a window");
+        return;
+    };
+    let now = crate::calendar::today();
+    CALENDAR.with(|slot| {
+        *slot.borrow_mut() = Some(Rc::new(CalendarPanel {
+            surface,
+            ui,
+            year: Cell::new(now.0),
+            month: Cell::new(now.1),
+            selected: Cell::new(now),
+            reminders: RefCell::new(crate::calendar::load_reminders()),
+        }))
+    });
+
+    // The notification panel is a popup with no focus, made after the
+    // calendar so it gets the next adapter.
+    let hwnd = match create_window(
+        w!("OfficiumseraNotificationsWindow"),
+        w!("Officiumsera Notifications"),
+        Some(notifications_wnd_proc),
+        true,
+    ) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("notifications: could not create the window: {e}");
+            return;
+        }
+    };
+    let ui = match NotificationsPopup::new() {
+        Ok(u) => u,
+        Err(e) => {
+            eprintln!("notifications: could not create the UI: {e}");
+            return;
+        }
+    };
+    ui.on_open_center(|| {
+        hide_notifications();
+        crate::keys::notification_center();
+    });
+    ui.on_remove(|index| {
+        let id = current_notifications()
+            .and_then(|n| n.ids.borrow().get(index.max(0) as usize).copied());
+        if let Some(id) = id {
+            crate::notices::remove(id);
+        }
+    });
+    ui.on_clear_all(|| {
+        crate::notices::clear_all();
+    });
+    let _ = ui.show();
+    let Some(surface) = Surface::new(hwnd, TIMER_NOTIF) else {
+        eprintln!("notifications: Slint did not create a window");
+        return;
+    };
+    NOTIFICATIONS.with(|slot| {
+        *slot.borrow_mut() = Some(Rc::new(NotificationsPanel {
+            surface,
+            ui,
+            outside: Cell::new(0),
+            keep: Cell::new(RECT::default()),
+            anchor: Cell::new(0),
+            dpi: Cell::new(96),
+            seen: Cell::new(0),
+            ids: RefCell::new(Vec::new()),
+            stay: Cell::new(RECT::default()),
+        }))
+    });
+
+    // The monitor detail panel is a popup with no focus, made after the
+    // notifications so it gets the next adapter.
+    let hwnd = match create_window(
+        w!("OfficiumseraMonitorWindow"),
+        w!("Officiumsera Monitor"),
+        Some(monitor_wnd_proc),
+        true,
+    ) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("monitor panel: could not create the window: {e}");
+            return;
+        }
+    };
+    let ui = match MonitorPopup::new() {
+        Ok(u) => u,
+        Err(e) => {
+            eprintln!("monitor panel: could not create the UI: {e}");
+            return;
+        }
+    };
+    let _ = ui.show();
+    let Some(surface) = Surface::new(hwnd, TIMER_MONITOR) else {
+        eprintln!("monitor panel: Slint did not create a window");
+        return;
+    };
+    MONITOR.with(|slot| {
+        *slot.borrow_mut() = Some(Rc::new(MonitorPanel {
+            surface,
+            ui,
+            outside: Cell::new(0),
+            keep: Cell::new(RECT::default()),
+        }))
+    });
+
     // The menus follow the bar's colours from the first frame.
     refresh_theme();
 }
@@ -695,6 +1120,8 @@ pub fn refresh_theme() {
     let hover = slint::Color::from_argb_u8(0x28, tr, tg, tb);
     let dim = slint::Color::from_argb_u8(0xB0, tr, tg, tb);
     let faint = slint::Color::from_argb_u8(0x20, tr, tg, tb);
+    let (hr, hg, hb) = crate::config::holiday_color(r, g, b);
+    let holiday = slint::Color::from_rgb_u8(hr, hg, hb);
     let font: slint::SharedString = cfg.panel.font.clone().into();
     // A menu is as see-through as the bar, but not so faint that its words
     // are hard to read. A clear bar has no colour of its own, so its menus
@@ -710,6 +1137,7 @@ pub fn refresh_theme() {
             let t = $ui.global::<PopupTheme>();
             t.set_background(background);
             t.set_text(text);
+            t.set_holiday(holiday);
             t.set_hover(hover);
             t.set_dim(dim);
             t.set_faint(faint);
@@ -738,6 +1166,20 @@ pub fn refresh_theme() {
     if let Some(s) = current_settings() {
         // The settings window is a normal window: it stays solid.
         apply!(s.ui, HWND::default());
+    }
+    if let Some(p) = current_playlist() {
+        // The playlist window is a normal window too: it stays solid.
+        apply!(p.ui, HWND::default());
+    }
+    if let Some(c) = current_calendar() {
+        // The calendar window is a normal window too: it stays solid.
+        apply!(c.ui, HWND::default());
+    }
+    if let Some(n) = current_notifications() {
+        apply!(n.ui, n.surface.hwnd);
+    }
+    if let Some(m) = current_monitor() {
+        apply!(m.ui, m.surface.hwnd);
     }
 }
 
@@ -1111,8 +1553,9 @@ fn push_values() {
     g.set_modules(slint::ModelRc::new(slint::VecModel::from(labels)));
     g.set_module_kinds(slint::ModelRc::new(slint::VecModel::from(kinds)));
     // A page that no longer exists (a module was removed) goes back to the bar.
-    // Page 0 is the program, page 1 the bar, then one page per module.
-    if g.get_page() < 0 || g.get_page() > g.get_modules().row_count() as i32 + 1 {
+    // Page 0 is the program, page 1 the bar, page 2 the layouts, then one page
+    // per module.
+    if g.get_page() < 0 || g.get_page() > g.get_modules().row_count() as i32 + 2 {
         g.set_page(1);
     }
 
@@ -1198,6 +1641,8 @@ fn push_values() {
     g.set_volume_steps(cfg.volume.steps);
     g.set_volume_style(cfg.volume.style.code());
     g.set_volume_background(tint(&cfg.volume.background));
+    g.set_media_style(cfg.media.style.code());
+    g.set_media_background(tint(&cfg.media.background));
     g.set_weather_city(cfg.weather.city.clone().into());
     g.set_weather_locations(strings(cfg.weather.locations.iter().cloned()));
     g.set_weather_units(if cfg.weather.units.is_metric() { 1 } else { 0 });
@@ -1209,6 +1654,12 @@ fn push_values() {
     });
     g.set_weather_style(cfg.weather.style.code());
     g.set_weather_background(tint(&cfg.weather.background));
+    g.set_monitor_cpu(cfg.monitor.cpu);
+    g.set_monitor_memory(cfg.monitor.memory);
+    g.set_monitor_disk(cfg.monitor.disk);
+    g.set_monitor_network(cfg.monitor.network);
+    g.set_monitor_gpu(cfg.monitor.gpu);
+    g.set_monitor_battery(cfg.monitor.battery);
     // The layout the config came from: its row shows the Save button.
     g.set_current_layout(crate::config::current_layout().unwrap_or_default().into());
     g.set_tasks_text(if cfg.tasks.text == crate::config::TasksText::Running {
@@ -1228,6 +1679,7 @@ fn push_values() {
         0
     });
     g.set_tasks_spacing(cfg.tasks.spacing);
+    g.set_tasks_centered(if cfg.tasks.centered { 1 } else { 0 });
 
     // The module pages: pinned apps, categories and the tray icons.
     fill_lists(&all);
@@ -1266,8 +1718,9 @@ fn tray_on_other_bar(cfg: &Config, bar: usize) -> bool {
 
 /// The modules the bar knows. The mini bar offers the ones that are not on the
 /// bar yet.
-const KNOWN_MODULES: [&str; 9] = [
-    "launcher", "tasks", "tray", "clock", "system", "title", "volume", "weather", "spacer",
+const KNOWN_MODULES: [&str; 12] = [
+    "launcher", "tasks", "tray", "clock", "system", "title", "media", "volume", "weather",
+    "monitor", "desktops", "spacer",
 ];
 
 /// One module on the mini bar, or in the list of modules to add. `index` is the
@@ -1334,6 +1787,9 @@ fn default_item(kind: &str) -> (String, String) {
         "tray" => "120",
         "volume" => "46",
         "weather" => "78",
+        "media" => "170",
+        "monitor" => "200",
+        "desktops" => "105",
         "clock" => "90",
         "system" => "36",
         "title" => "\"fill\"",
@@ -1566,7 +2022,7 @@ fn layout_applied(message: &str) {
     if let Some(s) = current_settings() {
         let g = s.ui.global::<SettingsState>();
         g.set_bar(0);
-        g.set_page(0);
+        g.set_page(2);
         g.set_spacer_zone(-1);
         g.set_spacer_index(-1);
     }
@@ -1597,7 +2053,7 @@ fn open_module(kind: &str) {
     let kinds = g.get_module_kinds();
     for i in 0..kinds.row_count() {
         if kinds.row_data(i).is_some_and(|k| k.as_str() == kind) {
-            g.set_page(i as i32 + 2);
+            g.set_page(i as i32 + 3);
             refresh_lists();
             return;
         }
@@ -2008,6 +2464,12 @@ fn save_layout(start: &[(String, String)], center: &[(String, String)], end: &[(
 
 /// A module's name as the sidebar shows it: the config word, capitalised.
 fn module_title(kind: &str) -> String {
+    if kind == "desktops" {
+        return "Virtual desktops".to_string();
+    }
+    if kind == "monitor" {
+        return "System monitor".to_string();
+    }
     let mut title = kind.to_string();
     if let Some(first) = kind.get(0..1) {
         title.replace_range(0..1, &first.to_uppercase());
@@ -2325,6 +2787,14 @@ fn choose_option(key: &str, value: i32) {
         );
         return;
     }
+    if key == "tasks.centered" {
+        write_option(
+            "tasks",
+            "centered",
+            if value == 0 { "false" } else { "true" },
+        );
+        return;
+    }
     if key == "launcher.icon" {
         let word = match value {
             1 => "\"flag\"",
@@ -2360,6 +2830,16 @@ fn choose_option(key: &str, value: i32) {
         write_panel_option("transparency", word);
         return;
     }
+    // The system monitor parts: each one is on or off.
+    if let Some(part) = key.strip_prefix("monitor.") {
+        if matches!(
+            part,
+            "cpu" | "memory" | "disk" | "network" | "gpu" | "battery"
+        ) {
+            write_option("monitor", part, if value == 0 { "false" } else { "true" });
+            return;
+        }
+    }
     if key == "launcher.raised" {
         write_option(
             "launcher",
@@ -2382,11 +2862,13 @@ fn choose_option(key: &str, value: i32) {
         || key == "system.style"
         || key == "volume.style"
         || key == "weather.style"
+        || key == "media.style"
     {
         let section = match key {
             "tray.style" => "tray",
             "system.style" => "system",
             "weather.style" => "weather",
+            "media.style" => "media",
             _ => "volume",
         };
         let word = match value {
@@ -2517,6 +2999,7 @@ fn pick_color(key: &str) {
         ("clock", "background") => cfg.clock.background.clone(),
         ("system", "background") => cfg.system.background.clone(),
         ("title", "background") => cfg.title.background.clone(),
+        ("media", "background") => cfg.media.background.clone(),
         _ => return,
     };
     let (r, g, b) = crate::config::parse_color(&current).unwrap_or((255, 255, 255));
@@ -2669,6 +3152,1229 @@ unsafe extern "system" fn settings_wnd_proc(
             }
             LRESULT(0)
         }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+// -------------------------------------------------------------- playlist ---
+
+/// The window style of the playlist window: a normal window with a title bar,
+/// like the settings window.
+const PLAYLIST_STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_OVERLAPPED.0 | WS_CAPTION.0 | WS_SYSMENU.0);
+const PLAYLIST_EX_STYLE: WINDOW_EX_STYLE = WS_EX_TOOLWINDOW;
+
+fn create_playlist_window() -> Result<HWND, String> {
+    unsafe {
+        let hinstance = GetModuleHandleW(None).map_err(|e| e.to_string())?;
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(playlist_wnd_proc),
+            hInstance: hinstance.into(),
+            lpszClassName: w!("OfficiumseraPlaylistWindow"),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            ..Default::default()
+        };
+        let _ = RegisterClassExW(&wc);
+        CreateWindowExW(
+            PLAYLIST_EX_STYLE,
+            w!("OfficiumseraPlaylistWindow"),
+            w!("Officiumsera Playlist"),
+            PLAYLIST_STYLE,
+            0,
+            0,
+            PLAYLIST_W,
+            PLAYLIST_H,
+            None,
+            None,
+            hinstance,
+            None,
+        )
+        .map_err(|e| e.to_string())
+    }
+}
+
+/// Put the playlist and the current song into the playlist window.
+pub fn sync_playlist() {
+    let Some(p) = current_playlist() else {
+        return;
+    };
+    // A hidden window is filled again when it opens, so a long import does
+    // not slow the bar down.
+    if !p.surface.visible() {
+        return;
+    }
+    sync_playlist_now(&p);
+}
+
+fn sync_playlist_now(p: &PlaylistPanel) {
+    let view = crate::player::view();
+    let current = view.current;
+    let loading = crate::player::loading();
+    let filter = p.filter.borrow().clone();
+
+    // Rebuild the list model only when the songs or the search changed. A new
+    // current song only changes two rows, so a large list stays fast.
+    if p.list_version.get() != Some(view.list_version) || *p.synced_filter.borrow() != filter {
+        let (tracks, _, _) = crate::player::tracks();
+        let (rows, row_of_track) = playlist_rows(&tracks, current, &filter);
+        let model = Rc::new(slint::VecModel::from(rows.clone()));
+        p.ui.set_tracks(ModelRc::from(model.clone()));
+        *p.rows.borrow_mut() = rows;
+        *p.row_of_track.borrow_mut() = row_of_track;
+        *p.model.borrow_mut() = Some(model);
+        p.list_version.set(Some(view.list_version));
+        p.synced_current.set(current);
+        *p.synced_filter.borrow_mut() = filter;
+    } else if p.synced_current.get() != current {
+        let old = p.synced_current.get();
+        if let Some(i) = old {
+            if Some(i) != current {
+                set_row_active(p, i, false);
+            }
+        }
+        if let Some(i) = current {
+            if Some(i) != old {
+                set_row_active(p, i, true);
+            }
+        }
+        p.synced_current.set(current);
+    }
+    let active_row = current
+        .and_then(|i| p.row_of_track.borrow().get(i).copied())
+        .filter(|&r| r != usize::MAX)
+        .map(|r| r as i32)
+        .unwrap_or(-1);
+    if p.ui.get_active_row() != active_row {
+        p.ui.set_active_row(active_row);
+    }
+    // The cover is read on a worker thread, so the window never waits on a
+    // big picture.
+    let mut cover_changed = false;
+    {
+        let mut job = p.cover_job.borrow_mut();
+        if let Some((path, rx)) = job.take() {
+            match rx.try_recv() {
+                Ok(bytes) => {
+                    if p.cover_path.borrow().as_deref() == Some(path.as_path()) {
+                        *p.cover.borrow_mut() = bytes
+                            .map(|b| crate::modules::media::rgba_to_image(b, PLAYLIST_COVER_PX));
+                        cover_changed = true;
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => *job = Some((path, rx)),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    if p.cover_path.borrow().as_deref() == Some(path.as_path()) {
+                        *p.cover.borrow_mut() = None;
+                        cover_changed = true;
+                    }
+                }
+            }
+        }
+        drop(job);
+        if *p.cover_path.borrow() != view.track {
+            *p.cover_path.borrow_mut() = view.track.clone();
+            *p.cover.borrow_mut() = None;
+            *p.cover_job.borrow_mut() = None;
+            if let Some(path) = view.track.clone() {
+                let (tx, rx) = mpsc::channel();
+                let worker_path = path.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(crate::modules::media::cover_rgba(
+                        &worker_path,
+                        PLAYLIST_COVER_PX,
+                    ));
+                });
+                *p.cover_job.borrow_mut() = Some((path, rx));
+            }
+            cover_changed = true;
+        }
+    }
+    if cover_changed {
+        let has_cover = p.cover.borrow().is_some();
+        if p.ui.get_has_cover() != has_cover {
+            p.ui.set_has_cover(has_cover);
+        }
+        if let Some(cover) = p.cover.borrow().clone() {
+            p.ui.set_cover(cover);
+        }
+    }
+    let dash = |s: &str| {
+        let s = s.trim();
+        if s.is_empty() {
+            "---".to_string()
+        } else {
+            s.to_string()
+        }
+    };
+    let artist = dash(&view.artist);
+    let title = dash(&view.title);
+    let album = dash(&view.album);
+    if p.ui.get_now_artist().as_str() != artist {
+        p.ui.set_now_artist(artist.into());
+    }
+    if p.ui.get_now_title().as_str() != title {
+        p.ui.set_now_title(title.into());
+    }
+    if p.ui.get_now_album().as_str() != album {
+        p.ui.set_now_album(album.into());
+    }
+    if p.ui.get_playing() != view.playing {
+        p.ui.set_playing(view.playing);
+    }
+    if p.ui.get_has_track() != view.has_track {
+        p.ui.set_has_track(view.has_track);
+    }
+    if p.ui.get_shuffling() != view.shuffle {
+        p.ui.set_shuffling(view.shuffle);
+    }
+    if p.ui.get_repeat_mode() != view.repeat as i32 {
+        p.ui.set_repeat_mode(view.repeat as i32);
+    }
+    let loading_text = match loading {
+        Some(n) => format!("Loading {n}"),
+        None => String::new(),
+    };
+    if p.ui.get_loading_text().as_str() != loading_text {
+        p.ui.set_loading_text(loading_text.into());
+    }
+    if p.surface.visible() {
+        p.surface.pump();
+    }
+}
+
+/// Mark one song's row as playing or not in the window's list model.
+fn set_row_active(p: &PlaylistPanel, track_index: usize, active: bool) {
+    let Some(row) = p.row_of_track.borrow().get(track_index).copied() else {
+        return;
+    };
+    if row == usize::MAX {
+        return;
+    }
+    let mut rows = p.rows.borrow_mut();
+    let Some(item) = rows.get_mut(row) else {
+        return;
+    };
+    if item.active == active {
+        return;
+    }
+    item.active = active;
+    if let Some(model) = p.model.borrow().as_ref() {
+        model.set_row_data(row, item.clone());
+    }
+}
+
+/// The rows of the playlist window: one heading for each album in the order
+/// the albums first appear, then the songs of that album, indented. Also
+/// gives the row of each song.
+fn playlist_rows(
+    tracks: &[crate::player::Track],
+    current: Option<usize>,
+    query: &str,
+) -> (Vec<TrackItem>, Vec<usize>) {
+    let needle = query.trim().to_lowercase();
+    let matches = |track: &crate::player::Track| {
+        needle.is_empty()
+            || track.title.to_lowercase().contains(&needle)
+            || track.artist.to_lowercase().contains(&needle)
+            || track.album.to_lowercase().contains(&needle)
+    };
+    let mut order: Vec<String> = Vec::new();
+    let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, track) in tracks.iter().enumerate() {
+        if !matches(track) {
+            continue;
+        }
+        let key = track.album.trim().to_lowercase();
+        if !groups.contains_key(&key) {
+            order.push(key.clone());
+        }
+        groups.entry(key).or_default().push(i);
+    }
+    let mut rows = Vec::new();
+    let mut row_of_track = vec![usize::MAX; tracks.len()];
+    for key in order {
+        let members = groups.remove(&key).unwrap_or_default();
+        let first = &tracks[members[0]];
+        let artist = common_artist(tracks, &members);
+        let album = first.album.trim();
+        let header = match (artist.as_str(), album.is_empty()) {
+            ("", true) => String::new(),
+            ("", false) => album.to_string(),
+            (a, true) => a.to_string(),
+            (a, false) => format!("{a} \u{2014} {album}"),
+        };
+        if !header.is_empty() {
+            rows.push(TrackItem {
+                title: header.into(),
+                header: true,
+                active: false,
+                index: -1,
+            });
+        }
+        for i in members {
+            row_of_track[i] = rows.len();
+            rows.push(TrackItem {
+                title: tracks[i].title.clone().into(),
+                header: false,
+                active: current == Some(i),
+                index: i as i32,
+            });
+        }
+    }
+    (rows, row_of_track)
+}
+
+/// The artist that the songs of an album share. Different artists on one
+/// album give "Various artists".
+fn common_artist(tracks: &[crate::player::Track], members: &[usize]) -> String {
+    let mut names: Vec<&str> = Vec::new();
+    for &i in members {
+        let name = tracks[i].artist.trim();
+        if !name.is_empty() && !names.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+            names.push(name);
+        }
+    }
+    match names.len() {
+        0 => String::new(),
+        1 => names[0].to_string(),
+        _ => "Various artists".to_string(),
+    }
+}
+
+/// The player changed: update the playlist window and every bar.
+fn playlist_changed() {
+    sync_playlist();
+    crate::host::request_pump();
+}
+
+/// Show the playlist beside the media module, or bring it to the front.
+pub fn open_playlist(anchor: i32) {
+    let Some(p) = current_playlist() else {
+        return;
+    };
+    if p.surface.visible() {
+        // A click on the media module toggles the playlist: close it when it
+        // has the focus, otherwise bring it to the front.
+        let focused = unsafe { GetForegroundWindow() == p.surface.hwnd };
+        if focused {
+            hide_playlist();
+        } else {
+            unsafe {
+                let _ = SetForegroundWindow(p.surface.hwnd);
+            }
+        }
+        return;
+    }
+    // One panel at a time.
+    hide();
+    hide_menu();
+    hide_tray();
+    hide_system();
+    hide_tasks();
+    hide_weather();
+    hide_calendar();
+    let dpi = p.surface.dpi();
+    let scale = dpi as f32 / 96.0;
+    let w = (PLAYLIST_W as f32 * scale).round() as i32;
+    let h = (PLAYLIST_H as f32 * scale).round() as i32;
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: w,
+        bottom: h,
+    };
+    unsafe {
+        let _ = AdjustWindowRectExForDpi(
+            &mut rc,
+            PLAYLIST_STYLE,
+            BOOL(0),
+            PLAYLIST_EX_STYLE,
+            dpi as u32,
+        );
+    }
+    let outer_w = rc.right - rc.left;
+    let outer_h = rc.bottom - rc.top;
+    let (x, y) = playlist_place(anchor, outer_w, outer_h);
+    p.surface.resize(w, h, dpi);
+    // Reset the active row first, so the list scrolls to the current song
+    // again when the window opens.
+    p.ui.set_active_row(-1);
+    sync_playlist_now(&p);
+    p.surface.pump();
+    unsafe {
+        let _ = SetWindowPos(
+            p.surface.hwnd,
+            HWND_TOP,
+            x,
+            y,
+            outer_w,
+            outer_h,
+            SWP_SHOWWINDOW,
+        );
+        let _ = SetForegroundWindow(p.surface.hwnd);
+    }
+    // Scroll to the current song again now that the list has its real size,
+    // and once more after the window has laid out on screen.
+    p.surface.pump();
+    p.ui.set_active_row(-1);
+    sync_playlist_now(&p);
+    p.surface.paint_now();
+    p.scroll_pending.set(true);
+    unsafe {
+        SetTimer(p.surface.hwnd, TIMER_PLAYLIST_SCROLL, 60, None);
+    }
+}
+
+/// Where the playlist opens: beside the media module, clear of the bar.
+fn playlist_place(anchor: i32, w: i32, h: i32) -> (i32, i32) {
+    let mon = crate::monitor_rect();
+    let gap = 8;
+    let Some(bar) = crate::bar_rect() else {
+        return (
+            mon.left + ((mon.right - mon.left) - w) / 2,
+            mon.top + ((mon.bottom - mon.top) - h) / 3,
+        );
+    };
+    let (x, y) = match crate::bar_edge() {
+        Edge::Bottom => (bar.left + anchor - w / 2, bar.top - h - gap),
+        Edge::Top => (bar.left + anchor - w / 2, bar.bottom + gap),
+        Edge::Left => (bar.right + gap, bar.top + anchor - h / 2),
+        Edge::Right => (bar.left - w - gap, bar.top + anchor - h / 2),
+    };
+    let free = crate::free_rect(mon);
+    (
+        x.clamp(free.left, (free.right - w).max(free.left)),
+        y.clamp(free.top, (free.bottom - h).max(free.top)),
+    )
+}
+
+/// Close the playlist window. It stays alive, so it opens at once next time.
+pub fn hide_playlist() {
+    if let Some(p) = current_playlist() {
+        p.scroll_pending.set(false);
+        unsafe {
+            let _ = KillTimer(p.surface.hwnd, TIMER_PLAYLIST_SCROLL);
+        }
+        p.surface.hide();
+    }
+    crate::tooltip::hide();
+    crate::host::request_pump();
+}
+
+/// Where a playlist control sits, in logical pixels of its window.
+fn playlist_control_rect(id: i32) -> (f32, f32, f32, f32) {
+    (
+        12.0 + 34.0 * id as f32,
+        PLAYLIST_H as f32 - 46.0,
+        32.0,
+        32.0,
+    )
+}
+
+/// Which playlist control is under a screen point, if any.
+fn playlist_control_at(p: &PlaylistPanel, sx: i32, sy: i32) -> Option<i32> {
+    let scale = p.surface.dpi() as f32 / 96.0;
+    let mut origin = POINT::default();
+    unsafe {
+        let _ = ClientToScreen(p.surface.hwnd, &mut origin);
+    }
+    let lx = (sx - origin.x) as f32 / scale;
+    let ly = (sy - origin.y) as f32 / scale;
+    for id in 0..7 {
+        let (x, y, w, h) = playlist_control_rect(id);
+        if lx >= x && lx < x + w && ly >= y && ly < y + h {
+            return Some(id);
+        }
+    }
+    None
+}
+
+/// Show the tooltip of a playlist control.
+fn show_playlist_tip(id: i32) {
+    let Some(p) = current_playlist() else {
+        return;
+    };
+    if !p.surface.visible() {
+        return;
+    }
+    let view = crate::player::view();
+    let text = match id {
+        0 => "Previous".to_string(),
+        1 => if view.playing { "Pause" } else { "Play" }.to_string(),
+        2 => "Stop".to_string(),
+        3 => "Next".to_string(),
+        4 => if view.shuffle {
+            "Shuffle: on"
+        } else {
+            "Shuffle: off"
+        }
+        .to_string(),
+        5 => if view.repeat == 1 {
+            "Repeat all: on"
+        } else {
+            "Repeat all: off"
+        }
+        .to_string(),
+        6 => if view.repeat == 2 {
+            "Repeat one: on"
+        } else {
+            "Repeat one: off"
+        }
+        .to_string(),
+        _ => return,
+    };
+    let (lx, ly, lw, lh) = playlist_control_rect(id);
+    let scale = p.surface.dpi() as f32 / 96.0;
+    let mut origin = POINT::default();
+    unsafe {
+        let _ = ClientToScreen(p.surface.hwnd, &mut origin);
+    }
+    let item = crate::tooltip::Item {
+        x: origin.x + (lx * scale).round() as i32,
+        y: origin.y + (ly * scale).round() as i32,
+        width: (lw * scale).round() as i32,
+        height: (lh * scale).round() as i32,
+    };
+    crate::tooltip::show_near(&text, item);
+}
+
+/// Ask Windows for files, or for one folder. Empty when the user cancels.
+fn pick_paths(owner: HWND, folder: bool) -> Vec<PathBuf> {
+    unsafe {
+        let dialog: IFileOpenDialog = match CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL) {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("playlist: cannot open the file chooser: {e}");
+                return Vec::new();
+            }
+        };
+        if let Ok(options) = dialog.GetOptions() {
+            let mut flags =
+                options | FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST;
+            if folder {
+                flags |= FOS_PICKFOLDERS;
+            }
+            let _ = dialog.SetOptions(flags);
+        }
+        if !folder {
+            let filters = [
+                COMDLG_FILTERSPEC {
+                    pszName: w!("Audio and playlists"),
+                    pszSpec: w!(
+                        "*.mp3;*.flac;*.wav;*.ogg;*.oga;*.opus;*.m4a;*.aac;*.m3u;*.m3u8;*.pls"
+                    ),
+                },
+                COMDLG_FILTERSPEC {
+                    pszName: w!("All files"),
+                    pszSpec: w!("*.*"),
+                },
+            ];
+            let _ = dialog.SetFileTypes(&filters);
+        }
+        if dialog.Show(owner).is_err() {
+            return Vec::new();
+        }
+        let Ok(items) = dialog.GetResults() else {
+            return Vec::new();
+        };
+        let count = items.GetCount().unwrap_or(0);
+        let mut out = Vec::new();
+        for i in 0..count {
+            let Ok(item) = items.GetItemAt(i) else {
+                continue;
+            };
+            let Ok(name) = item.GetDisplayName(SIGDN_FILESYSPATH) else {
+                continue;
+            };
+            if name.0.is_null() {
+                continue;
+            }
+            let text = name.to_string();
+            CoTaskMemFree(Some(name.0 as *const c_void));
+            if let Ok(text) = text {
+                if !text.is_empty() {
+                    out.push(PathBuf::from(text));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Ask Windows where to save the playlist. None when the user cancels.
+fn pick_save_path(owner: HWND) -> Option<PathBuf> {
+    unsafe {
+        let dialog: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_ALL).ok()?;
+        if let Ok(options) = dialog.GetOptions() {
+            let _ = dialog.SetOptions(options | FOS_OVERWRITEPROMPT | FOS_FORCEFILESYSTEM);
+        }
+        let filters = [
+            COMDLG_FILTERSPEC {
+                pszName: w!("M3U playlist"),
+                pszSpec: w!("*.m3u"),
+            },
+            COMDLG_FILTERSPEC {
+                pszName: w!("All files"),
+                pszSpec: w!("*.*"),
+            },
+        ];
+        let _ = dialog.SetFileTypes(&filters);
+        let _ = dialog.SetDefaultExtension(w!("m3u"));
+        let _ = dialog.SetFileName(w!("playlist.m3u"));
+        if dialog.Show(owner).is_err() {
+            return None;
+        }
+        let item = dialog.GetResult().ok()?;
+        let name = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        if name.0.is_null() {
+            return None;
+        }
+        let text = name.to_string();
+        CoTaskMemFree(Some(name.0 as *const c_void));
+        let text = text.ok()?;
+        if text.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(text))
+        }
+    }
+}
+
+unsafe extern "system" fn playlist_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let Some(p) = current_playlist() else {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    };
+    let surface = &p.surface;
+    match msg {
+        WM_PAINT => {
+            surface.blit();
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_SIZE => {
+            let w = (lparam.0 & 0xFFFF) as i32;
+            let h = ((lparam.0 >> 16) & 0xFFFF) as i32;
+            surface.resize(w, h, surface.dpi());
+            LRESULT(0)
+        }
+        // The title bar's X button: close the window, keep it for next time.
+        WM_CLOSE => {
+            hide_playlist();
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            if wparam.0 == TIMER_PLAYLIST_SCROLL {
+                let _ = KillTimer(hwnd, TIMER_PLAYLIST_SCROLL);
+                if p.scroll_pending.replace(false) {
+                    surface.pump();
+                    p.ui.set_active_row(-1);
+                    sync_playlist_now(&p);
+                    surface.paint_now();
+                }
+                return LRESULT(0);
+            }
+            surface.pump();
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let mut track = TRACKMOUSEEVENT {
+                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            let _ = TrackMouseEvent(&mut track);
+            let (x, y) = mouse_pos(lparam);
+            surface.pointer_moved(x, y);
+            if p.dragging.get() {
+                // A stream of mouse moves keeps WM_PAINT waiting, so draw the
+                // frame at once: the scroll bar follows the pointer smoothly.
+                surface.paint_now();
+            }
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            crate::tooltip::hide();
+            p.surface.window.dispatch_event(WindowEvent::PointerExited);
+            surface.pump();
+            LRESULT(0)
+        }
+        WM_CHAR => {
+            if let Some(c) = char::from_u32(wparam.0 as u32) {
+                if !c.is_control() {
+                    surface.key_pressed(c.to_string());
+                }
+            }
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            let vk = wparam.0 as u32;
+            if let Some(key) = special_key(vk) {
+                surface.key_pressed(key);
+            }
+            LRESULT(0)
+        }
+        WM_KEYUP => {
+            let vk = wparam.0 as u32;
+            if let Some(key) = special_key(vk) {
+                surface.key_released(key);
+            }
+            LRESULT(0)
+        }
+        WM_SETFOCUS => {
+            surface.active(true);
+            p.ui.invoke_focus_filter();
+            LRESULT(0)
+        }
+        WM_KILLFOCUS => {
+            surface.active(false);
+            crate::tooltip::hide();
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            crate::tooltip::hide();
+            let (x, y) = mouse_pos(lparam);
+            SetCapture(hwnd);
+            p.dragging.set(true);
+            surface.pointer_button(x, y, PointerEventButton::Left, true);
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = mouse_pos(lparam);
+            p.dragging.set(false);
+            surface.pointer_button(x, y, PointerEventButton::Left, false);
+            surface.release_capture();
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            p.dragging.set(false);
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let notches = ((wparam.0 >> 16) as u16 as i16 as i32) / 120;
+            if notches != 0 {
+                let (sx, sy) = mouse_pos(lparam);
+                let mut pt = POINT { x: sx, y: sy };
+                let _ = ScreenToClient(hwnd, &mut pt);
+                surface.pointer_scrolled(pt.x, pt.y, notches);
+            }
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+// ------------------------------------------------------------- calendar ---
+
+/// The window style of the calendar window: a normal window with a title bar.
+const CALENDAR_STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_OVERLAPPED.0 | WS_CAPTION.0 | WS_SYSMENU.0);
+const CALENDAR_EX_STYLE: WINDOW_EX_STYLE = WS_EX_TOOLWINDOW;
+
+fn create_calendar_window() -> Result<HWND, String> {
+    unsafe {
+        let hinstance = GetModuleHandleW(None).map_err(|e| e.to_string())?;
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(calendar_wnd_proc),
+            hInstance: hinstance.into(),
+            lpszClassName: w!("OfficiumseraCalendarWindow"),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            ..Default::default()
+        };
+        let _ = RegisterClassExW(&wc);
+        CreateWindowExW(
+            CALENDAR_EX_STYLE,
+            w!("OfficiumseraCalendarWindow"),
+            w!("Officiumsera Calendar"),
+            CALENDAR_STYLE,
+            0,
+            0,
+            CALENDAR_W,
+            CALENDAR_H,
+            None,
+            None,
+            hinstance,
+            None,
+        )
+        .map_err(|e| e.to_string())
+    }
+}
+
+/// Put the shown month into the calendar window.
+fn sync_calendar(c: &CalendarPanel) {
+    let today = crate::calendar::today();
+    let (y, m) = (c.year.get(), c.month.get());
+    let selected = c.selected.get();
+    let first = crate::calendar::weekday(y, m, 1) as i32;
+    let (sy, sm, sd) = crate::calendar::add_days(y, m, 1, -first);
+    let list = c.reminders.borrow().clone();
+    let mut days: Vec<CalendarDay> = Vec::with_capacity(42);
+    for i in 0..42 {
+        let (dy, dm, dd) = crate::calendar::add_days(sy, sm, sd, i);
+        let key = crate::calendar::date_key(dy, dm, dd);
+        days.push(CalendarDay {
+            day: dd as i32,
+            in_month: dy == y && dm == m,
+            today: (dy, dm, dd) == today,
+            holiday: crate::calendar::is_holiday(dy, dm, dd),
+            reminder: crate::calendar::has_reminder(&key, &list),
+            selected: (dy, dm, dd) == selected,
+        });
+    }
+    c.ui.set_month_title(crate::calendar::month_title(y, m).into());
+    c.ui.set_days(ModelRc::new(slint::VecModel::from(days)));
+    c.ui.set_selected_label(crate::calendar::long_date(selected.0, selected.1, selected.2).into());
+    let holiday = crate::calendar::holiday_name(selected.0, selected.1, selected.2).unwrap_or("");
+    c.ui.set_selected_holiday(holiday.into());
+    let key = crate::calendar::date_key(selected.0, selected.1, selected.2);
+    let items: Vec<slint::SharedString> = list
+        .iter()
+        .filter(|(d, _)| d == &key)
+        .map(|(_, text)| slint::SharedString::from(text.as_str()))
+        .collect();
+    c.ui.set_reminders(ModelRc::new(slint::VecModel::from(items)));
+    if c.surface.visible() {
+        c.surface.pump();
+    }
+}
+
+/// Move the shown month by `delta` months and select a day in it.
+fn shift_calendar_month(delta: i32) {
+    let Some(c) = current_calendar() else {
+        return;
+    };
+    let mut y = c.year.get();
+    let mut m = c.month.get() as i32 + delta;
+    while m < 1 {
+        m += 12;
+        y -= 1;
+    }
+    while m > 12 {
+        m -= 12;
+        y += 1;
+    }
+    let m = m as u32;
+    c.year.set(y);
+    c.month.set(m);
+    let today = crate::calendar::today();
+    c.selected.set(if (y, m) == (today.0, today.1) {
+        today
+    } else {
+        (y, m, 1)
+    });
+    sync_calendar(&c);
+}
+
+fn add_calendar_reminder() {
+    let Some(c) = current_calendar() else {
+        return;
+    };
+    let text = c.ui.get_reminder_input().trim().to_string();
+    if text.is_empty() {
+        return;
+    }
+    let (y, m, d) = c.selected.get();
+    let key = crate::calendar::date_key(y, m, d);
+    c.reminders.borrow_mut().push((key, text));
+    save_calendar(&c);
+    c.ui.set_reminder_input("".into());
+    sync_calendar(&c);
+    crate::host::request_pump();
+}
+
+fn remove_calendar_reminder(index: i32) {
+    let Some(c) = current_calendar() else {
+        return;
+    };
+    let (y, m, d) = c.selected.get();
+    let key = crate::calendar::date_key(y, m, d);
+    let mut list = c.reminders.borrow_mut();
+    let mut seen = 0;
+    let mut remove_at = None;
+    for (i, (date, _)) in list.iter().enumerate() {
+        if date == &key {
+            if seen == index.max(0) as usize {
+                remove_at = Some(i);
+                break;
+            }
+            seen += 1;
+        }
+    }
+    if let Some(i) = remove_at {
+        list.remove(i);
+    }
+    drop(list);
+    save_calendar(&c);
+    sync_calendar(&c);
+    crate::host::request_pump();
+}
+
+fn save_calendar(c: &CalendarPanel) {
+    if let Err(e) = crate::calendar::save_reminders(&c.reminders.borrow()) {
+        eprintln!("calendar: could not save the reminders: {e}");
+    }
+}
+
+/// True while the calendar window is on screen.
+pub fn calendar_open() -> bool {
+    match current_calendar() {
+        Some(c) => c.surface.visible(),
+        None => false,
+    }
+}
+
+/// Show the calendar beside the clock, which starts at `offset` device pixels
+/// along the bar and is `length` pixels long.
+pub fn open_calendar(offset: i32, length: i32) {
+    let Some(c) = current_calendar() else {
+        return;
+    };
+    if c.surface.visible() {
+        unsafe {
+            let _ = SetForegroundWindow(c.surface.hwnd);
+        }
+        return;
+    }
+    // One panel at a time.
+    hide();
+    hide_menu();
+    hide_tray();
+    hide_system();
+    hide_tasks();
+    hide_weather();
+    hide_playlist();
+    c.reminders.replace(crate::calendar::load_reminders());
+    let dpi = c.surface.dpi();
+    let scale = dpi as f32 / 96.0;
+    let w = (CALENDAR_W as f32 * scale).round() as i32;
+    let h = (CALENDAR_H as f32 * scale).round() as i32;
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: w,
+        bottom: h,
+    };
+    unsafe {
+        let _ = AdjustWindowRectExForDpi(
+            &mut rc,
+            CALENDAR_STYLE,
+            BOOL(0),
+            CALENDAR_EX_STYLE,
+            dpi as u32,
+        );
+    }
+    let outer_w = rc.right - rc.left;
+    let outer_h = rc.bottom - rc.top;
+    let anchor = offset + length / 2 - outer_w / 2;
+    let (x, y) = place(anchor, outer_w, outer_h);
+    c.surface.resize(w, h, dpi);
+    sync_calendar(&c);
+    c.surface.pump();
+    unsafe {
+        let _ = SetWindowPos(
+            c.surface.hwnd,
+            HWND_TOP,
+            x,
+            y,
+            outer_w,
+            outer_h,
+            SWP_SHOWWINDOW,
+        );
+    }
+    activate(c.surface.hwnd);
+    c.ui.invoke_focus_input();
+    c.surface.pump();
+    c.surface.paint_now();
+}
+
+/// Close the calendar window. It stays alive for next time.
+pub fn hide_calendar() {
+    if let Some(c) = current_calendar() {
+        c.surface.hide();
+    }
+    crate::tooltip::hide();
+    crate::host::request_pump();
+}
+
+unsafe extern "system" fn calendar_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let Some(c) = current_calendar() else {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    };
+    let surface = &c.surface;
+    match msg {
+        WM_PAINT => {
+            surface.blit();
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_SIZE => {
+            let w = (lparam.0 & 0xFFFF) as i32;
+            let h = ((lparam.0 >> 16) & 0xFFFF) as i32;
+            surface.resize(w, h, surface.dpi());
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            hide_calendar();
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            surface.pump();
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let mut track = TRACKMOUSEEVENT {
+                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            let _ = TrackMouseEvent(&mut track);
+            let (x, y) = mouse_pos(lparam);
+            surface.pointer_moved(x, y);
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            crate::tooltip::hide();
+            surface.window.dispatch_event(WindowEvent::PointerExited);
+            surface.pump();
+            LRESULT(0)
+        }
+        WM_CHAR => {
+            if let Some(ch) = char::from_u32(wparam.0 as u32) {
+                if !ch.is_control() {
+                    surface.key_pressed(ch.to_string());
+                }
+            }
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            let vk = wparam.0 as u32;
+            if let Some(key) = special_key(vk) {
+                surface.key_pressed(key);
+            }
+            LRESULT(0)
+        }
+        WM_KEYUP => {
+            let vk = wparam.0 as u32;
+            if let Some(key) = special_key(vk) {
+                surface.key_released(key);
+            }
+            LRESULT(0)
+        }
+        WM_SETFOCUS => {
+            surface.active(true);
+            c.ui.invoke_focus_input();
+            LRESULT(0)
+        }
+        WM_KILLFOCUS => {
+            surface.active(false);
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let (x, y) = mouse_pos(lparam);
+            SetCapture(hwnd);
+            surface.pointer_button(x, y, PointerEventButton::Left, true);
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = mouse_pos(lparam);
+            surface.pointer_button(x, y, PointerEventButton::Left, false);
+            surface.release_capture();
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+// -------------------------------------------------------- notifications ---
+
+fn notif_height(rows: i32) -> i32 {
+    44 + rows.max(1) * NOTIF_ROW
+}
+
+/// Put the current notifications into the panel. Gives the number of rows.
+fn fill_notifications(n: &NotificationsPanel) -> i32 {
+    let list = crate::notices::list();
+    let shown: Vec<_> = list.into_iter().take(NOTIF_MAX_ROWS).collect();
+    *n.ids.borrow_mut() = shown.iter().map(|item| item.id).collect();
+    let items: Vec<NoticeItem> = shown
+        .into_iter()
+        .map(|item| NoticeItem {
+            app: item.app.into(),
+            title: item.title.into(),
+            body: item.body.into(),
+        })
+        .collect();
+    let rows = items.len().max(1) as i32;
+    n.ui.set_items(ModelRc::new(slint::VecModel::from(items)));
+    n.seen.set(crate::notices::revision());
+    rows
+}
+
+/// True while the notification panel is on screen.
+pub fn notifications_open() -> bool {
+    match current_notifications() {
+        Some(n) => n.surface.visible(),
+        None => false,
+    }
+}
+
+/// Show the notification panel beside the bell, which starts at `anchor`
+/// device pixels along the bar.
+pub fn show_notifications(anchor: i32, dpi: i32) {
+    let Some(n) = current_notifications() else {
+        return;
+    };
+    // One panel at a time.
+    hide();
+    hide_menu();
+    hide_tray();
+    hide_system();
+    hide_tasks();
+    hide_weather();
+    hide_calendar();
+    hide_playlist();
+    let dpi = dpi.max(96);
+    n.anchor.set(anchor);
+    n.dpi.set(dpi);
+    n.outside.set(0);
+    n.keep.set(keep_rect(anchor, 28, dpi));
+    n.stay.set(RECT::default());
+    let rows = fill_notifications(&n);
+    let scale = dpi as f32 / 96.0;
+    let w = (NOTIF_W as f32 * scale).round() as i32;
+    let h = (notif_height(rows) as f32 * scale).round() as i32;
+    n.surface.resize(w, h, n.surface.dpi());
+    let (x, y) = place(anchor, w, h);
+    n.surface.show_at(x, y, w, h);
+    unsafe {
+        SetTimer(n.surface.hwnd, TIMER_NOTIF_POLL, MENU_POLL_MS, None);
+    }
+    n.surface.pump();
+}
+
+/// Close the notification panel.
+pub fn hide_notifications() {
+    if let Some(n) = current_notifications() {
+        unsafe {
+            let _ = KillTimer(n.surface.hwnd, TIMER_NOTIF_POLL);
+        }
+        n.surface.hide();
+    }
+    crate::host::request_pump();
+}
+
+/// Has the pointer been away from the panel long enough to close it?
+fn notifications_pointer_left(n: &NotificationsPanel) -> bool {
+    let mut cursor = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut cursor);
+    }
+    let keep = n.keep.get();
+    let on_bell = cursor.x >= keep.left
+        && cursor.x <= keep.right
+        && cursor.y >= keep.top
+        && cursor.y <= keep.bottom;
+    let stay = n.stay.get();
+    let in_stay = stay.right > stay.left
+        && cursor.x >= stay.left
+        && cursor.x <= stay.right
+        && cursor.y >= stay.top
+        && cursor.y <= stay.bottom;
+    let in_panel = n.surface.cursor_near(MENU_MARGIN);
+    if on_bell || in_panel || in_stay {
+        if in_panel {
+            n.stay.set(RECT::default());
+        }
+        n.outside.set(0);
+        return false;
+    }
+    let checks = n.outside.get().saturating_add(1);
+    n.outside.set(checks);
+    checks >= MENU_GRACE
+}
+
+unsafe extern "system" fn notifications_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let Some(n) = current_notifications() else {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    };
+    let surface = &n.surface;
+    match msg {
+        WM_PAINT => {
+            surface.blit();
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_SIZE => {
+            let w = (lparam.0 & 0xFFFF) as i32;
+            let h = ((lparam.0 >> 16) & 0xFFFF) as i32;
+            surface.resize(w, h, surface.dpi());
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            if wparam.0 == TIMER_NOTIF_POLL {
+                if notifications_pointer_left(&n) {
+                    hide_notifications();
+                } else if n.seen.get() != crate::notices::revision() {
+                    // A notification came or went: show the new list. Keep the
+                    // old area under the pointer, because a shorter panel moves
+                    // its top edge away from the row that was just clicked.
+                    let mut old = RECT::default();
+                    let _ = GetWindowRect(n.surface.hwnd, &mut old);
+                    let rows = fill_notifications(&n);
+                    let dpi = n.dpi.get().max(96);
+                    let scale = dpi as f32 / 96.0;
+                    let w = (NOTIF_W as f32 * scale).round() as i32;
+                    let h = (notif_height(rows) as f32 * scale).round() as i32;
+                    let (x, y) = place(n.anchor.get(), w, h);
+                    n.surface.resize(w, h, n.surface.dpi());
+                    n.surface.show_at(x, y, w, h);
+                    n.stay.set(old);
+                    n.outside.set(0);
+                    n.surface.pump();
+                }
+                return LRESULT(0);
+            }
+            surface.pump();
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let (x, y) = mouse_pos(lparam);
+            surface.pointer_moved(x, y);
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let (x, y) = mouse_pos(lparam);
+            surface.pointer_button(x, y, PointerEventButton::Left, true);
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = mouse_pos(lparam);
+            surface.pointer_button(x, y, PointerEventButton::Left, false);
+            LRESULT(0)
+        }
+        WM_RBUTTONDOWN => {
+            hide_notifications();
+            LRESULT(0)
+        }
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
@@ -2888,6 +4594,163 @@ unsafe extern "system" fn weather_wnd_proc(
         }
         WM_RBUTTONDOWN => {
             hide_weather();
+            LRESULT(0)
+        }
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+// -------------------------------------------------------- monitor panel ---
+
+fn monitor_height(rows: usize) -> i32 {
+    MONITOR_TOP + rows.max(1) as i32 * MONITOR_ROW
+}
+
+fn monitor_rows(
+    parts: crate::monitor::Parts,
+    snapshot: &crate::monitor::Snapshot,
+) -> Vec<MonitorRow> {
+    crate::monitor::detail_rows(parts, snapshot)
+        .into_iter()
+        .map(|(label, value)| MonitorRow {
+            label: label.into(),
+            value: value.into(),
+        })
+        .collect()
+}
+
+/// Show the monitor detail panel beside the module, which starts at `anchor`
+/// device pixels along the bar and is `length` pixels long.
+pub fn show_monitor(
+    parts: crate::monitor::Parts,
+    snapshot: &crate::monitor::Snapshot,
+    anchor: i32,
+    length: i32,
+    dpi: i32,
+) {
+    let Some(m) = current_monitor() else {
+        return;
+    };
+    // One panel at a time.
+    hide();
+    hide_menu();
+    hide_tray();
+    hide_tasks();
+    hide_system();
+    hide_weather();
+    hide_calendar();
+    hide_playlist();
+    hide_notifications();
+    let rows = monitor_rows(parts, snapshot);
+    let count = rows.len().max(1);
+    let dpi = dpi.max(96);
+    let scale = dpi as f32 / 96.0;
+    let w = (MONITOR_W as f32 * scale).round() as i32;
+    let h = (monitor_height(count) as f32 * scale).round() as i32;
+    m.ui.set_rows(ModelRc::new(slint::VecModel::from(rows)));
+    m.surface.resize(w, h, m.surface.dpi());
+    m.outside.set(0);
+    m.keep.set(keep_rect(anchor, length, dpi));
+    let (x, y) = place(anchor, w, h);
+    m.surface.show_at(x, y, w, h);
+    unsafe {
+        SetTimer(m.surface.hwnd, TIMER_MONITOR_POLL, MENU_POLL_MS, None);
+    }
+    m.surface.pump();
+}
+
+/// Put new readings in the open panel.
+pub fn set_monitor(parts: crate::monitor::Parts, snapshot: &crate::monitor::Snapshot) {
+    let Some(m) = current_monitor() else {
+        return;
+    };
+    if !m.surface.visible() {
+        return;
+    }
+    let rows = monitor_rows(parts, snapshot);
+    m.ui.set_rows(ModelRc::new(slint::VecModel::from(rows)));
+    m.surface.pump();
+}
+
+/// Close the monitor detail panel.
+pub fn hide_monitor() {
+    if let Some(m) = current_monitor() {
+        unsafe {
+            let _ = KillTimer(m.surface.hwnd, TIMER_MONITOR_POLL);
+        }
+        m.surface.hide();
+    }
+    crate::host::request_pump();
+}
+
+/// True while the monitor detail panel is on screen.
+pub fn monitor_open() -> bool {
+    match current_monitor() {
+        Some(m) => m.surface.visible(),
+        None => false,
+    }
+}
+
+/// Has the pointer been away from the panel long enough to close it?
+fn monitor_pointer_left(m: &MonitorPanel) -> bool {
+    let mut cursor = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut cursor);
+    }
+    let keep = m.keep.get();
+    let on_module = cursor.x >= keep.left
+        && cursor.x <= keep.right
+        && cursor.y >= keep.top
+        && cursor.y <= keep.bottom;
+    if on_module || m.surface.cursor_near(MENU_MARGIN) {
+        m.outside.set(0);
+        return false;
+    }
+    let checks = m.outside.get().saturating_add(1);
+    m.outside.set(checks);
+    checks >= MENU_GRACE
+}
+
+unsafe extern "system" fn monitor_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let Some(m) = current_monitor() else {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    };
+    let surface = &m.surface;
+    match msg {
+        WM_PAINT => {
+            surface.blit();
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_SIZE => {
+            let w = (lparam.0 & 0xFFFF) as i32;
+            let h = ((lparam.0 >> 16) & 0xFFFF) as i32;
+            surface.resize(w, h, surface.dpi());
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            if wparam.0 == TIMER_MONITOR_POLL {
+                if monitor_pointer_left(&m) {
+                    hide_monitor();
+                }
+                return LRESULT(0);
+            }
+            surface.pump();
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let (x, y) = mouse_pos(lparam);
+            surface.pointer_moved(x, y);
+            LRESULT(0)
+        }
+        WM_RBUTTONDOWN => {
+            hide_monitor();
             LRESULT(0)
         }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),

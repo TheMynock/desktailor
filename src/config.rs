@@ -190,6 +190,8 @@ quick_launch = false
 quick_launch_width = 0
 # Space between two task buttons, in pixels.
 spacing = 4
+# true: the task buttons stay centred on the bar when windows open and close.
+centered = false
 
 # The system tray. Its `order` and `hidden` lists are in [tray] at the top of
 # this file.
@@ -225,6 +227,13 @@ date = "below"
 # steps = 1
 # style = "flat"
 
+# The media module: previous, play/pause, next and the current song. A click
+# on the song opens the playlist window, where you add files, a folder, or an
+# .m3u, .m3u8 or .pls playlist. `style` is "flat", "raised" or "sunken", and
+# `background` is the colour of the cell.
+# [bar.media]
+# style = "flat"
+
 # The weather module: the conditions and the temperature. A click opens the
 # details and the week ahead; a right click reads it again, offers your saved
 # places, or opens this page. The place, the units and the refresh rate are in
@@ -234,6 +243,18 @@ date = "below"
 # [bar.weather]
 # style = "flat"
 # style = "flat"
+
+# The system monitor: CPU, memory, disk, network, GPU and battery. Each part
+# shows on the bar when true. Battery shows only on a laptop. A click opens
+# the detail panel. The GPU part needs Windows' GPU performance counters; it
+# shows "GPU --" when Windows reports none.
+# [bar.monitor]
+# cpu = true
+# memory = true
+# disk = false
+# network = false
+# gpu = false
+# battery = true
 
 # Every module can have a colour of its own. An empty word means the bar's
 # colour: background = "#2E8BE0". The launcher, tasks, tray, clock, system
@@ -536,6 +557,9 @@ pub struct TasksCfg {
     pub style: TaskStyle,
     /// Space between two task buttons, logical pixels.
     pub spacing: i32,
+    /// Keep the task buttons centred on the bar: the module takes only the
+    /// room its buttons need, so the layout can centre it.
+    pub centered: bool,
     /// Colour behind the buttons, empty for the bar's own colour.
     pub background: String,
 }
@@ -551,6 +575,7 @@ impl Default for TasksCfg {
             quick_launch_width: 0,
             style: TaskStyle::Flat,
             spacing: 4,
+            centered: false,
             background: String::new(),
         }
     }
@@ -745,6 +770,25 @@ pub struct CommandCfg {
     pub background: String,
 }
 
+/// The media module: controls for the bar's own music player.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct MediaCfg {
+    /// The frame under the module.
+    pub style: FrameStyle,
+    /// Colour of the cell, empty for the bar's own colour.
+    pub background: String,
+}
+
+impl Default for MediaCfg {
+    fn default() -> Self {
+        MediaCfg {
+            style: FrameStyle::Flat,
+            background: String::new(),
+        }
+    }
+}
+
 /// The volume module: a speaker and the volume as a number.
 #[derive(Deserialize, Clone, Debug)]
 #[serde(default)]
@@ -850,6 +894,31 @@ impl Default for WeatherSharedCfg {
     }
 }
 
+/// The system monitor module: which parts show on the bar and in the panel.
+#[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub struct MonitorCfg {
+    pub cpu: bool,
+    pub memory: bool,
+    pub disk: bool,
+    pub network: bool,
+    pub gpu: bool,
+    pub battery: bool,
+}
+
+impl Default for MonitorCfg {
+    fn default() -> Self {
+        MonitorCfg {
+            cpu: true,
+            memory: true,
+            disk: false,
+            network: false,
+            gpu: false,
+            battery: true,
+        }
+    }
+}
+
 /// The keys that open the panel's own windows, from the top-level `[keys]`
 /// table.
 #[derive(Deserialize, Clone, Debug)]
@@ -879,8 +948,10 @@ pub struct BarCfg {
     pub system: SystemCfg,
     pub title: TitleCfg,
     pub command: CommandCfg,
+    pub media: MediaCfg,
     pub volume: VolumeCfg,
     pub weather: WeatherCfg,
+    pub monitor: MonitorCfg,
 }
 
 impl BarCfg {
@@ -902,6 +973,7 @@ impl BarCfg {
             "tray" => self.tray.style,
             "system" => self.system.style,
             "command" => self.command.style,
+            "media" => self.media.style,
             "volume" => self.volume.style,
             "weather" => self.weather.style,
             "clock" if self.clock.sunken => FrameStyle::Sunken,
@@ -920,6 +992,7 @@ impl BarCfg {
             "system" => &self.system.background,
             "title" => &self.title.background,
             "command" => &self.command.background,
+            "media" => &self.media.background,
             "volume" => &self.volume.background,
             "weather" => &self.weather.background,
             _ => return None,
@@ -1898,6 +1971,7 @@ pub fn copy_bar(path: &Path, from: usize, to: usize) -> Result<bool, String> {
         ),
         ("tasks", "style", toml_string(src.tasks.style.word())),
         ("tasks", "spacing", src.tasks.spacing.to_string()),
+        ("tasks", "centered", src.tasks.centered.to_string()),
         ("tasks", "background", toml_string(&src.tasks.background)),
         ("launcher", "label", toml_string(&src.launcher.label)),
         ("launcher", "icon", toml_string(src.launcher.icon.word())),
@@ -1914,6 +1988,14 @@ pub fn copy_bar(path: &Path, from: usize, to: usize) -> Result<bool, String> {
         ("system", "style", toml_string(src.system.style.word())),
         ("system", "background", toml_string(&src.system.background)),
         ("title", "background", toml_string(&src.title.background)),
+        ("media", "style", toml_string(src.media.style.word())),
+        ("media", "background", toml_string(&src.media.background)),
+        ("monitor", "cpu", src.monitor.cpu.to_string()),
+        ("monitor", "memory", src.monitor.memory.to_string()),
+        ("monitor", "disk", src.monitor.disk.to_string()),
+        ("monitor", "network", src.monitor.network.to_string()),
+        ("monitor", "gpu", src.monitor.gpu.to_string()),
+        ("monitor", "battery", src.monitor.battery.to_string()),
     ];
     for (table, key, value) in modules {
         text = set_bar_key_in(&text, to, table, key, &value)?;
@@ -2318,6 +2400,18 @@ pub fn parse_color(s: &str) -> Option<(u8, u8, u8)> {
     }
     let v = u32::from_str_radix(h, 16).ok()?;
     Some(((v >> 16) as u8, (v >> 8) as u8, v as u8))
+}
+
+/// Gold for holidays and reminders that stays readable on a bar or popup of
+/// this background colour: dark amber on a light background, bright gold on a
+/// dark one.
+pub fn holiday_color(r: u8, g: u8, b: u8) -> (u8, u8, u8) {
+    let luma = (r as u32 * 299 + g as u32 * 587 + b as u32 * 114) / 1000;
+    if luma > 140 {
+        (0x8A, 0x4F, 0x00)
+    } else {
+        (0xFF, 0xD1, 0x66)
+    }
 }
 
 /// The folders of older builds, newest first, under the old names of the
@@ -2876,6 +2970,7 @@ orb = true
 [bar.tasks]
 style = "flat"
 preview = "live"
+text = "never"
 
 [bar.clock]
 date = "below"
@@ -2924,6 +3019,7 @@ size = 36
 
 [bar.tasks]
 preview = "live"
+text = "never"
 
 [bar.launcher]
 icon = "blue"
@@ -2975,6 +3071,7 @@ size = 36
 
 [bar.tasks]
 preview = "live"
+text = "never"
 
 [bar.launcher]
 icon = "blue"
@@ -3004,7 +3101,13 @@ transparency = "glass"
 opacity = 92
 hide_native_taskbar = "full"
 
+# Weather on the left, the launcher and the task icons together in the middle,
+# and the tray, clock and gear on the right.
 [[bar.layout.start]]
+module = "weather"
+size = 78
+
+[[bar.layout.center]]
 module = "launcher"
 size = 48
 
@@ -3030,6 +3133,8 @@ size = 36
 
 [bar.tasks]
 preview = "live"
+text = "never"
+centered = true
 
 [bar.launcher]
 icon = "blue"
@@ -3059,6 +3164,10 @@ opacity = 92
 hide_native_taskbar = "full"
 
 [[bar.layout.start]]
+module = "weather"
+size = 78
+
+[[bar.layout.center]]
 module = "launcher"
 size = 48
 
@@ -3084,6 +3193,8 @@ size = 36
 
 [bar.tasks]
 preview = "live"
+text = "never"
+centered = true
 
 [bar.launcher]
 icon = "blue"
@@ -3330,6 +3441,29 @@ mod tests {
             let c = Config::parse(text).unwrap_or_else(|e| panic!("{name} does not read: {e}"));
             assert!(!c.bars.is_empty(), "{name} has no bar");
         }
+    }
+
+    #[test]
+    fn monitor_parts_have_their_defaults_and_read_back() {
+        let default = Config::builtin();
+        let m = &default.bars[0].monitor;
+        assert!(m.cpu);
+        assert!(m.memory);
+        assert!(!m.disk);
+        assert!(!m.network);
+        assert!(!m.gpu);
+        assert!(m.battery);
+        let c = Config::parse(
+            "[[bar]]\n\n[bar.monitor]\ncpu = false\ndisk = true\nnetwork = true\ngpu = true\nbattery = false\n",
+        )
+        .unwrap();
+        let m = &c.bars[0].monitor;
+        assert!(!m.cpu);
+        assert!(m.memory);
+        assert!(m.disk);
+        assert!(m.network);
+        assert!(m.gpu);
+        assert!(!m.battery);
     }
 
     #[test]

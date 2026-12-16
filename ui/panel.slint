@@ -1,6 +1,8 @@
 // The panel UI. Rust computes where each module goes (layout.rs) and hands
 // this file a list of "slots". Each slot says which module to show and where.
 
+import { ListView } from "std-widgets.slint";
+
 export struct ModuleSlot {
     kind: string,
     x: length,
@@ -57,6 +59,17 @@ export struct TaskEntry {
     running: bool,
 }
 
+// One day cell of the calendar window.
+export struct CalendarDay {
+    day: int,
+    // False for a day of the month before or after the one shown.
+    in-month: bool,
+    today: bool,
+    holiday: bool,
+    reminder: bool,
+    selected: bool,
+}
+
 // One row of a right-click menu.
 export struct MenuEntry {
     label: string,
@@ -84,6 +97,8 @@ export global PanelTheme {
     // A dark edge around the white parts of the bar's own icons, so they stay
     // visible on a light background.
     in property <color> outline: #000000c0;
+    // Gold that stays readable on this bar: dark amber on a light bar.
+    in property <color> holiday: #ffd166;
 }
 
 // The bar's own background, text colour and font, on the bar's other windows:
@@ -93,6 +108,8 @@ export global PanelTheme {
 export global PopupTheme {
     in property <color> background: #202429;
     in property <color> text: #ffffff;
+    // Holiday colour that stays readable on this window's background.
+    in property <color> holiday: #ffd166;
     // `text` with a low alpha: a hover highlight, a separator, a quiet label.
     in property <color> hover: #ffffff28;
     in property <color> dim: #ffffffb0;
@@ -107,6 +124,12 @@ export global ClockState {
     // "am" or "pm".
     in property <string> ampm;
     in property <string> date;
+    // Today has a reminder, or is a holiday: each shows its own mark beside
+    // the clock.
+    in property <bool> reminder-mark;
+    in property <bool> holiday-mark;
+    // A click opens the calendar panel.
+    callback toggle();
 }
 
 // The name of the focused window (see src/modules/title.rs).
@@ -118,6 +141,21 @@ export global TitleState {
 export global CommandState {
     in property <string> text;
     callback run();
+}
+
+// The bar's own music player (see src/modules/media.rs and src/player.rs).
+export global MediaState {
+    in property <string> title;
+    in property <bool> playing;
+    in property <bool> has-track;
+    // The cover of the current song, from its tags.
+    in property <bool> has-cover;
+    in property <image> cover;
+    callback prev();
+    callback toggle();
+    callback next();
+    // Open the playlist window.
+    callback playlist();
 }
 
 // The volume of the output device (see src/modules/volume.rs).
@@ -207,6 +245,32 @@ export global TrayState {
 export global SystemState {
     // The panel is open: the button stays lit.
     in property <bool> open;
+    // How many notifications are on screen now.
+    in property <int> notify-count: 0;
+    callback toggle();
+    // A click on the bell opens the Windows notification panel.
+    callback notifications();
+}
+
+// One part of the system monitor on the bar.
+export struct MonitorCell {
+    label: string,
+    value: string,
+    value2: string,
+    two: bool,
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+    history: [float],
+    history2: [float],
+}
+
+// The system monitor on the bar (see src/modules/monitor.rs).
+export global MonitorState {
+    in property <[MonitorCell]> cells: [];
+    // The detail panel is open: the module stays lit.
+    in property <bool> open: false;
     callback toggle();
 }
 
@@ -331,6 +395,28 @@ component ClockModule inherits Rectangle {
         font-size: root.height < 22px ? 11px : 13px;
         font-weight: 600;
         color: PanelTheme.text;
+    }
+
+    // Today has a reminder (blue) or a holiday (gold): one mark for each.
+    if ClockState.reminder-mark : Rectangle {
+        x: parent.width - 8px;
+        y: 4px;
+        width: 6px;
+        height: 6px;
+        border-radius: 3px;
+        background: #3daee9;
+    }
+    if ClockState.holiday-mark : Rectangle {
+        x: parent.width - 8px;
+        y: ClockState.reminder-mark ? 12px : 4px;
+        width: 6px;
+        height: 6px;
+        border-radius: 3px;
+        background: PanelTheme.holiday;
+    }
+    // A click opens the calendar.
+    clock-ta := TouchArea {
+        clicked => { ClockState.toggle(); }
     }
 }
 
@@ -1077,12 +1163,51 @@ component TrayModule inherits Rectangle {
 }
 
 // ---------------------------------------------------------------- system ----
-// The permanent gear at the end of the bar. It opens the system panel.
+// The permanent gear at the end of the bar. It opens the system panel, and
+// while Windows has notifications a bell sits beside it.
 component SystemModule inherits Rectangle {
     in property <bool> vertical;
+    property <bool> bell: SystemState.notify-count > 0;
+
+    // The bell: the same white glyph with a dark outline as the gear, from
+    // the same icon font. A click opens the bar's notification panel.
+    if root.bell : Rectangle {
+        x: root.vertical ? (root.width - 32px) / 2 : 2px;
+        y: root.vertical ? 2px : (root.height - 32px) / 2;
+        width: 32px;
+        height: 32px;
+        border-radius: 6px;
+        background: bell-ta.has-hover ? #ffffff28 : transparent;
+
+        for edge in 4 : Text {
+            x: Math.mod(edge, 2) == 0 ? -1px : 1px;
+            y: edge < 2 ? -1px : 1px;
+            width: 100%;
+            height: 100%;
+            text: "\u{EA8F}";
+            font-family: "Segoe MDL2 Assets";
+            font-size: 15px;
+            color: PanelTheme.outline;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        Text {
+            width: 100%;
+            height: 100%;
+            text: "\u{EA8F}";
+            font-family: "Segoe MDL2 Assets";
+            font-size: 15px;
+            color: #ffffffdd;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        bell-ta := TouchArea {
+            clicked => { SystemState.notifications(); }
+        }
+    }
 
     Rectangle {
-        x: (root.width - 32px) / 2;
+        x: root.bell ? root.width - 34px : (root.width - 32px) / 2;
         y: (root.height - 32px) / 2;
         width: 32px;
         height: 32px;
@@ -1096,9 +1221,9 @@ component SystemModule inherits Rectangle {
             y: edge < 2 ? -1px : 1px;
             width: 100%;
             height: 100%;
-            text: "⚙";
-            font-family: "Segoe UI Symbol";
-            font-size: 17px;
+            text: "\u{E713}";
+            font-family: "Segoe MDL2 Assets";
+            font-size: 15px;
             color: PanelTheme.outline;
             horizontal-alignment: center;
             vertical-alignment: center;
@@ -1106,9 +1231,9 @@ component SystemModule inherits Rectangle {
         Text {
             width: 100%;
             height: 100%;
-            text: "⚙";
-            font-family: "Segoe UI Symbol";
-            font-size: 17px;
+            text: "\u{E713}";
+            font-family: "Segoe MDL2 Assets";
+            font-size: 15px;
             color: #ffffffdd;
             horizontal-alignment: center;
             vertical-alignment: center;
@@ -1117,6 +1242,110 @@ component SystemModule inherits Rectangle {
         gear-ta := TouchArea {
             clicked => { SystemState.toggle(); }
         }
+    }
+}
+
+// ------------------------------------------------------------- desktops ----
+// Virtual desktops: switch to the one before or after this one.
+component DesktopsModule inherits Rectangle {
+    in property <bool> vertical;
+
+    if !root.vertical : Rectangle {
+        x: 2px;
+        y: (root.height - 26px) / 2;
+        width: 26px;
+        height: 26px;
+        border-radius: 5px;
+        background: dk-prev.has-hover ? #ffffff28 : transparent;
+        Text {
+            width: 100%;
+            height: 100%;
+            text: "‹";
+            color: PanelTheme.text;
+            font-size: 17px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        dk-prev := TouchArea { clicked => { DesktopsState.prev(); } }
+    }
+    if !root.vertical : Text {
+        x: 28px;
+        y: 0px;
+        width: root.width - 56px;
+        height: root.height;
+        text: DesktopsState.label;
+        color: PanelTheme.text;
+        font-size: 11px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if !root.vertical : Rectangle {
+        x: root.width - 28px;
+        y: (root.height - 26px) / 2;
+        width: 26px;
+        height: 26px;
+        border-radius: 5px;
+        background: dk-next.has-hover ? #ffffff28 : transparent;
+        Text {
+            width: 100%;
+            height: 100%;
+            text: "›";
+            color: PanelTheme.text;
+            font-size: 17px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        dk-next := TouchArea { clicked => { DesktopsState.next(); } }
+    }
+
+    if root.vertical : Rectangle {
+        x: (root.width - 26px) / 2;
+        y: 2px;
+        width: 26px;
+        height: 26px;
+        border-radius: 5px;
+        background: dkv-prev.has-hover ? #ffffff28 : transparent;
+        Text {
+            width: 100%;
+            height: 100%;
+            text: "⌃";
+            color: PanelTheme.text;
+            font-size: 13px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        dkv-prev := TouchArea { clicked => { DesktopsState.prev(); } }
+    }
+    if root.vertical : Text {
+        x: 0px;
+        y: 28px;
+        width: 100%;
+        height: root.height - 56px;
+        text: DesktopsState.label;
+        color: PanelTheme.text;
+        font-size: 10px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if root.vertical : Rectangle {
+        x: (root.width - 26px) / 2;
+        y: root.height - 28px;
+        width: 26px;
+        height: 26px;
+        border-radius: 5px;
+        background: dkv-next.has-hover ? #ffffff28 : transparent;
+        Text {
+            width: 100%;
+            height: 100%;
+            text: "⌄";
+            color: PanelTheme.text;
+            font-size: 13px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        dkv-next := TouchArea { clicked => { DesktopsState.next(); } }
     }
 }
 
@@ -1271,6 +1500,288 @@ component VolumeModule inherits Rectangle {
     // Click: mute or unmute.
     TouchArea {
         clicked => { VolumeState.toggle(); }
+    }
+}
+
+// ------------------------------------------------------------------ media ----
+// The white picture of a media button, in a 16 px box in the middle of the
+// cell: previous (0), play (1), pause (2), next (3).
+component MediaGlyph inherits Rectangle {
+    in property <int> icon: 1;
+    in property <color> ink: #ffffff;
+    property <length> ox: (root.width - 16px) / 2;
+    property <length> oy: (root.height - 16px) / 2;
+
+    if root.icon == 0 : Rectangle {
+        x: root.ox + 3px;
+        y: root.oy + 3px;
+        width: 2px;
+        height: 10px;
+        background: root.ink;
+    }
+    if root.icon == 0 : Path {
+        x: root.ox + 5px;
+        y: root.oy + 3px;
+        width: 8px;
+        height: 10px;
+        viewbox-width: 8;
+        viewbox-height: 10;
+        commands: "M 8 0 L 0 5 L 8 10 Z";
+        fill: root.ink;
+    }
+    if root.icon == 1 : Path {
+        x: root.ox + 4px;
+        y: root.oy + 3px;
+        width: 10px;
+        height: 10px;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        commands: "M 0 0 L 10 5 L 0 10 Z";
+        fill: root.ink;
+    }
+    if root.icon == 2 : Rectangle {
+        x: root.ox + 4px;
+        y: root.oy + 3px;
+        width: 3px;
+        height: 10px;
+        border-radius: 1px;
+        background: root.ink;
+    }
+    if root.icon == 2 : Rectangle {
+        x: root.ox + 9px;
+        y: root.oy + 3px;
+        width: 3px;
+        height: 10px;
+        border-radius: 1px;
+        background: root.ink;
+    }
+    if root.icon == 3 : Path {
+        x: root.ox + 3px;
+        y: root.oy + 3px;
+        width: 8px;
+        height: 10px;
+        viewbox-width: 8;
+        viewbox-height: 10;
+        commands: "M 0 0 L 8 5 L 0 10 Z";
+        fill: root.ink;
+    }
+    if root.icon == 3 : Rectangle {
+        x: root.ox + 11px;
+        y: root.oy + 3px;
+        width: 2px;
+        height: 10px;
+        background: root.ink;
+    }
+    // Two crossing arrows: random play.
+    if root.icon == 4 : Path {
+        x: root.ox + 2px;
+        y: root.oy + 3px;
+        width: 12px;
+        height: 10px;
+        viewbox-width: 12;
+        viewbox-height: 10;
+        commands: "M 0 2 L 10 8 M 10 8 L 7 8 M 10 8 L 9 5";
+        stroke: root.ink;
+        stroke-width: 1.5px;
+    }
+    if root.icon == 4 : Path {
+        x: root.ox + 2px;
+        y: root.oy + 3px;
+        width: 12px;
+        height: 10px;
+        viewbox-width: 12;
+        viewbox-height: 10;
+        commands: "M 0 8 L 10 2 M 10 2 L 7 2 M 10 2 L 9 5";
+        stroke: root.ink;
+        stroke-width: 1.5px;
+    }
+    // A square: stop.
+    if root.icon == 5 : Rectangle {
+        x: root.ox + 4px;
+        y: root.oy + 4px;
+        width: 8px;
+        height: 8px;
+        border-radius: 1px;
+        background: root.ink;
+    }
+    // A loop with arrow heads: repeat all.
+    if root.icon == 6 : Path {
+        x: root.ox + 2px;
+        y: root.oy + 3px;
+        width: 12px;
+        height: 10px;
+        viewbox-width: 12;
+        viewbox-height: 10;
+        commands: "M 2 3 L 10 3 M 10 3 L 8 1 M 10 3 L 8 5 M 10 7 L 2 7 M 2 7 L 4 5 M 2 7 L 4 9";
+        stroke: root.ink;
+        stroke-width: 1.5px;
+    }
+    // A loop with a 1 in it: repeat one.
+    if root.icon == 7 : Path {
+        x: root.ox + 2px;
+        y: root.oy + 3px;
+        width: 12px;
+        height: 10px;
+        viewbox-width: 12;
+        viewbox-height: 10;
+        commands: "M 2 1.5 L 10 1.5 M 10 1.5 L 8 0.3 M 10 1.5 L 8 2.7 M 10 8.5 L 2 8.5 M 2 8.5 L 4 7.3 M 2 8.5 L 4 9.7 M 5.2 4 L 6 3 L 6 7";
+        stroke: root.ink;
+        stroke-width: 1.5px;
+    }
+}
+
+// The cover of the current song, with a generic music note when the tags
+// have no picture.
+component AlbumCover inherits Rectangle {
+    border-radius: 3px;
+    clip: true;
+    background: #00000030;
+
+    if MediaState.has-cover : Image {
+        width: parent.width;
+        height: parent.height;
+        source: MediaState.cover;
+        image-fit: cover;
+    }
+    if !MediaState.has-cover : Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: #ffffff18;
+
+        Text {
+            width: 100%;
+            height: 100%;
+            text: "♪";
+            color: PanelTheme.text;
+            opacity: 0.65;
+            font-size: parent.height * 0.5;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// The media controls on the bar: previous, play/pause, next, the cover of
+// the current song when its tags have one, and, when there is room for it,
+// the name of the song. On a wide horizontal bar the name sits above the
+// buttons. On a vertical bar the cover sits above the buttons. A click on
+// the module opens the playlist window (see src/player.rs).
+component MediaModule inherits Rectangle {
+    in property <bool> vertical;
+    property <length> key: 24px;
+    property <length> gap: 2px;
+    property <length> group: root.key * 3 + root.gap * 2;
+    // A horizontal module with room for two lines: name above.
+    property <bool> stacked: !root.vertical && root.width >= 140px && root.height >= 36px;
+    property <bool> show-title: !root.vertical && (root.stacked || root.width >= 140px);
+    // The cover takes the full height of the bar, so it grows with the bar.
+    // Without a cover, a generic music cover fills the same place.
+    property <bool> show-cover: !root.vertical && MediaState.has-track && root.width >= (root.stacked ? 140px : (root.show-title ? 210px : 124px));
+    property <length> cover-size: root.height;
+    property <length> cover-gap: root.show-cover ? 4px : 0px;
+    property <length> left: 4px + (root.show-cover ? root.cover-size + root.cover-gap : 0px);
+    // A vertical bar: a square cover above the buttons when there is room.
+    property <bool> v-cover: root.vertical && MediaState.has-track && (root.width - 8px) >= 20px && (root.height - root.group - 12px) >= 20px;
+    property <length> v-cover-size: Math.max(20px, Math.min(root.width - 8px, root.height - root.group - 12px));
+    property <length> v-stack-height: root.v-cover ? root.v-cover-size + 4px + root.group : root.group;
+    property <length> v-top: Math.max(0px, (root.height - root.v-stack-height) / 2);
+    property <length> v-start-y: root.v-cover ? root.v-top + root.v-cover-size + 4px : Math.max(0px, (root.height - root.group) / 2);
+    property <length> start-x: root.vertical ? (root.width - root.key) / 2 : ((root.show-title || root.stacked) ? root.left : Math.max(0px, (root.width - root.group) / 2));
+    property <length> start-y: root.vertical ? root.v-start-y : (root.stacked ? root.height - root.key : (root.height - root.key) / 2);
+    property <length> play-x: root.vertical ? root.start-x : root.start-x + root.key + root.gap;
+    property <length> play-y: root.vertical ? root.start-y + root.key + root.gap : root.start-y;
+    property <length> next-x: root.vertical ? root.start-x : root.start-x + (root.key + root.gap) * 2;
+    property <length> next-y: root.vertical ? root.start-y + (root.key + root.gap) * 2 : root.start-y;
+    property <length> title-x: root.stacked ? root.left : root.left + root.group + 6px;
+    property <length> title-width: Math.max(0px, root.width - 6px - root.title-x);
+    property <length> title-height: root.stacked ? Math.max(0px, root.height - root.key) : root.height;
+
+    // A click on the empty part or on the title opens the playlist.
+    TouchArea {
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.up) {
+                if (event.button == PointerEventButton.left || event.button == PointerEventButton.right) {
+                    MediaState.playlist();
+                }
+            }
+        }
+    }
+
+    if root.show-cover : AlbumCover {
+        x: 4px;
+        y: (root.height - root.cover-size) / 2;
+        width: root.cover-size;
+        height: root.cover-size;
+    }
+
+    if root.v-cover : AlbumCover {
+        x: (root.width - root.v-cover-size) / 2;
+        y: root.v-top;
+        width: root.v-cover-size;
+        height: root.v-cover-size;
+    }
+
+    Rectangle {
+        x: root.start-x;
+        y: root.start-y;
+        width: root.key;
+        height: root.key;
+        border-radius: 4px;
+        background: prev-key.has-hover ? #ffffff28 : transparent;
+
+        MediaGlyph {
+            width: parent.width;
+            height: parent.height;
+            icon: 0;
+            ink: PanelTheme.text;
+        }
+        prev-key := TouchArea { clicked => { MediaState.prev(); } }
+    }
+
+    Rectangle {
+        x: root.play-x;
+        y: root.play-y;
+        width: root.key;
+        height: root.key;
+        border-radius: 4px;
+        background: play-key.has-hover ? #ffffff28 : transparent;
+
+        MediaGlyph {
+            width: parent.width;
+            height: parent.height;
+            icon: MediaState.playing ? 2 : 1;
+            ink: PanelTheme.text;
+        }
+        play-key := TouchArea { clicked => { MediaState.toggle(); } }
+    }
+
+    Rectangle {
+        x: root.next-x;
+        y: root.next-y;
+        width: root.key;
+        height: root.key;
+        border-radius: 4px;
+        background: next-key.has-hover ? #ffffff28 : transparent;
+
+        MediaGlyph {
+            width: parent.width;
+            height: parent.height;
+            icon: 3;
+            ink: PanelTheme.text;
+        }
+        next-key := TouchArea { clicked => { MediaState.next(); } }
+    }
+
+    if root.show-title && MediaState.has-track : Text {
+        x: root.title-x;
+        y: 0px;
+        width: root.title-width;
+        height: root.title-height;
+        text: MediaState.title;
+        color: PanelTheme.text;
+        font-size: (root.stacked || root.height < 28px) ? 11px : 12px;
+        vertical-alignment: center;
+        overflow: elide;
     }
 }
 
@@ -1455,6 +1966,208 @@ component WeatherModule inherits Rectangle {
     }
 }
 
+// ---------------------------------------------------------------- monitor ---
+// A tiny history graph: one thin bar for each reading, oldest at the left.
+component MonitorGraph inherits Rectangle {
+    in property <[float]> values;
+    in property <color> ink;
+    property <int> count: Math.max(1, root.values.length);
+    property <length> step: root.width / root.count;
+
+    for value[i] in root.values : Rectangle {
+        x: i * root.step;
+        width: Math.max(1px, root.step - 1px);
+        height: Math.max(1px, value * root.height);
+        y: root.height - self.height;
+        background: root.ink;
+        opacity: 0.65;
+    }
+}
+
+// The system monitor on the bar. A click opens or closes the detail panel.
+// A normal bar puts a bold value above each label; a thick bar adds a graph
+// above that; a thin bar uses one compact line and a separator per part.
+component MonitorModule inherits Rectangle {
+    in property <bool> vertical;
+    border-radius: 6px;
+    background: mon-ta.has-hover ? #ffffff1c : (MonitorState.open ? #ffffff14 : transparent);
+    property <bool> compact: !root.vertical && root.height < 36px;
+    property <bool> stacked: !root.vertical && root.height >= 36px;
+    property <bool> graphs: !root.vertical && root.height >= 60px;
+
+    if MonitorState.cells.length == 0 : Text {
+        x: 4px;
+        y: 0px;
+        width: parent.width - 8px;
+        height: 100%;
+        text: "Monitor";
+        color: PanelTheme.text;
+        font-size: 11px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    for cell[i] in MonitorState.cells : Rectangle {
+        x: root.vertical ? 4px : cell.x;
+        y: root.vertical ? cell.y : 0px;
+        width: root.vertical ? root.width - 8px : cell.width;
+        height: root.vertical ? cell.height : root.height;
+
+        // Vertical bar: one block per part down the bar.
+        if root.vertical : Text {
+            x: 0px;
+            y: 2px;
+            width: 100%;
+            height: 12px;
+            text: cell.label;
+            color: PanelTheme.text;
+            opacity: 0.7;
+            font-size: 9px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.vertical : Text {
+            x: 0px;
+            y: 13px;
+            width: 100%;
+            height: 13px;
+            text: cell.value;
+            color: PanelTheme.text;
+            font-size: 10px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.vertical && cell.two : Text {
+            x: 0px;
+            y: 26px;
+            width: 100%;
+            height: 12px;
+            text: cell.value2;
+            color: PanelTheme.text;
+            font-size: 9px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.vertical && i < MonitorState.cells.length - 1 : Rectangle {
+            x: 2px;
+            y: parent.height + 1px;
+            width: parent.width - 4px;
+            height: 1px;
+            background: PanelTheme.text;
+            opacity: 0.2;
+        }
+
+        // Thin horizontal bar: one compact line, with a separator between parts.
+        if root.compact && i > 0 : Rectangle {
+            x: -5px;
+            y: 4px;
+            width: 1px;
+            height: parent.height - 8px;
+            background: PanelTheme.text;
+            opacity: 0.22;
+        }
+        if root.compact : Text {
+            x: 4px;
+            y: 0px;
+            width: 24px;
+            height: 100%;
+            text: cell.label;
+            color: PanelTheme.text;
+            opacity: 0.7;
+            font-size: 9px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.compact : Text {
+            x: 28px;
+            y: 0px;
+            width: parent.width - 32px;
+            height: 100%;
+            text: cell.value;
+            color: PanelTheme.text;
+            font-size: 10px;
+            font-weight: 700;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        // Normal and thick horizontal bars: values above labels, all labels on
+        // the same line. The network cell has two value lines.
+        if root.graphs && !cell.two : MonitorGraph {
+            x: 2px;
+            y: 2px;
+            width: parent.width - 4px;
+            height: Math.max(4px, parent.height - 29px);
+            values: cell.history;
+            ink: PanelTheme.text;
+        }
+        if root.graphs && cell.two : MonitorGraph {
+            x: 2px;
+            y: 2px;
+            width: (parent.width - 4px) / 2 - 1px;
+            height: Math.max(4px, parent.height - 40px);
+            values: cell.history;
+            ink: PanelTheme.text;
+        }
+        if root.graphs && cell.two : MonitorGraph {
+            x: 2px + (parent.width - 4px) / 2 + 1px;
+            y: 2px;
+            width: (parent.width - 4px) / 2 - 1px;
+            height: Math.max(4px, parent.height - 40px);
+            values: cell.history2;
+            ink: PanelTheme.text;
+        }
+        if root.stacked : Text {
+            x: 0px;
+            y: parent.height - 25px;
+            width: 100%;
+            height: 13px;
+            text: cell.value;
+            color: PanelTheme.text;
+            font-size: 11px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.stacked && cell.two : Text {
+            x: 0px;
+            y: parent.height - 36px;
+            width: 100%;
+            height: 11px;
+            text: cell.value2;
+            color: PanelTheme.text;
+            font-size: 10px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.stacked : Text {
+            x: 0px;
+            y: parent.height - 12px;
+            width: 100%;
+            height: 12px;
+            text: cell.label;
+            color: PanelTheme.text;
+            opacity: 0.7;
+            font-size: 9px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    mon-ta := TouchArea { clicked => { MonitorState.toggle(); } }
+}
+
 // The hidden tray icons, in a window of their own above the bar (see
 // src/popup.rs). A click uses the icon; a drag puts it back on the bar.
 // The grid here must match TRAY_* in src/popup.rs.
@@ -1553,6 +2266,203 @@ export component SystemPopup inherits Window {
                 }
             }
         }
+    }
+}
+
+// -------------------------------------------------------- monitor panel ----
+// The details of the system monitor, in a window of their own above the bar
+// (see src/popup.rs). Sizes here must match MONITOR_* there.
+export struct MonitorRow {
+    label: string,
+    value: string,
+}
+
+export component MonitorPopup inherits Window {
+    in property <[MonitorRow]> rows;
+
+    background: PopupTheme.background;
+    default-font-family: PopupTheme.font;
+
+    Text {
+        x: 12px;
+        y: 8px;
+        width: root.width - 24px;
+        height: 20px;
+        text: "System monitor";
+        color: PopupTheme.text;
+        font-size: 12px;
+        font-weight: 600;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    for row[i] in root.rows : Rectangle {
+        x: 8px;
+        y: 34px + i * 26px;
+        width: root.width - 16px;
+        height: 24px;
+        border-radius: 4px;
+        background: Math.mod(i, 2) == 0 ? PopupTheme.faint : transparent;
+
+        Text {
+            x: 8px;
+            width: parent.width * 0.44;
+            height: 100%;
+            text: row.label;
+            color: PopupTheme.dim;
+            font-size: 11px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            x: parent.width * 0.44;
+            width: parent.width * 0.56 - 8px;
+            height: 100%;
+            text: row.value;
+            color: PopupTheme.text;
+            font-size: 11px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+// ------------------------------------------------------- notifications ----
+// The notifications Windows shows now, in a window of their own beside the
+// bell (see src/notices.rs and src/popup.rs). Sizes here must match NOTIF_*.
+export struct NoticeItem {
+    app: string,
+    title: string,
+    body: string,
+}
+
+export component NotificationsPopup inherits Window {
+    in property <[NoticeItem]> items;
+    // Remove the notification at this row.
+    callback remove(int);
+    // Remove every notification.
+    callback clear_all();
+    // Open the Windows notification panel for actions this bar does not draw.
+    callback open_center();
+
+    background: PopupTheme.background;
+    default-font-family: PopupTheme.font;
+
+    if root.items.length == 0 : Text {
+        x: 12px;
+        y: 12px;
+        width: root.width - 24px;
+        height: 20px;
+        text: "No notifications";
+        color: PopupTheme.dim;
+        font-size: 12px;
+        vertical-alignment: center;
+    }
+
+    for item[i] in root.items : Rectangle {
+        x: 8px;
+        y: 8px + i * 60px;
+        width: root.width - 16px;
+        height: 56px;
+        border-radius: 5px;
+        background: PopupTheme.faint;
+        clip: true;
+
+        Text {
+            x: 10px;
+            y: 4px;
+            width: parent.width - 42px;
+            height: 14px;
+            text: item.app;
+            color: PopupTheme.dim;
+            font-size: 10px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            x: 10px;
+            y: 18px;
+            width: parent.width - 42px;
+            height: 18px;
+            text: item.title != "" ? item.title : item.body;
+            color: PopupTheme.text;
+            font-size: 12px;
+            font-weight: 600;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if item.title != "" && item.body != "" : Text {
+            x: 10px;
+            y: 36px;
+            width: parent.width - 42px;
+            height: 16px;
+            text: item.body;
+            color: PopupTheme.dim;
+            font-size: 11px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        // The cross removes only this notification.
+        Rectangle {
+            x: parent.width - 28px;
+            y: 17px;
+            width: 22px;
+            height: 22px;
+            border-radius: 3px;
+            background: remove-hit.has-hover ? PopupTheme.hover : transparent;
+            Text {
+                width: 100%;
+                height: 100%;
+                text: "×";
+                color: remove-hit.has-hover ? PopupTheme.text : PopupTheme.dim;
+                font-size: 14px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            remove-hit := TouchArea { clicked => { root.remove(i); } }
+        }
+    }
+
+    Rectangle {
+        x: 8px;
+        y: root.height - 32px;
+        width: 84px;
+        height: 26px;
+        border-radius: 4px;
+        background: notif-clear.has-hover ? PopupTheme.hover : PopupTheme.faint;
+        Text {
+            width: 100%;
+            height: 100%;
+            text: "Clear all";
+            color: PopupTheme.text;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        notif-clear := TouchArea { clicked => { root.clear_all(); } }
+    }
+
+    Rectangle {
+        x: 98px;
+        y: root.height - 32px;
+        width: root.width - 106px;
+        height: 26px;
+        border-radius: 4px;
+        background: notif-center.has-hover ? PopupTheme.hover : PopupTheme.faint;
+        Text {
+            width: 100%;
+            height: 100%;
+            text: "Open Windows notifications";
+            color: PopupTheme.text;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        notif-center := TouchArea { clicked => { root.open_center(); } }
     }
 }
 
@@ -1782,6 +2692,893 @@ export component WeatherPopup inherits Window {
     }
 }
 
+// ------------------------------------------------------------ playlist ----
+// One row of the playlist window: an album heading, or a song under it.
+export struct TrackItem {
+    title: string,
+    header: bool,
+    active: bool,
+    // The place of the song in the playlist. -1 on a heading.
+    index: int,
+}
+
+// The scroll bar beside the list. Its touch area stays still while the thumb
+// moves, so the drag follows the pointer 1:1.
+component ListScroll inherits Rectangle {
+    in property <length> content-height: 0px;
+    in property <length> page-height: 0px;
+    in property <length> content-y: 0px;
+    callback scroll-y(length);
+
+    property <length> spare: Math.max(root.content-height - root.page-height, 1px);
+    property <length> thumb-h: Math.max(18px, root.height * root.page-height / Math.max(root.content-height, 1px));
+    property <length> travel: Math.max(root.height - root.thumb-h, 1px);
+    property <length> thumb-y: Math.min(root.travel, Math.max(0px, -root.content-y / root.spare * root.travel));
+
+    function jump(y: length, grab: length) {
+        let top = Math.min(root.travel, Math.max(0px, y - grab));
+        root.scroll-y(-(top / root.travel * root.spare));
+    }
+
+    Rectangle {
+        x: 3px;
+        width: 6px;
+        height: 100%;
+        border-radius: 3px;
+        background: PopupTheme.faint;
+    }
+
+    Rectangle {
+        x: 3px;
+        y: root.thumb-y;
+        width: 6px;
+        height: root.thumb-h;
+        border-radius: 3px;
+        background: scroll-ta.pressed || scroll-ta.has-hover ? PopupTheme.dim : PopupTheme.hover;
+    }
+
+    scroll-ta := TouchArea {
+        property <length> grab: 0px;
+        width: 100%;
+        height: 100%;
+
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                let y = self.mouse-y;
+                if (y >= root.thumb-y && y <= root.thumb-y + root.thumb-h) {
+                    self.grab = y - root.thumb-y;
+                } else {
+                    self.grab = root.thumb-h / 2;
+                    root.jump(y, self.grab);
+                }
+            }
+        }
+        moved => {
+            root.jump(self.mouse-y, self.grab);
+        }
+    }
+}
+
+// The playlist, in a window of its own (see src/player.rs and src/popup.rs).
+export component PlaylistWindow inherits Window {
+    in property <[TrackItem]> tracks;
+    // The song that plays now: its cover, artist, title and album.
+    in property <image> cover;
+    in property <bool> has-cover;
+    in property <string> now-artist;
+    in property <string> now-title;
+    in property <string> now-album;
+    in property <bool> playing;
+    in property <bool> has-track;
+    in property <bool> shuffling;
+    // "Loading 12" while files are added, empty when the import is done.
+    in property <string> loading-text;
+    // 0 off, 1 repeat all, 2 repeat one. Both cannot be on at once.
+    in property <int> repeat-mode: 0;
+    // The row of the current song, or -1 when nothing plays.
+    in property <int> active-row: -1;
+    in-out property <string> filter-text: "";
+    property <length> total-height: Math.max(root.tracks.length * 28px, 1px);
+    public function focus-filter() {
+        search-input.focus();
+    }
+    callback add_files();
+    callback add_folder();
+    callback save();
+    callback clear();
+    callback play(int);
+    callback remove(int);
+    callback prev();
+    callback toggle();
+    callback stop();
+    callback next();
+    callback random();
+    callback repeat-all();
+    callback repeat-one();
+    callback filter-changed(string);
+    callback hover-control(int);
+    callback unhover-control();
+
+    background: PopupTheme.background;
+    default-font-family: PopupTheme.font;
+
+    // Add files, add a folder, clear the list.
+    Rectangle {
+        x: 10px;
+        y: 10px;
+        width: 78px;
+        height: 28px;
+        border-radius: 4px;
+        background: add-files.has-hover ? PopupTheme.hover : PopupTheme.faint;
+        Text {
+            width: 100%;
+            height: 100%;
+            text: "Add files";
+            color: PopupTheme.text;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        add-files := TouchArea { clicked => { root.add_files(); } }
+    }
+    Rectangle {
+        x: 94px;
+        y: 10px;
+        width: 88px;
+        height: 28px;
+        border-radius: 4px;
+        background: add-folder.has-hover ? PopupTheme.hover : PopupTheme.faint;
+        Text {
+            width: 100%;
+            height: 100%;
+            text: "Add folder";
+            color: PopupTheme.text;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        add-folder := TouchArea { clicked => { root.add_folder(); } }
+    }
+    Rectangle {
+        x: 188px;
+        y: 10px;
+        width: 54px;
+        height: 28px;
+        border-radius: 4px;
+        background: save-list.has-hover ? PopupTheme.hover : PopupTheme.faint;
+        Text {
+            width: 100%;
+            height: 100%;
+            text: "Save";
+            color: PopupTheme.text;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        save-list := TouchArea { clicked => { root.save(); } }
+    }
+    Rectangle {
+        x: 248px;
+        y: 10px;
+        width: 58px;
+        height: 28px;
+        border-radius: 4px;
+        background: clear-list.has-hover ? PopupTheme.hover : PopupTheme.faint;
+        Text {
+            width: 100%;
+            height: 100%;
+            text: "Clear";
+            color: PopupTheme.text;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        clear-list := TouchArea { clicked => { root.clear(); } }
+    }
+
+    if root.loading-text != "" : Text {
+        x: 308px;
+        y: 10px;
+        width: 62px;
+        height: 28px;
+        text: root.loading-text;
+        color: PopupTheme.dim;
+        font-size: 10px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    // The song that plays now: cover, artist, title and album.
+    Rectangle {
+        x: 10px;
+        y: 44px;
+        width: root.width - 20px;
+        height: 104px;
+        border-radius: 6px;
+        background: PopupTheme.faint;
+
+        Rectangle {
+            x: 8px;
+            y: 6px;
+            width: 92px;
+            height: 92px;
+            border-radius: 4px;
+            background: PopupTheme.faint;
+            clip: true;
+            if root.has-cover : Image {
+                width: 100%;
+                height: 100%;
+                source: root.cover;
+                image-fit: ImageFit.cover;
+            }
+            if !root.has-cover : Text {
+                width: 100%;
+                height: 100%;
+                text: "♪";
+                color: PopupTheme.dim;
+                font-size: 34px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        if root.has-track : Text {
+            x: 112px;
+            y: 12px;
+            width: parent.width - 124px;
+            height: 18px;
+            text: root.now-artist;
+            color: PopupTheme.dim;
+            font-size: 11px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.has-track : Text {
+            x: 112px;
+            y: 32px;
+            width: parent.width - 124px;
+            height: 28px;
+            text: root.now-title;
+            color: PopupTheme.text;
+            font-size: 16px;
+            font-weight: 600;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.has-track : Text {
+            x: 112px;
+            y: 64px;
+            width: parent.width - 124px;
+            height: 18px;
+            text: root.now-album;
+            color: PopupTheme.dim;
+            font-size: 11px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if !root.has-track : Text {
+            x: 112px;
+            y: 0px;
+            width: parent.width - 124px;
+            height: 100%;
+            text: "Nothing playing";
+            color: PopupTheme.dim;
+            font-size: 12px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    // Search box: show only the songs that match the words.
+    Rectangle {
+        x: 10px;
+        y: 156px;
+        width: root.width - 20px;
+        height: 28px;
+        border-radius: 4px;
+        background: PopupTheme.faint;
+        if root.filter-text == "" : Text {
+            x: 8px;
+            y: 3px;
+            width: parent.width - 16px;
+            height: 22px;
+            text: "Search songs, artists, albums";
+            color: PopupTheme.dim;
+            font-size: 12px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        search-input := TextInput {
+            x: 8px;
+            y: 3px;
+            width: root.filter-text == "" ? parent.width - 16px : parent.width - 44px;
+            height: 22px;
+            text <=> root.filter-text;
+            color: PopupTheme.text;
+            font-size: 12px;
+            single-line: true;
+            edited() => { root.filter-changed(self.text); }
+        }
+        // A cross at the right end clears the search.
+        if root.filter-text != "" : Rectangle {
+            x: parent.width - 32px;
+            y: 3px;
+            width: 24px;
+            height: 22px;
+            border-radius: 3px;
+            background: clear-filter.has-hover ? PopupTheme.hover : transparent;
+            Text {
+                width: 100%;
+                height: 100%;
+                text: "×";
+                color: clear-filter.has-hover ? PopupTheme.text : PopupTheme.dim;
+                font-size: 14px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            clear-filter := TouchArea {
+                clicked => {
+                    root.filter-text = "";
+                    root.filter-changed("");
+                    search-input.focus();
+                }
+            }
+        }
+    }
+
+    if root.tracks.length == 0 : Text {
+        x: 16px;
+        y: 190px;
+        width: root.width - 32px;
+        height: root.height - 244px;
+        text: root.filter-text != "" ? "No songs match the search." : "The playlist is empty. Use Add files or Add folder.";
+        color: PopupTheme.dim;
+        font-size: 12px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        wrap: word-wrap;
+    }
+
+    // The songs, one row each. A click plays that song. The list only makes
+    // the rows that are in view, so a long list stays fast.
+    list-view := ListView {
+        x: 10px;
+        y: 190px;
+        width: root.width - 28px;
+        height: root.height - 244px;
+        vertical-scrollbar-policy: always-off;
+        horizontal-scrollbar-policy: always-off;
+
+        for track in root.tracks : Rectangle {
+            width: list-view.width;
+            height: 28px;
+            border-radius: 4px;
+            background: track.header ? transparent : (track.active ? #ffffff1c : (list-row.has-hover ? PopupTheme.hover : transparent));
+
+            if track.active && !track.header : Rectangle {
+                x: 10px;
+                y: 8px;
+                width: 2px;
+                height: 12px;
+                border-radius: 1px;
+                background: #3daee9;
+            }
+            Text {
+                x: track.header ? 6px : 20px;
+                y: 0px;
+                width: parent.width - (track.header ? 12px : 50px);
+                height: parent.height;
+                text: track.title;
+                color: PopupTheme.text;
+                font-size: track.header ? 11px : 12px;
+                font-weight: (track.header || track.active) ? 600 : 400;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            list-row := TouchArea {
+                clicked => {
+                    if (!track.header) {
+                        root.play(track.index);
+                    }
+                }
+            }
+            if !track.header : Rectangle {
+                x: parent.width - 28px;
+                y: 4px;
+                width: 22px;
+                height: 20px;
+                border-radius: 3px;
+                background: remove-row.has-hover ? PopupTheme.hover : transparent;
+                Text {
+                    width: 100%;
+                    height: 100%;
+                    text: "×";
+                    color: remove-row.has-hover ? PopupTheme.text : PopupTheme.dim;
+                    font-size: 10px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                remove-row := TouchArea { clicked => { root.remove(track.index); } }
+            }
+        }
+    }
+
+    // Scroll to the current song when it changes and is out of view.
+    changed active-row => {
+        if (root.active-row >= 0) {
+            list-view.ensure-row-visible(root.active-row, ScrollBehavior.instant);
+            let top = root.active-row * 28px;
+            let view-h = list-view.height;
+            let cur = -list-view.content-y;
+            if (top < cur || top + 28px > cur + view-h) {
+                let lowest = Math.max(root.total-height - view-h, 0px);
+                let target = top - (view-h - 28px) / 2;
+                list-view.content-y = -Math.max(0px, Math.min(lowest, target));
+            }
+        }
+    }
+
+    // A bar at the right edge when the list is longer than the window. Click
+    // or drag anywhere on it: the thumb follows the pointer.
+    if root.total-height > list-view.height : ListScroll {
+        x: root.width - 18px;
+        y: 190px;
+        width: 12px;
+        height: root.height - 244px;
+        content-height: root.total-height;
+        page-height: list-view.height;
+        content-y: list-view.content-y;
+        scroll-y(dy) => {
+            let lowest = list-view.height - root.total-height;
+            list-view.content-y = Math.max(lowest, Math.min(0px, dy));
+        }
+    }
+
+    // The line above the controls.
+    Rectangle {
+        x: 0px;
+        y: root.height - 54px;
+        width: root.width;
+        height: 1px;
+        background: PopupTheme.faint;
+    }
+
+    // Previous, play/pause, stop, next, shuffle, repeat.
+    Rectangle {
+        x: 12px;
+        y: root.height - 46px;
+        width: 32px;
+        height: 32px;
+        border-radius: 5px;
+        background: list-prev.has-hover ? PopupTheme.hover : transparent;
+        MediaGlyph {
+            width: parent.width;
+            height: parent.height;
+            icon: 0;
+            ink: PopupTheme.text;
+        }
+        list-prev := TouchArea {
+            clicked => { root.prev(); }
+            changed has-hover => { if (self.has-hover) { root.hover-control(0); } else { root.unhover-control(); } }
+        }
+    }
+    Rectangle {
+        x: 46px;
+        y: root.height - 46px;
+        width: 32px;
+        height: 32px;
+        border-radius: 5px;
+        background: list-play.has-hover ? PopupTheme.hover : transparent;
+        MediaGlyph {
+            width: parent.width;
+            height: parent.height;
+            icon: root.playing ? 2 : 1;
+            ink: PopupTheme.text;
+        }
+        list-play := TouchArea {
+            clicked => { root.toggle(); }
+            changed has-hover => { if (self.has-hover) { root.hover-control(1); } else { root.unhover-control(); } }
+        }
+    }
+    Rectangle {
+        x: 80px;
+        y: root.height - 46px;
+        width: 32px;
+        height: 32px;
+        border-radius: 5px;
+        background: list-stop.has-hover ? PopupTheme.hover : transparent;
+        MediaGlyph {
+            width: parent.width;
+            height: parent.height;
+            icon: 5;
+            ink: PopupTheme.text;
+        }
+        list-stop := TouchArea {
+            clicked => { root.stop(); }
+            changed has-hover => { if (self.has-hover) { root.hover-control(2); } else { root.unhover-control(); } }
+        }
+    }
+    Rectangle {
+        x: 114px;
+        y: root.height - 46px;
+        width: 32px;
+        height: 32px;
+        border-radius: 5px;
+        background: list-next.has-hover ? PopupTheme.hover : transparent;
+        MediaGlyph {
+            width: parent.width;
+            height: parent.height;
+            icon: 3;
+            ink: PopupTheme.text;
+        }
+        list-next := TouchArea {
+            clicked => { root.next(); }
+            changed has-hover => { if (self.has-hover) { root.hover-control(3); } else { root.unhover-control(); } }
+        }
+    }
+    Rectangle {
+        x: 148px;
+        y: root.height - 46px;
+        width: 32px;
+        height: 32px;
+        border-radius: 5px;
+        background: root.shuffling ? PopupTheme.faint : (list-random.has-hover ? PopupTheme.hover : transparent);
+        MediaGlyph {
+            width: parent.width;
+            height: parent.height;
+            icon: 4;
+            ink: root.shuffling ? #3daee9 : PopupTheme.text;
+        }
+        list-random := TouchArea {
+            clicked => { root.random(); }
+            changed has-hover => { if (self.has-hover) { root.hover-control(4); } else { root.unhover-control(); } }
+        }
+    }
+    Rectangle {
+        x: 182px;
+        y: root.height - 46px;
+        width: 32px;
+        height: 32px;
+        border-radius: 5px;
+        background: root.repeat-mode == 1 ? PopupTheme.faint : (list-repeat-all.has-hover ? PopupTheme.hover : transparent);
+        MediaGlyph {
+            width: parent.width;
+            height: parent.height;
+            icon: 6;
+            ink: root.repeat-mode == 1 ? #3daee9 : PopupTheme.text;
+        }
+        list-repeat-all := TouchArea {
+            clicked => { root.repeat-all(); }
+            changed has-hover => { if (self.has-hover) { root.hover-control(5); } else { root.unhover-control(); } }
+        }
+    }
+    Rectangle {
+        x: 216px;
+        y: root.height - 46px;
+        width: 32px;
+        height: 32px;
+        border-radius: 5px;
+        background: root.repeat-mode == 2 ? PopupTheme.faint : (list-repeat-one.has-hover ? PopupTheme.hover : transparent);
+        MediaGlyph {
+            width: parent.width;
+            height: parent.height;
+            icon: 7;
+            ink: root.repeat-mode == 2 ? #3daee9 : PopupTheme.text;
+        }
+        list-repeat-one := TouchArea {
+            clicked => { root.repeat-one(); }
+            changed has-hover => { if (self.has-hover) { root.hover-control(6); } else { root.unhover-control(); } }
+        }
+    }
+
+}
+
+// The calendar panel: the month, the holidays, and the reminders for each
+// date (see src/calendar.rs and src/popup.rs).
+export component CalendarWindow inherits Window {
+    in property <string> month-title;
+    in property <[CalendarDay]> days;
+    in property <[string]> weekdays;
+    in property <string> selected-label;
+    // The holiday name on the selected day, or empty.
+    in property <string> selected-holiday;
+    in property <[string]> reminders;
+    in-out property <string> reminder-input: "";
+    property <length> cell-w: (root.width - 16px) / 7;
+    property <length> cell-h: 32px;
+    property <length> grid-top: 68px;
+    // Move the keyboard focus into the reminder box.
+    public function focus-input() {
+        reminder-input-field.focus();
+    }
+    callback prev-month();
+    callback next-month();
+    callback today();
+    callback pick(int);
+    callback add-reminder();
+    callback remove-reminder(int);
+    callback input-changed(string);
+
+    background: PopupTheme.background;
+    default-font-family: PopupTheme.font;
+
+    // Month header: previous, the month, Today, next.
+    Rectangle {
+        x: 10px;
+        y: 10px;
+        width: 28px;
+        height: 28px;
+        border-radius: 4px;
+        background: cal-prev.has-hover ? PopupTheme.hover : PopupTheme.faint;
+        Text {
+            width: 100%;
+            height: 100%;
+            text: "‹";
+            color: PopupTheme.text;
+            font-size: 18px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        cal-prev := TouchArea { clicked => { root.prev-month(); } }
+    }
+    Text {
+        x: 40px;
+        y: 10px;
+        width: 198px;
+        height: 28px;
+        text: root.month-title;
+        color: PopupTheme.text;
+        font-size: 14px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Rectangle {
+        x: 242px;
+        y: 10px;
+        width: 40px;
+        height: 28px;
+        border-radius: 4px;
+        background: cal-today.has-hover ? PopupTheme.hover : PopupTheme.faint;
+        Text {
+            width: 100%;
+            height: 100%;
+            text: "Today";
+            color: PopupTheme.text;
+            font-size: 10px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        cal-today := TouchArea { clicked => { root.today(); } }
+    }
+    Rectangle {
+        x: 286px;
+        y: 10px;
+        width: 28px;
+        height: 28px;
+        border-radius: 4px;
+        background: cal-next.has-hover ? PopupTheme.hover : PopupTheme.faint;
+        Text {
+            width: 100%;
+            height: 100%;
+            text: "›";
+            color: PopupTheme.text;
+            font-size: 18px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        cal-next := TouchArea { clicked => { root.next-month(); } }
+    }
+
+    // Weekday names.
+    for name[i] in root.weekdays : Text {
+        x: 8px + Math.mod(i, 7) * root.cell-w;
+        y: 44px;
+        width: root.cell-w;
+        height: 18px;
+        text: name;
+        color: PopupTheme.dim;
+        font-size: 10px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    // Six rows of seven day cells.
+    for day[i] in root.days : Rectangle {
+        x: 8px + Math.mod(i, 7) * root.cell-w;
+        y: root.grid-top + Math.floor(i / 7) * root.cell-h;
+        width: root.cell-w;
+        height: root.cell-h;
+        Rectangle {
+            x: 2px;
+            y: 2px;
+            width: parent.width - 4px;
+            height: parent.height - 4px;
+            border-radius: 4px;
+            background: day.selected ? #3daee9 : (day-ta.has-hover ? PopupTheme.hover : transparent);
+        }
+        Text {
+            y: 2px;
+            width: 100%;
+            height: 20px;
+            text: day.day;
+            color: day.selected ? #ffffff : (day.holiday ? PopupTheme.holiday : PopupTheme.text);
+            opacity: day.in-month ? 1.0 : 0.35;
+            font-size: 12px;
+            font-weight: day.today ? 700 : 400;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        // A dot for a reminder, a small bar for a holiday.
+        if day.reminder : Rectangle {
+            x: parent.width / 2 - 7px;
+            y: 23px;
+            width: 5px;
+            height: 5px;
+            border-radius: 2.5px;
+            background: day.selected ? #ffffff : #3daee9;
+        }
+        if day.holiday : Rectangle {
+            x: parent.width / 2 - 7px + (day.reminder ? 7px : 0px);
+            y: 23px;
+            width: day.reminder ? 7px : 11px;
+            height: 4px;
+            border-radius: 2px;
+            background: day.selected ? #ffffff : PopupTheme.holiday;
+        }
+        if day.today : Rectangle {
+            x: 4px;
+            y: parent.height - 3px;
+            width: parent.width - 8px;
+            height: 2px;
+            border-radius: 1px;
+            background: day.selected ? #ffffff : #3daee9;
+        }
+        day-ta := TouchArea { clicked => { root.pick(i); } }
+    }
+
+    // The selected day and its reminders.
+    Text {
+        x: 12px;
+        y: 268px;
+        width: root.width - 24px;
+        height: 20px;
+        text: root.selected-label;
+        color: PopupTheme.text;
+        font-size: 12px;
+        font-weight: 600;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if root.selected-holiday != "" : Text {
+        x: 12px;
+        y: 288px;
+        width: root.width - 24px;
+        height: 14px;
+        text: root.selected-holiday;
+        color: PopupTheme.holiday;
+        font-size: 10px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    Rectangle {
+        x: 10px;
+        y: 304px;
+        width: root.width - 20px;
+        height: 114px;
+        border-radius: 5px;
+        background: PopupTheme.faint;
+        clip: true;
+        if root.reminders.length == 0 : Text {
+            width: 100%;
+            height: 100%;
+            text: "No reminders for this day.";
+            color: PopupTheme.dim;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        for item[i] in root.reminders : Rectangle {
+            x: 0px;
+            y: i * 26px;
+            width: parent.width;
+            height: 26px;
+            Text {
+                x: 10px;
+                y: 0px;
+                width: parent.width - 44px;
+                height: parent.height;
+                text: item;
+                color: PopupTheme.text;
+                font-size: 12px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Rectangle {
+                x: parent.width - 30px;
+                y: 3px;
+                width: 22px;
+                height: 20px;
+                border-radius: 3px;
+                background: cal-remove.has-hover ? PopupTheme.hover : transparent;
+                Text {
+                    width: 100%;
+                    height: 100%;
+                    text: "×";
+                    color: cal-remove.has-hover ? PopupTheme.text : PopupTheme.dim;
+                    font-size: 11px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                cal-remove := TouchArea { clicked => { root.remove-reminder(i); } }
+            }
+        }
+    }
+
+    // New reminder for the selected day.
+    Rectangle {
+        x: 10px;
+        y: root.height - 42px;
+        width: root.width - 88px;
+        height: 30px;
+        border-radius: 4px;
+        background: PopupTheme.faint;
+        if root.reminder-input == "" : Text {
+            x: 8px;
+            y: 4px;
+            width: parent.width - 16px;
+            height: 22px;
+            text: "Add a reminder...";
+            color: PopupTheme.dim;
+            font-size: 12px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        reminder-input-field := TextInput {
+            x: 8px;
+            y: 4px;
+            width: parent.width - 16px;
+            height: 22px;
+            text <=> root.reminder-input;
+            color: PopupTheme.text;
+            font-size: 12px;
+            single-line: true;
+            edited() => { root.input-changed(self.text); }
+            accepted() => { root.add-reminder(); }
+        }
+    }
+    Rectangle {
+        x: root.width - 74px;
+        y: root.height - 42px;
+        width: 64px;
+        height: 30px;
+        border-radius: 4px;
+        background: cal-add.has-hover ? PopupTheme.hover : PopupTheme.faint;
+        Text {
+            width: 100%;
+            height: 100%;
+            text: "Add";
+            color: PopupTheme.text;
+            font-size: 12px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        cal-add := TouchArea { clicked => { root.add-reminder(); } }
+    }
+}
+
+// The virtual desktops module: switch to the desktop before or after this
+// one. Windows keeps the desktops; the bar only sends its keys.
+export global DesktopsState {
+    // "2 / 4" or "" when Windows does not say.
+    in property <string> label;
+    callback prev();
+    callback next();
+}
+
 // ------------------------------------------------------------ settings ----
 // The panel options from the config file, in a window of their own (see
 // src/popup.rs). A change writes the file and the bar reloads it at once.
@@ -1843,7 +3640,8 @@ export global SettingsState {
     in property <[string]> modules: [];
     // The module kind of each row: "launcher", "clock", ...
     in property <[string]> module-kinds: [];
-    // 0 = the bar's own options, 1 and up = the module pages, in sidebar order.
+    // 0 = program options, 1 = the bar, 2 = layouts, 3 and up = the module
+    // pages, in sidebar order.
     in-out property <int> page: 1;
     // Module options the config file holds now.
     in property <int> launcher-rows: 14;
@@ -1873,6 +3671,8 @@ export global SettingsState {
     in property <int> tasks-quick-launch: 0;
     in property <int> tasks-style: 0;
     in property <int> tasks-spacing: 4;
+    // 1 = the task icons sit centred on the bar.
+    in property <int> tasks-centered: 0;
     // The frame under the tray icons and the gear: 0 flat, 1 raised, 2 sunken.
     in property <int> tray-style: 0;
     in property <int> system-style: 0;
@@ -1888,6 +3688,9 @@ export global SettingsState {
     in property <int> volume-steps: 1;
     in property <int> volume-style: 0;
     in property <color> volume-background: transparent;
+    // The media module: its frame and its colour.
+    in property <int> media-style: 0;
+    in property <color> media-background: transparent;
     // The weather module: the city, the units, how often it reads again, its
     // frame and its colour.
     in-out property <string> weather-city: "";
@@ -1896,6 +3699,13 @@ export global SettingsState {
     in property <int> weather-refresh: 1;
     in property <int> weather-style: 0;
     in property <color> weather-background: transparent;
+    // The system monitor page: which parts show on the bar and in the panel.
+    in property <bool> monitor-cpu: true;
+    in property <bool> monitor-memory: true;
+    in property <bool> monitor-disk: false;
+    in property <bool> monitor-network: false;
+    in property <bool> monitor-gpu: false;
+    in property <bool> monitor-battery: true;
     // The saved layout the config came from, or empty. Its row gets a Save
     // button, so a change can go back into it.
     in property <string> current-layout: "";
@@ -2630,6 +4440,11 @@ export component SettingsWindow inherits Window {
                 selected: SettingsState.page == 0;
                 clicked => { SettingsState.page = 0; SettingsState.refresh-lists(); }
             }
+            SideRow {
+                label: "Layouts";
+                selected: SettingsState.page == 2;
+                clicked => { SettingsState.page = 2; SettingsState.refresh-lists(); }
+            }
             Text {
                 text: "Bars";
                 height: 26px;
@@ -2639,7 +4454,7 @@ export component SettingsWindow inherits Window {
             }
             for name[i] in SettingsState.bar-names : SideRow {
                 label: SettingsState.bar-names[i];
-                selected: SettingsState.bar == i && SettingsState.page >= 1;
+                selected: SettingsState.bar == i && SettingsState.page >= 1 && SettingsState.page != 2;
                 clicked => {
                     SettingsState.select-bar(i);
                     SettingsState.page = 1;
@@ -2691,8 +4506,8 @@ export component SettingsWindow inherits Window {
             }
             for kind[i] in SettingsState.module-kinds : SideRow {
                 label: SettingsState.modules[i];
-                selected: SettingsState.page == i + 2 && SettingsState.page >= 2;
-                clicked => { SettingsState.page = i + 2; SettingsState.refresh-lists(); }
+                selected: SettingsState.page == i + 3 && SettingsState.page >= 3;
+                clicked => { SettingsState.page = i + 3; SettingsState.refresh-lists(); }
             }
         }
     }
@@ -2784,7 +4599,45 @@ export component SettingsWindow inherits Window {
             wrap: word-wrap;
         }
 
-        SubTitle { text: "Layouts"; }
+    }
+    }
+
+    // A long page says so with a bar and two arrows.
+    if program-view.content-height > program-view.height : PageScroll {
+        x: parent.width - 12px;
+        y: 0px;
+        width: 12px;
+        height: parent.height;
+        content-height: program-view.content-height;
+        page-height: program-view.height;
+        viewport-y: program-view.content-y;
+        scroll-lines(lines) => { SettingsState.scroll-page(lines); }
+    }
+    }
+
+    // The layout tools: save, load and remove layouts, and the built-in ones.
+    if SettingsState.page == 2 : Rectangle {
+        x: 150px;
+        y: 0px;
+        width: parent.width - 150px;
+        height: parent.height;
+        background: transparent;
+
+    layout-view := Flickable {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        interactive: false;
+        content-width: self.width;
+        content-height: layout-page.preferred-height + 16px;
+
+    layout-page := VerticalLayout {
+        padding: 12px;
+        spacing: 2px;
+        alignment: start;
+
+        PageTitle { text: "Layouts"; }
 
         // Type a name and press Enter to keep the whole setup under it.
         SettingRow {
@@ -2865,14 +4718,14 @@ export component SettingsWindow inherits Window {
     }
 
     // A long page says so with a bar and two arrows.
-    if program-view.content-height > program-view.height : PageScroll {
+    if layout-view.content-height > layout-view.height : PageScroll {
         x: parent.width - 12px;
         y: 0px;
         width: 12px;
         height: parent.height;
-        content-height: program-view.content-height;
-        page-height: program-view.height;
-        viewport-y: program-view.content-y;
+        content-height: layout-view.content-height;
+        page-height: layout-view.height;
+        viewport-y: layout-view.content-y;
         scroll-lines(lines) => { SettingsState.scroll-page(lines); }
     }
     }
@@ -3413,7 +5266,7 @@ export component SettingsWindow inherits Window {
     // ------------------------------------------------------- module pages ----
     // One page per module in use. The sidebar picks the page; the module's own
     // options are the ones the config file holds now.
-    if SettingsState.page > 1 && SettingsState.page <= SettingsState.module-kinds.length + 1 : Rectangle {
+    if SettingsState.page > 2 && SettingsState.page <= SettingsState.module-kinds.length + 2 : Rectangle {
         x: 150px;
         y: 0px;
         width: parent.width - 150px;
@@ -3437,7 +5290,7 @@ export component SettingsWindow inherits Window {
             alignment: start;
 
             PageTitle {
-                text: SettingsState.modules[SettingsState.page - 2];
+                text: SettingsState.modules[SettingsState.page - 3];
             }
 
             SettingRow {
@@ -3455,7 +5308,7 @@ export component SettingsWindow inherits Window {
             }
 
             // Clock: the face.
-            if SettingsState.module-kinds[SettingsState.page - 2] == "clock" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "clock" : SettingRow {
                 label: "Face";
                 Pick {
                     x: 150px;
@@ -3466,14 +5319,14 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("clock.format", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 2] == "clock" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "clock" : Text {
                 height: 36px;
                 text: "12h shows am/pm beside the time. 24h shows the hours from 0 to 23.";
                 color: PopupTheme.dim;
                 font-size: 11px;
                 wrap: word-wrap;
             }
-            if SettingsState.module-kinds[SettingsState.page - 2] == "clock" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "clock" : SettingRow {
                 label: "Box";
                 Pick {
                     x: 150px;
@@ -3484,14 +5337,14 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("clock.sunken", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 2] == "clock" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "clock" : Text {
                 height: 30px;
                 text: "Sunken draws a pressed-in box behind the time, as the Windows 95 clock sat.";
                 color: PopupTheme.dim;
                 font-size: 11px;
                 wrap: word-wrap;
             }
-            if SettingsState.module-kinds[SettingsState.page - 2] == "clock" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "clock" : SettingRow {
                 label: "Date";
                 Pick {
                     x: 150px;
@@ -3502,7 +5355,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("clock.date", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 2] == "clock" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "clock" : Text {
                 height: 30px;
                 text: "Below puts the date on a second line. Beside puts it on the same line, with a small gap.";
                 color: PopupTheme.dim;
@@ -3511,7 +5364,7 @@ export component SettingsWindow inherits Window {
             }
 
             // Launcher: how many rows the app list shows.
-            if SettingsState.module-kinds[SettingsState.page - 2] == "launcher" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "launcher" : SettingRow {
                 label: "App rows";
                 Stepper {
                     x: 150px;
@@ -3522,7 +5375,7 @@ export component SettingsWindow inherits Window {
                     plus => { SettingsState.step("launcher.max_rows", 1); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 2] == "launcher" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "launcher" : Text {
                 height: 30px;
                 text: "The open app list shows this many rows before it scrolls.";
                 color: PopupTheme.dim;
@@ -3531,7 +5384,7 @@ export component SettingsWindow inherits Window {
             }
 
             // The launcher button itself: a word, a picture, an edge.
-            if SettingsState.module-kinds[SettingsState.page - 2] == "launcher" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "launcher" : SettingRow {
                 label: "Button word";
                 Rectangle {
                     x: 150px;
@@ -3555,14 +5408,14 @@ export component SettingsWindow inherits Window {
                     }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 2] == "launcher" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "launcher" : Text {
                 height: 44px;
                 text: "A word beside the icon, as \"Start\". Press Enter to save it. The button grows to fit the word. Leave it empty for an icon only.";
                 color: PopupTheme.dim;
                 font-size: 11px;
                 wrap: word-wrap;
             }
-            if SettingsState.module-kinds[SettingsState.page - 2] == "launcher" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "launcher" : SettingRow {
                 label: "Icon";
                 Pick {
                     x: 150px;
@@ -3573,7 +5426,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("launcher.icon", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 2] == "launcher" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "launcher" : SettingRow {
                 label: "Circle";
                 Pick {
                     x: 150px;
@@ -3584,7 +5437,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("launcher.orb", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 2] == "launcher" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "launcher" : SettingRow {
                 label: "Background";
                 Swatch {
                     x: 150px;
@@ -3595,7 +5448,7 @@ export component SettingsWindow inherits Window {
                     key: "launcher.background";
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 2] == "launcher" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "launcher" : SettingRow {
                 label: "Button";
                 Pick {
                     x: 150px;
@@ -3606,7 +5459,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("launcher.raised", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 2] == "launcher" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "launcher" : Text {
                 height: 30px;
                 text: "Flag draws four panes that look like a small waving flag. Raised puts a light and dark edge around the button.";
                 color: PopupTheme.dim;
@@ -3616,7 +5469,7 @@ export component SettingsWindow inherits Window {
 
             // Pinned apps, the apps that can still be pinned, and the
             // categories of your own.
-            if SettingsState.module-kinds[SettingsState.page - 2] == "launcher" : VerticalLayout {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "launcher" : VerticalLayout {
                 spacing: 2px;
 
                 SubTitle { text: "Pinned apps"; }
@@ -3699,7 +5552,7 @@ export component SettingsWindow inherits Window {
 
             // The tray icons: each one can be hidden or shown.
             // The frame under the icons, like the other modules.
-            if SettingsState.module-kinds[SettingsState.page - 2] == "tray" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "tray" : SettingRow {
                 label: "Style";
                 Pick {
                     x: 150px;
@@ -3710,7 +5563,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("tray.style", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 2] == "tray" : VerticalLayout {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "tray" : VerticalLayout {
                 spacing: 2px;
 
                 Text {
@@ -3734,7 +5587,7 @@ export component SettingsWindow inherits Window {
                 }
             }
 
-            if SettingsState.module-kinds[SettingsState.page - 2] == "tasks" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "tasks" : Text {
                 height: 44px;
                 text: "The task list shows one button per open window. Right-click a button to pin its program, so it stays at the front.";
                 color: PopupTheme.dim;
@@ -3743,7 +5596,7 @@ export component SettingsWindow inherits Window {
             }
 
             // How the task buttons look.
-            if SettingsState.module-kinds[SettingsState.page - 2] == "tasks" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "tasks" : SettingRow {
                 label: "Text";
                 Pick {
                     x: 150px;
@@ -3754,7 +5607,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("tasks.text", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 2] == "tasks" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "tasks" : SettingRow {
                 label: "Preview";
                 Pick {
                     x: 150px;
@@ -3765,7 +5618,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("tasks.preview", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 2] == "tasks" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "tasks" : SettingRow {
                 label: "Quick Launch";
                 Pick {
                     x: 150px;
@@ -3776,7 +5629,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("tasks.quick_launch", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 2] == "tasks" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "tasks" : SettingRow {
                 label: "Style";
                 Pick {
                     x: 150px;
@@ -3787,7 +5640,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("tasks.style", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 2] == "tasks" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "tasks" : SettingRow {
                 label: "Spacing";
                 Stepper {
                     x: 150px;
@@ -3798,9 +5651,20 @@ export component SettingsWindow inherits Window {
                     plus => { SettingsState.step("tasks.spacing", 2); }
                 }
             }
+            if SettingsState.module-kinds[SettingsState.page - 3] == "tasks" : SettingRow {
+                label: "Center icons";
+                Pick {
+                    x: 150px;
+                    width: 250px;
+                    y: 1px;
+                    options: ["Off", "On"];
+                    selected: SettingsState.tasks-centered;
+                    picked(v) => { SettingsState.choose("tasks.centered", v); }
+                }
+            }
 
             // The task buttons pinned to the front of the list.
-            if SettingsState.module-kinds[SettingsState.page - 2] == "tasks" : VerticalLayout {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "tasks" : VerticalLayout {
                 spacing: 2px;
 
                 SubTitle { text: "Pinned task buttons"; }
@@ -3818,7 +5682,7 @@ export component SettingsWindow inherits Window {
                 }
             }
 
-            if SettingsState.module-kinds[SettingsState.page - 2] == "system" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "system" : SettingRow {
                 label: "Style";
                 Pick {
                     x: 150px;
@@ -3829,7 +5693,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("system.style", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 2] == "system" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "system" : Text {
                 height: 44px;
                 text: "The gear opens the system panel: network, Bluetooth, power, the settings window and the bar's own shutdown.";
                 color: PopupTheme.dim;
@@ -3840,7 +5704,7 @@ export component SettingsWindow inherits Window {
             // Every module can have a colour of its own. The swatch opens
             // Windows' colour picker; the bar's colour shows through when the
             // module has none.
-            if SettingsState.module-kinds[SettingsState.page - 2] == "tasks" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "tasks" : SettingRow {
                 label: "Background";
                 Swatch {
                     x: 150px;
@@ -3851,7 +5715,7 @@ export component SettingsWindow inherits Window {
                     key: "tasks.background";
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 2] == "tray" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "tray" : SettingRow {
                 label: "Background";
                 Swatch {
                     x: 150px;
@@ -3862,7 +5726,7 @@ export component SettingsWindow inherits Window {
                     key: "tray.background";
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 2] == "clock" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "clock" : SettingRow {
                 label: "Background";
                 Swatch {
                     x: 150px;
@@ -3873,7 +5737,7 @@ export component SettingsWindow inherits Window {
                     key: "clock.background";
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 2] == "system" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "system" : SettingRow {
                 label: "Background";
                 Swatch {
                     x: 150px;
@@ -3884,7 +5748,7 @@ export component SettingsWindow inherits Window {
                     key: "system.background";
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 2] == "title" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "title" : SettingRow {
                 label: "Background";
                 Swatch {
                     x: 150px;
@@ -3895,7 +5759,7 @@ export component SettingsWindow inherits Window {
                     key: "title.background";
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 2] == "title" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "title" : Text {
                 height: 44px;
                 text: "Shows the name of the focused window. A real menu bar belongs to the program that owns the window, so Windows gives no way to copy it.";
                 color: PopupTheme.dim;
@@ -3904,7 +5768,7 @@ export component SettingsWindow inherits Window {
             }
 
             // Volume: the wheel step, the frame and the colour.
-            if SettingsState.module-kinds[SettingsState.page - 2] == "volume" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "volume" : SettingRow {
                 label: "Wheel step";
                 Stepper {
                     x: 150px;
@@ -3915,14 +5779,14 @@ export component SettingsWindow inherits Window {
                     plus => { SettingsState.step("volume.steps", 1); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 2] == "volume" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "volume" : Text {
                 height: 36px;
                 text: "How many percent one notch of the mouse wheel changes. The wheel works over any bar that shows this module.";
                 color: PopupTheme.dim;
                 font-size: 11px;
                 wrap: word-wrap;
             }
-            if SettingsState.module-kinds[SettingsState.page - 2] == "volume" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "volume" : SettingRow {
                 label: "Style";
                 Pick {
                     x: 150px;
@@ -3933,14 +5797,14 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("volume.style", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 2] == "volume" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "volume" : Text {
                 height: 30px;
                 text: "Sunken draws a pressed-in box behind the speaker, raised a box above the bar.";
                 color: PopupTheme.dim;
                 font-size: 11px;
                 wrap: word-wrap;
             }
-            if SettingsState.module-kinds[SettingsState.page - 2] == "volume" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "volume" : SettingRow {
                 label: "Background";
                 Swatch {
                     x: 150px;
@@ -3951,7 +5815,7 @@ export component SettingsWindow inherits Window {
                     key: "volume.background";
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 2] == "volume" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "volume" : Text {
                 height: 30px;
                 text: "A click on the speaker mutes the sound, and turns the speaker red. A side bar shows the number beside the speaker, or below it when the bar is thin.";
                 color: PopupTheme.dim;
@@ -3960,7 +5824,7 @@ export component SettingsWindow inherits Window {
             }
 
             // Weather: the city, the units and the colour.
-            if SettingsState.module-kinds[SettingsState.page - 2] == "weather" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "weather" : SettingRow {
                 label: "City";
                 Rectangle {
                     x: 150px;
@@ -3984,7 +5848,7 @@ export component SettingsWindow inherits Window {
                     }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 2] == "weather" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "weather" : Text {
                 height: 30px;
                 text: "A city name, or a zip code in the United States. Press Enter to save it. Every weather module on every bar shows this place.";
                 color: PopupTheme.dim;
@@ -3993,7 +5857,7 @@ export component SettingsWindow inherits Window {
             }
             // The places the user saved: one click uses one, and the module's
             // right-click menu lists them too.
-            if SettingsState.module-kinds[SettingsState.page - 2] == "weather" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "weather" : SettingRow {
                 label: "Saved places";
                 Rectangle {
                     x: 150px;
@@ -4018,14 +5882,14 @@ export component SettingsWindow inherits Window {
                     }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 2] == "weather" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "weather" : Text {
                 height: 30px;
                 text: "Saved places show in the module's right-click menu. Changing the place changes it on every weather module.";
                 color: PopupTheme.dim;
                 font-size: 11px;
                 wrap: word-wrap;
             }
-            if SettingsState.module-kinds[SettingsState.page - 2] == "weather" : VerticalLayout {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "weather" : VerticalLayout {
                 spacing: 2px;
 
                 if SettingsState.weather-locations.length == 0 : Text {
@@ -4043,7 +5907,7 @@ export component SettingsWindow inherits Window {
                     hit2 => { SettingsState.forget-weather-location(i); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 2] == "weather" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "weather" : SettingRow {
                 label: "Units";
                 Pick {
                     x: 150px;
@@ -4054,14 +5918,14 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("weather.units", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 2] == "weather" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "weather" : Text {
                 height: 36px;
                 text: "Imperial is Fahrenheit and miles per hour. Metric is Celsius and kilometres per hour. The weather comes from Open-Meteo, which needs no key.";
                 color: PopupTheme.dim;
                 font-size: 11px;
                 wrap: word-wrap;
             }
-            if SettingsState.module-kinds[SettingsState.page - 2] == "weather" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "weather" : SettingRow {
                 label: "Refresh";
                 Pick {
                     x: 150px;
@@ -4072,14 +5936,14 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("weather.refresh", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 2] == "weather" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "weather" : Text {
                 height: 30px;
                 text: "The weather reads itself again after this time. The right-click menu of the module has \"Refresh now\".";
                 color: PopupTheme.dim;
                 font-size: 11px;
                 wrap: word-wrap;
             }
-            if SettingsState.module-kinds[SettingsState.page - 2] == "weather" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "weather" : SettingRow {
                 label: "Style";
                 Pick {
                     x: 150px;
@@ -4090,7 +5954,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("weather.style", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 2] == "weather" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 3] == "weather" : SettingRow {
                 label: "Background";
                 Swatch {
                     x: 150px;
@@ -4099,6 +5963,112 @@ export component SettingsWindow inherits Window {
                     height: 26px;
                     value: SettingsState.weather-background;
                     key: "weather.background";
+                }
+            }
+
+            // System monitor: which parts show on the bar and in the panel.
+            if SettingsState.module-kinds[SettingsState.page - 3] == "monitor" : Text {
+                height: 44px;
+                text: "Choose the parts to show on the bar. A click on the module opens the detail panel. Battery shows only on a laptop. GPU needs Windows' GPU performance counters; it shows -- when Windows reports none.";
+                color: PopupTheme.dim;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+            if SettingsState.module-kinds[SettingsState.page - 3] == "monitor" : SettingRow {
+                label: "CPU";
+                Check {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    text: "Show CPU use";
+                    checked: SettingsState.monitor-cpu;
+                    toggled(v) => { SettingsState.choose("monitor.cpu", v ? 1 : 0); }
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 3] == "monitor" : SettingRow {
+                label: "Memory";
+                Check {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    text: "Show memory use";
+                    checked: SettingsState.monitor-memory;
+                    toggled(v) => { SettingsState.choose("monitor.memory", v ? 1 : 0); }
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 3] == "monitor" : SettingRow {
+                label: "Disk";
+                Check {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    text: "Show disk use";
+                    checked: SettingsState.monitor-disk;
+                    toggled(v) => { SettingsState.choose("monitor.disk", v ? 1 : 0); }
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 3] == "monitor" : SettingRow {
+                label: "Network";
+                Check {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    text: "Show download and upload speed";
+                    checked: SettingsState.monitor-network;
+                    toggled(v) => { SettingsState.choose("monitor.network", v ? 1 : 0); }
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 3] == "monitor" : SettingRow {
+                label: "GPU";
+                Check {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    text: "Show GPU use";
+                    checked: SettingsState.monitor-gpu;
+                    toggled(v) => { SettingsState.choose("monitor.gpu", v ? 1 : 0); }
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 3] == "monitor" : SettingRow {
+                label: "Battery";
+                Check {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    text: "Show battery level (laptops)";
+                    checked: SettingsState.monitor-battery;
+                    toggled(v) => { SettingsState.choose("monitor.battery", v ? 1 : 0); }
+                }
+            }
+
+            // Media: the bar's own music player.
+            if SettingsState.module-kinds[SettingsState.page - 3] == "media" : Text {
+                height: 44px;
+                text: "Plays audio files from its own playlist: MP3, FLAC, WAV, OGG and M4A. A click on the module opens the playlist, where you can add files, scan a folder, or open an .m3u, .m3u8 or .pls playlist.";
+                color: PopupTheme.dim;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+            if SettingsState.module-kinds[SettingsState.page - 3] == "media" : SettingRow {
+                label: "Style";
+                Pick {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    options: ["Flat", "Raised", "Sunken"];
+                    selected: SettingsState.media-style;
+                    picked(v) => { SettingsState.choose("media.style", v); }
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 3] == "media" : SettingRow {
+                label: "Background";
+                Swatch {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    height: 26px;
+                    value: SettingsState.media-background;
+                    key: "media.background";
                 }
             }
         }
@@ -4267,6 +6237,9 @@ export component PanelWindow inherits Window {
         if slot.kind == "command" : CommandModule {
             vertical: root.vertical;
         }
+        if slot.kind == "media" : MediaModule {
+            vertical: root.vertical;
+        }
         if slot.kind == "volume" : VolumeModule {
             vertical: root.vertical;
         }
@@ -4278,6 +6251,12 @@ export component PanelWindow inherits Window {
             vertical: root.vertical;
         }
         if slot.kind == "system" : SystemModule {
+            vertical: root.vertical;
+        }
+        if slot.kind == "desktops" : DesktopsModule {
+            vertical: root.vertical;
+        }
+        if slot.kind == "monitor" : MonitorModule {
             vertical: root.vertical;
         }
         if slot.placeholder : PlaceholderModule {
