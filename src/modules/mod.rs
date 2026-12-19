@@ -15,18 +15,25 @@
 //!  2. add `src/modules/x.rs` implementing `Module`;
 //!  3. add it to `create()` and `is_builtin()` below.
 
+mod calendar;
 mod clock;
 mod command;
 mod desktops;
 mod icons;
+mod keyboard;
 pub mod launcher;
 pub mod media;
 mod monitor;
+mod notes;
+pub mod recycle;
+mod showdesktop;
+mod stopwatch;
 mod system;
 mod tasks;
 pub mod title;
 pub mod tray;
 mod volume;
+pub mod wallpaper;
 pub mod weather;
 
 use crate::config::BarCfg;
@@ -61,19 +68,175 @@ pub trait Module {
     fn released(&mut self) {}
 }
 
+/// One module's settings metadata: the config word, the name it shows in the
+/// settings window and the size it gets when added to a bar. Every list of
+/// module names reads this table.
+pub struct ModuleInfo {
+    pub kind: &'static str,
+    pub title: &'static str,
+    /// The config size literal for a newly added module.
+    pub size: &'static str,
+    /// True when it can be added from the settings mini bar.
+    pub in_settings: bool,
+}
+
+pub const MODULES: &[ModuleInfo] = &[
+    ModuleInfo {
+        kind: "launcher",
+        title: "Launcher",
+        size: "48",
+        in_settings: true,
+    },
+    ModuleInfo {
+        kind: "tasks",
+        title: "Tasks",
+        size: "\"fill\"",
+        in_settings: true,
+    },
+    ModuleInfo {
+        kind: "tray",
+        title: "Tray",
+        size: "120",
+        in_settings: true,
+    },
+    ModuleInfo {
+        kind: "clock",
+        title: "Clock",
+        size: "90",
+        in_settings: true,
+    },
+    ModuleInfo {
+        kind: "calendar",
+        title: "Date",
+        size: "100",
+        in_settings: true,
+    },
+    ModuleInfo {
+        kind: "system",
+        title: "Gear menu",
+        size: "36",
+        in_settings: true,
+    },
+    ModuleInfo {
+        kind: "title",
+        title: "Title",
+        size: "\"fill\"",
+        in_settings: true,
+    },
+    ModuleInfo {
+        kind: "media",
+        title: "Media",
+        size: "170",
+        in_settings: true,
+    },
+    ModuleInfo {
+        kind: "volume",
+        title: "Volume",
+        size: "46",
+        in_settings: true,
+    },
+    ModuleInfo {
+        kind: "weather",
+        title: "Weather",
+        size: "78",
+        in_settings: true,
+    },
+    ModuleInfo {
+        kind: "wallpaper",
+        title: "Wallpaper",
+        size: "40",
+        in_settings: true,
+    },
+    ModuleInfo {
+        kind: "monitor",
+        title: "Monitors",
+        size: "200",
+        in_settings: true,
+    },
+    ModuleInfo {
+        kind: "desktops",
+        title: "Virtual desktops",
+        size: "105",
+        in_settings: true,
+    },
+    ModuleInfo {
+        kind: "keyboard",
+        title: "Keyboard layout",
+        size: "46",
+        in_settings: true,
+    },
+    ModuleInfo {
+        kind: "recycle",
+        title: "Recycle bin",
+        size: "40",
+        in_settings: true,
+    },
+    ModuleInfo {
+        kind: "notes",
+        title: "Notes",
+        size: "48",
+        in_settings: true,
+    },
+    ModuleInfo {
+        kind: "stopwatch",
+        title: "Stopwatch",
+        size: "84",
+        in_settings: true,
+    },
+    ModuleInfo {
+        kind: "showdesktop",
+        title: "Show Desktop",
+        size: "40",
+        in_settings: true,
+    },
+    ModuleInfo {
+        kind: "spacer",
+        title: "Spacer",
+        size: "24",
+        in_settings: true,
+    },
+    ModuleInfo {
+        kind: "command",
+        title: "Command",
+        size: "48",
+        in_settings: false,
+    },
+];
+
+/// The settings name of a module, or None for a module the table does not know.
+pub fn title(kind: &str) -> Option<&'static str> {
+    MODULES.iter().find(|m| m.kind == kind).map(|m| m.title)
+}
+
+/// The size a module gets when it is added to a bar.
+pub fn default_size(kind: &str) -> &'static str {
+    MODULES
+        .iter()
+        .find(|m| m.kind == kind)
+        .map(|m| m.size)
+        .unwrap_or("48")
+}
+
 pub fn create(kind: &str) -> Option<Box<dyn Module>> {
     match kind {
+        "calendar" => Some(Box::new(calendar::CalendarModule::new())),
         "clock" => Some(Box::new(clock::ClockModule::new())),
         "command" => Some(Box::new(command::CommandModule::new())),
         "desktops" => Some(Box::new(desktops::DesktopsModule::new())),
+        "keyboard" => Some(Box::new(keyboard::KeyboardModule::new())),
         "launcher" => Some(Box::new(launcher::LauncherModule::new())),
         "media" => Some(Box::new(media::MediaModule::new())),
         "monitor" => Some(Box::new(monitor::MonitorModule::new())),
+        "notes" => Some(Box::new(notes::NotesModule::new())),
+        "recycle" => Some(Box::new(recycle::RecycleModule::new())),
+        "showdesktop" => Some(Box::new(showdesktop::ShowDesktopModule::new())),
+        "stopwatch" => Some(Box::new(stopwatch::StopwatchModule::new())),
         "tasks" => Some(Box::new(tasks::TasksModule::new())),
         "tray" => Some(Box::new(tray::TrayModule::new())),
         "system" => Some(Box::new(system::SystemModule::new())),
         "title" => Some(Box::new(title::TitleModule::new())),
         "volume" => Some(Box::new(volume::VolumeModule::new())),
+        "wallpaper" => Some(Box::new(wallpaper::WallpaperModule::new())),
         "weather" => Some(Box::new(weather::WeatherModule::new())),
         _ => None, // unknown names are drawn as placeholders by the UI
     }
@@ -82,20 +245,5 @@ pub fn create(kind: &str) -> Option<Box<dyn Module>> {
 /// Names with a real implementation. Anything else is drawn as a colored
 /// placeholder box, except "spacer", which is intentionally empty.
 pub fn is_builtin(kind: &str) -> bool {
-    matches!(
-        kind,
-        "clock"
-            | "command"
-            | "desktops"
-            | "launcher"
-            | "media"
-            | "monitor"
-            | "tasks"
-            | "tray"
-            | "system"
-            | "title"
-            | "volume"
-            | "weather"
-            | "spacer"
-    )
+    MODULES.iter().any(|m| m.kind == kind)
 }

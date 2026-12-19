@@ -52,9 +52,10 @@ impl Module for SystemModule {
     }
 
     fn preferred_size(&self, dpi: i32) -> Option<Size> {
-        // With a bell beside it the module needs room for two buttons.
+        // With a bell beside it the module needs room for two 24 px buttons
+        // and a small gap between them.
         if self.bell.get() {
-            Some(Size::Fixed(68 * dpi / 96))
+            Some(Size::Fixed(54 * dpi / 96))
         } else {
             None
         }

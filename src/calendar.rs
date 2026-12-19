@@ -234,6 +234,130 @@ pub fn has_reminder(date: &str, list: &[(String, String)]) -> bool {
     list.iter().any(|(d, _)| d == date)
 }
 
+// ---------------------------------------------------------------- alarms ---
+
+fn alarms_path() -> std::path::PathBuf {
+    crate::config::config_dir().join("alarms.txt")
+}
+
+/// True for a "HH:MM" time from 00:00 to 23:59.
+pub fn valid_alarm_time(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() != 5 || b[2] != b':' {
+        return false;
+    }
+    if !b[0..2].iter().all(|c| c.is_ascii_digit()) || !b[3..5].iter().all(|c| c.is_ascii_digit()) {
+        return false;
+    }
+    let h: u32 = s[0..2].parse().unwrap_or(99);
+    let m: u32 = s[3..5].parse().unwrap_or(99);
+    h < 24 && m < 60
+}
+
+/// One saved alarm.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Alarm {
+    /// "HH:MM" from 00:00 to 23:59.
+    pub time: String,
+    pub label: String,
+    /// True: ring every day. False: ring once, then go.
+    pub daily: bool,
+}
+
+/// Show "HH:MM" in the clock's 12-hour or 24-hour form.
+pub fn format_alarm_time(time: &str, is24: bool) -> String {
+    if !valid_alarm_time(time) {
+        return time.to_string();
+    }
+    let hour: u32 = time[0..2].parse().unwrap_or(0);
+    let minute = &time[3..5];
+    if is24 {
+        format!("{hour:02}:{minute}")
+    } else {
+        let hour12 = match hour % 12 {
+            0 => 12,
+            h => h,
+        };
+        let suffix = if hour < 12 { "AM" } else { "PM" };
+        format!("{hour12}:{minute} {suffix}")
+    }
+}
+
+/// Every saved alarm. Old files hold "HH:MM|label" lines, which are daily.
+pub fn load_alarms() -> Vec<Alarm> {
+    let text = std::fs::read_to_string(alarms_path()).unwrap_or_default();
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.trim_end_matches(['\r', '\n']);
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("v2|") {
+            let mut parts = rest.splitn(3, '|');
+            let time = parts.next().unwrap_or("").trim();
+            let repeat = parts.next().unwrap_or("").trim();
+            let label = parts.next().unwrap_or("").trim();
+            if valid_alarm_time(time) && !label.is_empty() {
+                out.push(Alarm {
+                    time: time.to_string(),
+                    label: label.to_string(),
+                    daily: repeat != "once",
+                });
+            }
+        } else if let Some((time, text)) = line.split_once('|') {
+            let time = time.trim();
+            let text = text.trim();
+            if valid_alarm_time(time) && !text.is_empty() {
+                out.push(Alarm {
+                    time: time.to_string(),
+                    label: text.to_string(),
+                    daily: true,
+                });
+            }
+        }
+    }
+    out
+}
+
+pub fn save_alarms(list: &[Alarm]) -> std::io::Result<()> {
+    let dir = crate::config::config_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let mut text = String::new();
+    for alarm in list {
+        if !valid_alarm_time(&alarm.time) {
+            continue;
+        }
+        let clean: String = alarm.label.chars().filter(|c| !c.is_control()).collect();
+        if clean.trim().is_empty() {
+            continue;
+        }
+        text.push_str("v2|");
+        text.push_str(&alarm.time);
+        text.push('|');
+        text.push_str(if alarm.daily { "daily" } else { "once" });
+        text.push('|');
+        text.push_str(clean.trim());
+        text.push('\n');
+    }
+    let path = alarms_path();
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
+/// Remove one one-time alarm after it rings.
+pub fn remove_one_time_alarm(time: &str, label: &str) {
+    let mut list = load_alarms();
+    if let Some(pos) = list
+        .iter()
+        .position(|a| !a.daily && a.time == time && a.label == label)
+    {
+        list.remove(pos);
+        let _ = save_alarms(&list);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

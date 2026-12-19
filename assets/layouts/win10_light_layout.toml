@@ -1,0 +1,61 @@
+# Windows 10 (light): a white taskbar with a blue flag.
+[titlebar]
+enabled = true
+skin = "win10"
+
+[[bar]]
+
+[bar.panel]
+name = "Taskbar"
+edge = "bottom"
+monitor = 1
+mode = "full"
+thickness = 40
+padding = 6
+spacing = 4
+background = "#F3F3F3"
+text_color = "#000000"
+font = "Segoe UI"
+hide_native_taskbar = "full"
+
+[[bar.layout.start]]
+module = "launcher"
+size = 48
+
+[[bar.layout.center]]
+module = "tasks"
+size = "fill"
+
+[[bar.layout.end]]
+module = "tray"
+size = 130
+
+[[bar.layout.end]]
+module = "volume"
+size = 46
+
+[[bar.layout.end]]
+module = "clock"
+size = 90
+
+[[bar.layout.end]]
+module = "system"
+size = 36
+
+# Show Desktop: the thin invisible strip at the far right.
+[[bar.layout.end]]
+module = "showdesktop"
+size = 40
+
+[bar.tasks]
+preview = "live"
+text = "never"
+
+[bar.launcher]
+icon = "blue"
+
+[bar.clock]
+date = "below"
+
+[bar.showdesktop]
+icon = "none"

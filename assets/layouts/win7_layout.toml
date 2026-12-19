@@ -1,0 +1,65 @@
+# Windows 7: a tall, near-black glass taskbar with a round Start orb.
+[titlebar]
+enabled = true
+skin = "win7"
+
+[[bar]]
+
+[bar.panel]
+name = "Taskbar"
+edge = "bottom"
+monitor = 1
+mode = "full"
+thickness = 48
+padding = 4
+spacing = 4
+background = "#0A1A2A"
+text_color = "#FFFFFF"
+font = "Segoe UI"
+transparency = "glass"
+opacity = 80
+hide_native_taskbar = "full"
+
+[[bar.layout.start]]
+module = "launcher"
+size = 52
+
+[[bar.layout.center]]
+module = "tasks"
+size = "fill"
+
+[[bar.layout.end]]
+module = "tray"
+size = 130
+
+[[bar.layout.end]]
+module = "volume"
+size = 46
+
+[[bar.layout.end]]
+module = "clock"
+size = 92
+
+[[bar.layout.end]]
+module = "system"
+size = 36
+
+# Show Desktop: the thin invisible strip at the far right.
+[[bar.layout.end]]
+module = "showdesktop"
+size = 40
+
+[bar.launcher]
+icon = "flag"
+orb = true
+
+[bar.tasks]
+style = "flat"
+preview = "live"
+text = "never"
+
+[bar.clock]
+date = "below"
+
+[bar.showdesktop]
+icon = "none"

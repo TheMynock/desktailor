@@ -1,0 +1,71 @@
+# KDE 1 and 2: the gray KPanel at the bottom, with the K menu, the
+# workspace pager, open windows, the tray and the clock.
+[titlebar]
+enabled = true
+skin = "kde1"
+
+[[bar]]
+
+[bar.panel]
+name = "Panel"
+edge = "bottom"
+mode = "full"
+thickness = 42
+padding = 4
+spacing = 4
+background = "#C0C0C0"
+text_color = "#000000"
+font = "Arial"
+classic = true
+hide_native_taskbar = "full"
+
+[[bar.layout.start]]
+module = "launcher"
+size = 64
+
+[[bar.layout.start]]
+module = "desktops"
+size = 88
+
+[[bar.layout.center]]
+module = "tasks"
+size = "fill"
+
+[[bar.layout.end]]
+module = "tray"
+size = 120
+
+[[bar.layout.end]]
+module = "volume"
+size = 46
+
+[[bar.layout.end]]
+module = "clock"
+size = 110
+
+[[bar.layout.end]]
+module = "system"
+size = 36
+
+[bar.launcher]
+label = "K"
+icon = "grid"
+raised = true
+
+[bar.tasks]
+style = "raised"
+quick_launch = true
+preview = "tooltip"
+
+[bar.tray]
+style = "raised"
+
+[bar.volume]
+style = "raised"
+
+[bar.system]
+style = "raised"
+
+[bar.clock]
+format = "12h"
+date = "below"

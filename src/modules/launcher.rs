@@ -38,6 +38,14 @@ const LIST_ICON_LOGICAL: i32 = 20;
 /// doing them all before showing the list made the first open feel slow.
 const ICONS_PER_PUMP: usize = 6;
 
+/// One entry of the pinned list: an app, a folder of apps, or a separator.
+#[derive(Clone)]
+enum PinEntry {
+    App(App),
+    Folder { name: String, apps: Vec<App> },
+    Separator,
+}
+
 /// One row of the list: a letter, a Start menu folder, or an app.
 #[derive(Clone)]
 enum Row {
@@ -84,9 +92,14 @@ fn icon_path(state: &State, row: &Row) -> Option<PathBuf> {
 
 #[derive(Default)]
 struct State {
-    /// Pinned apps from the config, resolved when the config is applied.
-    pinned: Vec<App>,
+    /// Pinned entries from the config, resolved when the config is applied.
+    pinned: Vec<PinEntry>,
     pinned_items: Vec<AppItem>,
+    /// The folder open in the pinned column, if any: its name and apps.
+    folder: Option<(String, Vec<App>)>,
+    /// Recent apps and documents shown under the pinned tiles.
+    recent: Vec<App>,
+    recent_items: Vec<AppItem>,
     /// The apps at the top of the list, hidden ones left out.
     apps: Vec<App>,
     /// The Start menu folders, each with its items.
@@ -166,6 +179,143 @@ fn make_items(state: &mut State, apps: &[App], px: i32) -> Vec<AppItem> {
             indented: false,
         })
         .collect()
+}
+
+/// The pinned tiles: apps, folders and separators. A separator is drawn as a
+/// full-width line (`header`), a folder as one tile with the first app's icon.
+fn make_pinned_items(state: &mut State, px: i32) -> Vec<AppItem> {
+    let entries = state.pinned.clone();
+    entries
+        .iter()
+        .map(|entry| match entry {
+            PinEntry::App(app) => AppItem {
+                title: app.title.clone().into(),
+                icon: icon_for(&mut state.icons, &app.path, px),
+                header: false,
+                folder: false,
+                expanded: false,
+                indented: false,
+            },
+            PinEntry::Folder { name, apps } => {
+                let icon = apps
+                    .first()
+                    .map(|a| icon_for(&mut state.icons, &a.path, px))
+                    .unwrap_or_default();
+                AppItem {
+                    title: name.clone().into(),
+                    icon,
+                    header: false,
+                    folder: true,
+                    expanded: false,
+                    indented: false,
+                }
+            }
+            PinEntry::Separator => AppItem {
+                title: "".into(),
+                icon: Image::default(),
+                header: true,
+                folder: false,
+                expanded: false,
+                indented: false,
+            },
+        })
+        .collect()
+}
+
+/// Read the recent apps and documents when the setting is on.
+fn read_recent(cfg: &BarCfg) -> Vec<App> {
+    if !cfg.launcher.recent {
+        return Vec::new();
+    }
+    let mut out: Vec<App> = Vec::new();
+    let store = crate::config::config_dir().join("launcher_recent.txt");
+    if let Ok(text) = std::fs::read_to_string(&store) {
+        for line in text.lines().map(|l| l.trim()).filter(|l| !l.is_empty()) {
+            let path = PathBuf::from(line);
+            if !out
+                .iter()
+                .any(|a| a.path.as_os_str().eq_ignore_ascii_case(path.as_os_str()))
+            {
+                out.push(App::from_path(path));
+            }
+            if out.len() >= 5 {
+                break;
+            }
+        }
+    }
+    // The newest shortcuts in Windows' Recent folder are the latest documents.
+    if let Some(roaming) = std::env::var_os("APPDATA") {
+        let dir = Path::new(&roaming)
+            .join("Microsoft")
+            .join("Windows")
+            .join("Recent");
+        let mut docs: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let is_link = path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+                if !is_link {
+                    continue;
+                }
+                let modified = entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::UNIX_EPOCH);
+                docs.push((modified, path));
+            }
+        }
+        docs.sort_by_key(|d| std::cmp::Reverse(d.0));
+        for (_, path) in docs.into_iter().take(5) {
+            if out.len() >= 10 {
+                break;
+            }
+            let title = path
+                .file_stem()
+                .map(|s| {
+                    s.to_string_lossy()
+                        .trim_end_matches(" - Shortcut")
+                        .to_string()
+                })
+                .unwrap_or_default();
+            if title.is_empty() {
+                continue;
+            }
+            if out
+                .iter()
+                .any(|a| a.path.as_os_str().eq_ignore_ascii_case(path.as_os_str()))
+            {
+                continue;
+            }
+            out.push(App {
+                title,
+                path,
+                hidden: false,
+            });
+        }
+    }
+    out
+}
+
+/// Remember an app that was started from the launcher, for the Recent list.
+fn remember_launch(path: &Path) {
+    let store = crate::config::config_dir().join("launcher_recent.txt");
+    let text = std::fs::read_to_string(&store).unwrap_or_default();
+    let mut lines: Vec<String> = text
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| {
+            !l.is_empty()
+                && !Path::new(l)
+                    .as_os_str()
+                    .eq_ignore_ascii_case(path.as_os_str())
+        })
+        .collect();
+    lines.insert(0, path.to_string_lossy().into_owned());
+    lines.truncate(8);
+    let _ = std::fs::create_dir_all(crate::config::config_dir());
+    let _ = std::fs::write(store, lines.join("\n") + "\n");
 }
 
 /// Size of the popup window in device pixels. It is one size, tall as the list
@@ -458,13 +608,36 @@ fn push_letters(state: &Rc<RefCell<State>>) {
 fn update_list(state: &Rc<RefCell<State>>) {
     filter_apps(state);
     push_letters(state);
-    let (model, pinned) = {
+    let (model, pinned, recent) = {
         let st = state.borrow();
-        (st.apps_model.clone(), st.pinned_items.clone())
+        (
+            st.apps_model.clone(),
+            st.pinned_items.clone(),
+            st.recent_items.clone(),
+        )
     };
     if let Some(model) = model {
-        crate::popup::set_items(pinned, ModelRc::from(model));
+        crate::popup::set_items(pinned, recent, ModelRc::from(model));
+        push_folder(state);
         crate::popup::refresh();
+    }
+}
+
+/// Put the open folder into the popup, or clear it.
+fn push_folder(state: &Rc<RefCell<State>>) {
+    let (title, apps) = {
+        let mut st = state.borrow_mut();
+        match st.folder.clone() {
+            Some((name, apps)) => {
+                let items = make_items(&mut st, &apps, icon_px(LIST_ICON_LOGICAL));
+                (Some(name), items)
+            }
+            None => (None, Vec::new()),
+        }
+    };
+    match title {
+        Some(name) => crate::popup::set_folder(name, apps),
+        None => crate::popup::set_folder(String::new(), Vec::new()),
     }
 }
 
@@ -480,8 +653,10 @@ fn open_list(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
         st.query.clear();
         st.expanded.clear();
         st.hits.clear();
+        st.folder = None;
         st.search_seq = st.search_seq.wrapping_add(1);
         drop(st);
+        crate::popup::set_folder(String::new(), Vec::new());
         if reset {
             crate::popup::with_ui(|popup| popup.set_query("".into()));
         }
@@ -493,8 +668,11 @@ fn open_list(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
         // The Start menu is ready by now, so a pin that could not be found
         // earlier gets its place back here.
         read_pinned(&mut st);
-        let pinned = st.pinned.clone();
-        st.pinned_items = make_items(&mut st, &pinned, icon_px(PINNED_ICON_LOGICAL));
+        let cfg = st.cfg.clone();
+        st.recent = read_recent(&cfg);
+        let recent = st.recent.clone();
+        st.recent_items = make_items(&mut st, &recent, icon_px(LIST_ICON_LOGICAL));
+        st.pinned_items = make_pinned_items(&mut st, icon_px(PINNED_ICON_LOGICAL));
         st.max_rows as usize
     };
     // Usually everything is warm already. If not, finish the rows the user
@@ -509,7 +687,7 @@ fn open_list(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
 /// Put the list model in the popup and place the window, so its height fits
 /// the rows it now shows.
 fn show_list(state: &Rc<RefCell<State>>) {
-    let (width, height, model, anchor, pinned_items) = {
+    let (width, height, model, anchor, pinned_items, recent_items) = {
         let st = state.borrow();
         let (w, h) = popup_size(&st);
         (
@@ -518,13 +696,15 @@ fn show_list(state: &Rc<RefCell<State>>) {
             st.apps_model.clone(),
             st.slot_offset,
             st.pinned_items.clone(),
+            st.recent_items.clone(),
         )
     };
     let Some(model) = model else {
         return;
     };
-    crate::popup::set_items(pinned_items, ModelRc::from(model));
+    crate::popup::set_items(pinned_items, recent_items, ModelRc::from(model));
     push_letters(state);
+    push_folder(state);
     crate::popup::show(anchor, width, height);
 }
 
@@ -543,12 +723,12 @@ fn wire_popup(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
     let weak = panel.clone();
     crate::popup::with_ui(|popup| {
         popup.on_launch_pinned(move |index| {
-            let path = local
-                .borrow()
-                .pinned
-                .get(index as usize)
-                .map(|a| a.path.clone());
+            let path = match local.borrow().pinned.get(index.max(0) as usize) {
+                Some(PinEntry::App(app)) => Some(app.path.clone()),
+                _ => None,
+            };
             if let Some(path) = path {
+                remember_launch(&path);
                 apps::launch(&path);
             }
             finish(&weak);
@@ -560,6 +740,7 @@ fn wire_popup(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
     crate::popup::with_ui(|popup| {
         popup.on_launch_app(move |row| {
             if let Some(app) = app_at(&local, row) {
+                remember_launch(&app.path);
                 apps::launch(&app.path);
             }
             finish(&weak);
@@ -571,7 +752,94 @@ fn wire_popup(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
     let local = state.clone();
     crate::popup::with_ui(|popup| {
         popup.on_context_pinned(move |index| {
-            let app = local.borrow().pinned.get(index as usize).cloned();
+            let app = match local.borrow().pinned.get(index.max(0) as usize) {
+                Some(PinEntry::App(app)) => Some(app.clone()),
+                _ => None,
+            };
+            if let Some(app) = app {
+                show_context(&local, &app);
+            }
+        });
+    });
+
+    // A folder tile opens the folder in the pinned column.
+    let local = state.clone();
+    crate::popup::with_ui(|popup| {
+        popup.on_open_folder(move |index| {
+            let folder = match local.borrow().pinned.get(index.max(0) as usize) {
+                Some(PinEntry::Folder { name, apps }) => Some((name.clone(), apps.clone())),
+                _ => None,
+            };
+            if let Some(folder) = folder {
+                local.borrow_mut().folder = Some(folder);
+                push_folder(&local);
+                crate::popup::refresh();
+            }
+        });
+    });
+    let local = state.clone();
+    crate::popup::with_ui(|popup| {
+        popup.on_close_folder(move || {
+            local.borrow_mut().folder = None;
+            push_folder(&local);
+            crate::popup::refresh();
+        });
+    });
+    let local = state.clone();
+    let weak = panel.clone();
+    crate::popup::with_ui(|popup| {
+        popup.on_launch_folder_app(move |row| {
+            let app = local
+                .borrow()
+                .folder
+                .as_ref()
+                .and_then(|(_, apps)| apps.get(row.max(0) as usize).cloned());
+            if let Some(app) = app {
+                remember_launch(&app.path);
+                apps::launch(&app.path);
+            }
+            finish(&weak);
+        });
+    });
+    let local = state.clone();
+    crate::popup::with_ui(|popup| {
+        popup.on_context_folder_app(move |row| {
+            let app = local
+                .borrow()
+                .folder
+                .as_ref()
+                .and_then(|(_, apps)| apps.get(row.max(0) as usize).cloned());
+            if let Some(app) = app {
+                show_context(&local, &app);
+            }
+        });
+    });
+
+    // Drag a pinned tile to a new place.
+    let local = state.clone();
+    crate::popup::with_ui(|popup| {
+        popup.on_move_pinned(move |from, to| {
+            move_pinned(&local, from, to);
+        });
+    });
+
+    // A recent app or document.
+    let local = state.clone();
+    let weak = panel.clone();
+    crate::popup::with_ui(|popup| {
+        popup.on_launch_recent(move |row| {
+            let app = local.borrow().recent.get(row.max(0) as usize).cloned();
+            if let Some(app) = app {
+                remember_launch(&app.path);
+                apps::launch(&app.path);
+            }
+            finish(&weak);
+        });
+    });
+    let local = state.clone();
+    crate::popup::with_ui(|popup| {
+        popup.on_context_recent(move |row| {
+            let app = local.borrow().recent.get(row.max(0) as usize).cloned();
             if let Some(app) = app {
                 show_context(&local, &app);
             }
@@ -658,27 +926,84 @@ fn finish(panel: &slint::Weak<PanelWindow>) {
 /// Start menu index, which may not be ready yet when the config is applied at
 /// startup. So the list is built again whenever it is needed: a pin is never
 /// lost just because it could not be found that early.
+fn parse_app_entry(entry: &str) -> Option<App> {
+    let entry = entry.trim();
+    // "Name|command" gives the button a friendly name.
+    let (title, command) = match entry.split_once('|') {
+        Some((t, c)) => (Some(t.trim()), c.trim()),
+        None => (None, entry),
+    };
+    match apps::resolve(command) {
+        Some(path) => {
+            let mut app = App::from_path(path);
+            if let Some(t) = title {
+                if !t.is_empty() {
+                    app.title = t.to_string();
+                }
+            }
+            Some(app)
+        }
+        None => {
+            crate::warn!("launcher: cannot find pinned app \"{command}\"");
+            None
+        }
+    }
+}
+
+fn parse_pin_entry(entry: &str) -> Option<PinEntry> {
+    let entry = entry.trim();
+    if entry == "-" || entry == "---" {
+        return Some(PinEntry::Separator);
+    }
+    if let Some(rest) = entry.strip_prefix('@') {
+        let (name, items) = rest.split_once('|')?;
+        let name = name.trim();
+        let apps: Vec<App> = items.split(';').filter_map(parse_app_entry).collect();
+        if name.is_empty() || apps.is_empty() {
+            return None;
+        }
+        return Some(PinEntry::Folder {
+            name: name.to_string(),
+            apps,
+        });
+    }
+    parse_app_entry(entry).map(PinEntry::App)
+}
+
 fn read_pinned(st: &mut State) {
     st.pinned.clear();
     for entry in st.cfg.launcher.pinned.clone() {
-        // "Name|command" gives the button a friendly name.
-        let (title, command) = match entry.split_once('|') {
-            Some((t, c)) => (Some(t.trim()), c.trim()),
-            None => (None, entry.trim()),
-        };
-        match apps::resolve(command) {
-            Some(path) => {
-                let mut app = App::from_path(path);
-                if let Some(t) = title {
-                    if !t.is_empty() {
-                        app.title = t.to_string();
-                    }
-                }
-                st.pinned.push(app);
-            }
-            None => eprintln!("launcher: cannot find pinned app \"{command}\""),
+        if let Some(pin) = parse_pin_entry(&entry) {
+            st.pinned.push(pin);
         }
     }
+}
+
+/// Move one pinned entry to a new place and save the list. The model has one
+/// item for each config entry, so the indices are the same.
+fn move_pinned(state: &Rc<RefCell<State>>, from: i32, to: i32) {
+    let all = crate::config::file_config();
+    let mut list = all.launcher.pinned.clone();
+    let from = from.max(0) as usize;
+    let to = to.max(0) as usize;
+    if from >= list.len() || to >= list.len() || from == to {
+        return;
+    }
+    let entry = list.remove(from);
+    list.insert(to, entry);
+    let path = crate::config::config_path();
+    if let Err(e) = crate::config::set_launcher_list(&path, "pinned", &list) {
+        crate::warn!("launcher: could not save the pinned order: {e}");
+        return;
+    }
+    {
+        let mut st = state.borrow_mut();
+        st.cfg.launcher.pinned = list;
+        read_pinned(&mut st);
+        st.pinned_items = make_pinned_items(&mut st, icon_px(PINNED_ICON_LOGICAL));
+    }
+    update_list(state);
+    crate::request_reload();
 }
 
 /// Length of the launcher button in logical pixels for a word beside the
@@ -716,8 +1041,10 @@ impl Module for LauncherModule {
         st.cfg = cfg.clone();
         st.max_rows = cfg.launcher.max_rows;
         read_pinned(&mut st);
-        let pinned = st.pinned.clone();
-        st.pinned_items = make_items(&mut st, &pinned, icon_px(PINNED_ICON_LOGICAL));
+        st.recent = read_recent(cfg);
+        let recent = st.recent.clone();
+        st.recent_items = make_items(&mut st, &recent, icon_px(LIST_ICON_LOGICAL));
+        st.pinned_items = make_pinned_items(&mut st, icon_px(PINNED_ICON_LOGICAL));
         let ready = st.apps_model.is_some();
         drop(st);
         // A saved move or category changes the list, which may be open.

@@ -1,0 +1,45 @@
+# Only the essentials: weather, tray, volume, clock and the gear, in a
+# short dark dock at the bottom.
+[titlebar]
+enabled = true
+skin = "slate"
+
+[[bar]]
+
+[bar.panel]
+name = "Minimal"
+edge = "bottom"
+mode = "dock"
+thickness = 40
+dock_margin = 8
+padding = 8
+spacing = 8
+background = "#1E232A"
+text_color = "#FFFFFF"
+font = "Segoe UI"
+radius = 12
+hide_native_taskbar = "full"
+
+[[bar.layout.start]]
+module = "weather"
+size = 84
+
+[[bar.layout.end]]
+module = "tray"
+size = 100
+
+[[bar.layout.end]]
+module = "volume"
+size = 46
+
+[[bar.layout.end]]
+module = "clock"
+size = 96
+
+[[bar.layout.end]]
+module = "system"
+size = 30
+
+[bar.clock]
+format = "12h"
+date = "below"

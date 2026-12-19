@@ -1,0 +1,243 @@
+# Desktailor configuration. Saved changes apply live.
+#
+# Each bar is one [[bar]] table: its own options in [bar.panel], its own
+# modules and the settings of those modules. Each screen has its own four
+# edges, so a screen can hold one top bar and one bottom bar, and the next
+# screen can as well.
+
+# The launcher's own list belongs to the program, not to one bar: every
+# launcher, on every bar, shows the same pins.
+[launcher]
+# Paths to programs or shortcuts, or program names that are in PATH.
+# "Friendly name|command" shows your own name under the icon.
+# Example: pinned = ["File Explorer|C:\\Windows\\explorer.exe", "notepad"]
+pinned = []
+
+# Programs pinned to the task list, shared by every bar's task list. A pinned
+# app shows at the front even when it is not running; clicking it starts it.
+# "Friendly name|command" works as in [launcher].
+[task_pins]
+pinned = []
+# The order of the task buttons, shared in the same way: dragging a button on
+# one bar moves it on every bar. Written by the program.
+order = []
+
+# The system tray. There is one tray for the whole program, so these lists are
+# shared too: they follow the tray to another bar. `order` and `hidden` are
+# written when you drag icons and are best left alone. Icons that are not in
+# `order` keep their place at the end; icons in `hidden` live in the popup
+# behind the chevron.
+[tray]
+order = []
+hidden = []
+
+# The weather belongs to the whole program: every weather module, on every bar,
+# shows the same place with the same units, and they read the weather together.
+# A bar's own `[bar.weather]` table sets only its frame and color. Loading
+# another layout keeps this table, so the place and the saved places stay.
+[weather]
+# A city name, or a zip code in the United States.
+city = "New York"
+# "imperial" is Fahrenheit and mph; "metric" is Celsius and km/h.
+units = "imperial"
+# Minutes between two reads of the weather.
+refresh = 30
+# Places saved in the settings window. The module's right-click menu lists
+# them, so one click changes the place on every bar.
+locations = []
+
+# The desktop wallpaper belongs to the whole program. It is shared like the
+# weather: one wallpaper module can change the desktop, and every bar shows the
+# same setting. Saved layouts keep their own wallpaper, and a built-in layout
+# brings a matching built-in wallpaper. `monitors` holds per-screen exceptions:
+# each one has the screen number (1 is the main screen), `mode` ("picture" or
+# "solid"), `picture`, `preset`, `color` and `style`. A screen with no entry
+# follows the settings above it.
+[wallpaper]
+mode = "picture"         # "picture" | "solid" | "slideshow"
+picture = ""
+picture_folder = ""
+preset = ""
+color = "#2B4C7E"
+style = "fill"
+folder = ""
+# Slideshow mode also plays the built-in wallpapers after the folder pictures.
+include_presets = false
+interval = 30
+random = false
+monitors = []
+
+# The mouse pointer set saved with this layout. An empty name means the
+# Windows default cursors. The cursor page writes this name.
+[cursors]
+scheme = ""
+
+# Keys. Ctrl+Alt+Space opens the launcher and Ctrl+Alt+S opens the settings
+# window. A tap of the Windows key opens the launcher too, as that key opens
+# the Start menu in Windows. Set windows_key = false to keep Windows' own
+# Start menu on that key; a right click on the launcher button always opens it.
+[keys]
+windows_key = true
+
+# Window title bar skins. When enabled, the bar redraws the title bar and the
+# borders of other windows in an old style. The hook DLL officiumsera_hook.dll
+# belongs beside the bar program. The on/off switch and the skin are saved with
+# each layout. Programs named in `blacklist` (their .exe names, for example
+# "game.exe") keep their own frames; that list is shared and applies on every
+# layout while a skin is on. Games with anti-cheat software, the shell, UWP apps
+# and programs that draw their own title bar are always left alone.
+[titlebar]
+enabled = true
+skin = "slate"            # "slate" | "win9x" | "system7" | "winxp" | "win7" | "win10" | "win10_dark" | "aqua" | "elementary" | "gnome" |
+                          # "beos" | "nextstep" | "win31" | "cde" | "amiga" | "kde1" | "platinum" | "vista"
+blacklist = []
+
+[[bar]]
+
+[bar.panel]
+name = "Bar 1"              # the name the settings window shows for this bar
+edge = "bottom"            # "top" | "bottom" | "left" | "right"
+monitor = 1                # the screen the bar sits on: 1 is the main screen,
+                           # 2 the next one, left to right
+mode = "full"              # "full" (whole edge) | "dock" (shorter, floating)
+autohide = false           # true = the bar leaves its edge, and comes back when
+                           # the mouse touches that edge
+thickness = 48             # how thick the bar is, logical pixels (32 ... 120)
+dock_max_length = 0        # longest dock, logical pixels. A dock is as long as its
+                           # modules need, up to this. 0 = one third of the edge;
+                           # there the task list hides its extra buttons.
+dock_margin = 8            # gap between dock and screen edge (dock mode)
+padding = 8                # empty space at both ends of the bar
+spacing = 6                # gap between items
+background = "#252A30"
+text_color = "#FFFFFF"     # color of the clock and the window titles
+font = "Segoe UI"          # font of the text on the bar
+radius = 0                 # round the bar's corners, 0 ... 40 pixels
+opacity = 100              # how solid the bar is, percent
+                           # "off" | "clear" | "glass" | "frosted": what the
+                           # desktop behind the bar does. "off" is solid;
+                           # "clear" shows it as it is; "glass" keeps more of
+                           # the bar's color, "frosted" keeps less.
+transparency = "off"
+
+# What to do with the native Windows taskbar:
+#   "off"      - leave it alone
+#   "autohide" - auto-hide it (it still appears when the mouse hits the edge)
+#   "full"     - auto-hide AND hide its windows so it never appears
+hide_native_taskbar = "full"
+
+# Modules are placed in three regions. size is logical pixels or "fill".
+# A "fill" item in the center region takes all space between start and end.
+# "spacer" is an empty module: it only takes its size.
+
+[[bar.layout.start]]
+module = "launcher"
+size = 48
+
+[[bar.layout.center]]
+module = "tasks"
+size = "fill"
+
+[[bar.layout.end]]
+module = "tray"
+size = 120
+
+[[bar.layout.end]]
+module = "volume"
+size = 46
+
+[[bar.layout.end]]
+module = "clock"
+size = 90
+
+[[bar.layout.end]]
+module = "system"
+size = 36
+
+# The task list. Its pinned apps and its button order are in [task_pins] at the
+# top of this file, and every bar's task list shows them.
+[bar.tasks]
+# "running" shows the title of an open window beside its icon. "never"
+# shows icons only.
+text = "running"
+# What a hover shows: "tooltip" shows the title, "live" shows a live preview
+# of the window. A pinned app that is not running always shows a tooltip.
+preview = "live"
+# Quick Launch: pins stay in their own section, and every open window shows in
+# a second section, even when its app is pinned.
+quick_launch = false
+# Width of the Quick Launch section, logical pixels, from the start of the
+# task list to its divider. 0 fits every pinned app. Drag the divider on the
+# bar to set it; the pins that do not fit move behind the chevron.
+quick_launch_width = 0
+# Space between two task buttons, in pixels.
+spacing = 4
+# true: the task buttons stay centred on the bar when windows open and close.
+centered = false
+
+# The system tray. Its `order` and `hidden` lists are in [tray] at the top of
+# this file.
+
+# The launcher shows a grid button (the app list) and then one icon per pinned
+# app. It sizes itself, so the size in the layout is only a fallback. Its pins
+# are in [launcher] at the top of this file.
+[bar.launcher]
+# How many app rows the open list shows before it scrolls.
+max_rows = 14
+
+# Clock face: "12h" (with am/pm) or "24h". The date goes "below" the time,
+# "beside" it on one line, or not at all ("off").
+[bar.clock]
+format = "12h"
+date = "below"
+
+# A module that runs a command and shows the first line it prints. Add the
+# module to a layout first (the settings window offers it), then fill in this
+# table. `interval` runs it again after that many seconds; 0 runs it only when
+# you click it.
+# [bar.command]
+# command = "ipconfig | findstr IPv4"
+# interval = 0
+# label = ""
+
+# The volume module: a speaker and the volume as a number. Add it to a layout
+# in the settings window. `steps` is how many percent one notch of the mouse
+# wheel changes; a wheel notch over any bar changes the volume.
+# `style` is "flat", "raised" or "sunken", and `background` is the color of
+# the cell.
+# [bar.volume]
+# steps = 1
+# style = "flat"
+
+# The media module: previous, play/pause, next and the current song. A click
+# on the song opens the playlist window, where you add files, a folder, or an
+# .m3u, .m3u8 or .pls playlist. `style` is "flat", "raised" or "sunken", and
+# `background` is the color of the cell.
+# [bar.media]
+# style = "flat"
+
+# The weather module: the conditions and the temperature. A click opens the
+# details and the week ahead; a right click reads it again, offers your saved
+# places, or opens this page. The place, the units and the refresh rate are in
+# the shared [weather] table at the top of this file, so every weather module
+# shows the same. `style` is "flat", "raised" or "sunken", and `background`
+# is the color of the cell.
+# [bar.weather]
+# style = "flat"
+
+# The system monitor: CPU, memory, disk, network, GPU and battery. Each part
+# shows on the bar when true. Battery shows only on a laptop. A click opens
+# the detail panel. The GPU part needs Windows' GPU performance counters; it
+# shows "GPU --" when Windows reports none.
+# [bar.monitor]
+# cpu = true
+# memory = true
+# disk = false
+# network = false
+# gpu = false
+# battery = true
+
+# Every module can have a color of its own. An empty word means the bar's
+# color: background = "#2E8BE0". The launcher, tasks, tray, clock, system
+# and title tables all take this key.
+#

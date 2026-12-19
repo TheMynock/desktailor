@@ -1,0 +1,29 @@
+// Shared colours for the bar and its popup windows.
+
+// Colours and font of the bar's own text, from `[panel]` in the config file
+// (see src/host.rs). The popups have dark backgrounds of their own, so they
+// keep their own white text.
+export global PanelTheme {
+    in property <color> text: #ffffff;
+    // A dark edge around the white parts of the bar's own icons, so they stay
+    // visible on a light background.
+    in property <color> outline: #000000c0;
+    // Gold that stays readable on this bar: dark amber on a light bar.
+    in property <color> holiday: #ffd166;
+}
+
+// The bar's own background, text colour and font, on the bar's other windows:
+// the menus, the app list, the hidden icons, the task overflow, the system
+// panel and the settings window (see refresh_theme in src/popup.rs). A change
+// to the bar shows here too.
+export global PopupTheme {
+    in property <color> background: #202429;
+    in property <color> text: #ffffff;
+    // Holiday colour that stays readable on this window's background.
+    in property <color> holiday: #ffd166;
+    // `text` with a low alpha: a hover highlight, a separator, a quiet label.
+    in property <color> hover: #ffffff28;
+    in property <color> dim: #ffffffb0;
+    in property <color> faint: #ffffff20;
+    in property <string> font: "Segoe UI";
+}

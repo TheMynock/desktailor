@@ -2,10 +2,10 @@
 //!
 //! A bar started from the Run key or the Start menu has no console, so a
 //! message printed to it is lost. Warnings and errors also go to
-//! `officiumsera.log` beside `config.toml`. Nothing else is written: a bar that
+//! `desktailor.log` beside `config.toml`. Nothing else is written: a bar that
 //! works writes nothing, so the disk is rarely touched.
 //!
-//! The file is capped. A file larger than 256 KB becomes `officiumsera.log.1`
+//! The file is capped. A file larger than 256 KB becomes `desktailor.log.1`
 //! (one old file only) and a new file starts, so the log never grows without
 //! limit.
 
@@ -22,7 +22,7 @@ static LOCK: Mutex<()> = Mutex::new(());
 
 /// The log file, beside the config file.
 fn path() -> PathBuf {
-    crate::config::config_path().with_file_name("officiumsera.log")
+    crate::config::config_path().with_file_name("desktailor.log")
 }
 
 /// Write one line to the console and to the log file.

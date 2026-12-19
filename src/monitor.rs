@@ -6,6 +6,7 @@
 //! the module do not steal each other's rate deltas.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -99,9 +100,15 @@ struct Collector {
 }
 
 static COLLECTOR: Mutex<Option<Collector>> = Mutex::new(None);
+/// The newest reading, refreshed by one background thread while at least one
+/// monitor module is on a bar.
+static LATEST: Mutex<Option<Snapshot>> = Mutex::new(None);
+static USERS: AtomicUsize = AtomicUsize::new(0);
+static RUNNING: AtomicBool = AtomicBool::new(false);
+static GENERATION: AtomicU64 = AtomicU64::new(0);
 
-/// Take or reuse the current reading. Calling this often is cheap.
-pub fn sample() -> Snapshot {
+/// Read the counters, or reuse the last reading if it is under 750 ms old.
+fn collect() -> Snapshot {
     let mut guard = COLLECTOR.lock().unwrap_or_else(|e| e.into_inner());
     let collector = guard.get_or_insert_with(|| Collector {
         snapshot: Snapshot::default(),
@@ -120,6 +127,60 @@ pub fn sample() -> Snapshot {
     let snapshot = collector.read();
     collector.snapshot = snapshot.clone();
     collector.last = Some(Instant::now());
+    snapshot
+}
+
+/// Start the shared sampler when the first monitor module starts. One thread
+/// serves every bar, so the UI timers never touch the counters directly.
+pub fn acquire() {
+    if USERS.fetch_add(1, Ordering::SeqCst) == 0 {
+        RUNNING.store(true, Ordering::SeqCst);
+        let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+        std::thread::Builder::new()
+            .name("officiumsera-monitor".into())
+            .spawn(move || {
+                while RUNNING.load(Ordering::SeqCst)
+                    && GENERATION.load(Ordering::SeqCst) == generation
+                {
+                    let snapshot = collect();
+                    *LATEST.lock().unwrap_or_else(|e| e.into_inner()) = Some(snapshot);
+                    // Sleep in short steps, so the thread stops soon after the
+                    // last monitor module goes away.
+                    for _ in 0..15 {
+                        if !RUNNING.load(Ordering::SeqCst)
+                            || GENERATION.load(Ordering::SeqCst) != generation
+                        {
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                }
+            })
+            .ok();
+    }
+}
+
+/// Stop the shared sampler when the last monitor module goes away.
+pub fn release() {
+    if USERS.fetch_sub(1, Ordering::SeqCst) == 1 {
+        RUNNING.store(false, Ordering::SeqCst);
+        GENERATION.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// The newest reading. The UI thread only waits for a read if the background
+/// thread has not finished its first one yet.
+pub fn sample() -> Snapshot {
+    if let Some(snapshot) = LATEST
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .cloned()
+    {
+        return snapshot;
+    }
+    let snapshot = collect();
+    *LATEST.lock().unwrap_or_else(|e| e.into_inner()) = Some(snapshot.clone());
     snapshot
 }
 

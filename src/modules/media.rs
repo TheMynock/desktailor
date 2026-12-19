@@ -239,7 +239,25 @@ impl Module for MediaModule {
             None
         };
         let cover_under_pointer = cover_rect.filter(|&(rx, ry, rw, rh)| inside(rx, ry, rw, rh));
-        if let Some(rect) = cover_under_pointer {
+        // The title carries the same song details as the cover, so a thin bar
+        // without a cover still shows them on hover.
+        let title_rect = if show_title && view.has_track {
+            let tx = if stacked { left } else { left + group + 6.0 };
+            let tw = (width - 6.0 - tx).max(0.0);
+            let th = if stacked {
+                (height - key).max(0.0)
+            } else {
+                height
+            };
+            if tw > 0.0 && th > 0.0 && inside(tx, 0.0, tw, th) {
+                Some((tx, 0.0, tw, th))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(rect) = cover_under_pointer.or(title_rect) {
             let (artist, title, album) = view.fields();
             let text = format!("Artist: {artist}\nSong: {title}\nAlbum: {album}");
             tip = Some((text, rect));

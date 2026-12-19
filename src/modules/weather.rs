@@ -200,6 +200,22 @@ impl Module for WeatherModule {
             crate::popup::hide_weather();
             crate::menu::show_weather();
         });
+        // Middle click: switch to the next saved place without a menu.
+        ui.global::<WeatherState>().on_cycle(|| {
+            let places = crate::config::file_config().weather.locations;
+            if places.is_empty() {
+                return;
+            }
+            let current = store().city.to_lowercase();
+            let index = places
+                .iter()
+                .position(|p| p.to_lowercase() == current)
+                .map(|i| (i + 1) % places.len())
+                .unwrap_or(0);
+            if let Err(e) = crate::popup::use_weather_place(&places[index]) {
+                crate::warn!("weather: could not change the place: {e}");
+            }
+        });
 
         // Show what is known, then ask for the weather. The first bar to ask
         // reads it for every other bar too.

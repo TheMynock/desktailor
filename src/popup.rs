@@ -14,6 +14,8 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
 use slint::platform::{PointerEventButton, WindowEvent};
@@ -36,12 +38,17 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::apps;
-use crate::config::{config_path, BarCfg, Config, Edge, ItemCfg, Mode, SizeSpec, TaskbarMode};
+use crate::config::{
+    config_path, BarCfg, Config, Edge, ItemCfg, Mode, SizeSpec, TaskbarMode, WallpaperCfg,
+    WallpaperMode, WallpaperMonitorCfg, WallpaperStyle,
+};
+use crate::player::FailAction;
 use crate::ui::{
-    AppItem, CalendarDay, CalendarWindow, LauncherPopup, MenuEntry, MiniItem, MonitorPopup,
-    MonitorRow, NoticeItem, NotificationsPopup, PanelMenu, PlaylistWindow, PopupTheme, SearchHit,
-    SettingsState, SettingsWindow, SystemPopup, TaskEntry, TasksPopup, TrackItem, TrayItem,
-    TrayPopup, WeatherDayItem, WeatherPopup, WeatherStat,
+    AppItem, CalendarDay, CalendarWindow, CursorRow, LauncherPopup, MenuEntry, MiniItem,
+    MonitorPopup, MonitorRow, NotesWindow, NoticeItem, NotificationsPopup, PanelMenu,
+    PlayErrorWindow, PlaylistWindow, PopupTheme, SearchHit, SettingsState, SettingsWindow,
+    StopwatchWindow, SystemPopup, TaskEntry, TasksPopup, TrackItem, TrayItem, TrayPopup,
+    WallpaperChoice, WeatherDayItem, WeatherPopup, WeatherStat,
 };
 
 /// Not exported by the windows-crate modules we import.
@@ -66,7 +73,12 @@ const TIMER_WEATHER_POLL: usize = 32;
 const TIMER_PLAYLIST: usize = 33;
 /// One-shot timer that scrolls the list to the playing song after it shows.
 const TIMER_PLAYLIST_SCROLL: usize = 34;
+const TIMER_PLAY_ERROR: usize = 43;
 const TIMER_CALENDAR: usize = 35;
+const TIMER_NOTES: usize = 40;
+const TIMER_STOPWATCH: usize = 41;
+/// Updates the stopwatch window while it runs.
+const TIMER_STOPWATCH_TICK: usize = 42;
 const TIMER_NOTIF: usize = 36;
 /// Checks where the pointer is while the notification panel is open.
 const TIMER_NOTIF_POLL: usize = 37;
@@ -91,6 +103,8 @@ const MONITOR_CORE_GAP: i32 = 4;
 /// Core cards to a line. Must match MonitorPopup in panel.slint.
 const MONITOR_CORE_COLS: usize = 4;
 const MONITOR_PAD: i32 = 10;
+/// Height of the Task Manager button along the bottom.
+const MONITOR_BUTTON: i32 = 40;
 /// The notification panel, logical pixels. Must match NotificationsPopup in
 /// panel.slint.
 const NOTIF_W: i32 = 300;
@@ -100,49 +114,22 @@ const NOTIF_EXPANDED: i32 = 160;
 const NOTIF_MAX_ROWS: usize = 8;
 /// The calendar window, logical pixels. Must match CalendarWindow in
 /// panel.slint.
-const CALENDAR_W: i32 = 320;
-const CALENDAR_H: i32 = 470;
-/// The playlist window, logical pixels. Must match PlaylistWindow in
-/// panel.slint.
-const PLAYLIST_W: i32 = 380;
-const PLAYLIST_H: i32 = 600;
+const CALENDAR_W: i32 = 360;
+const CALENDAR_H: i32 = 610;
+/// The notes window, logical pixels. Must match NotesWindow in panel.slint.
+const NOTES_W: i32 = 380;
+const NOTES_H: i32 = 300;
+// Window sizes and layout steps, generated from ui/window_sizes.slint.
+include!(concat!(env!("OUT_DIR"), "/window_sizes.rs"));
 /// Size of the cover pictures in the playlist window, device pixels.
 const PLAYLIST_COVER_PX: u32 = 192;
-/// The settings window, logical pixels. Must match SettingsWindow in
-/// panel.slint.
-const SETTINGS_W: i32 = 600;
-const SETTINGS_H: i32 = 720;
-/// The task overflow list, logical pixels. Must match TasksPopup in
-/// panel.slint.
-const TASKS_W: i32 = 240;
-const TASKS_ROW: i32 = 30;
-const TASKS_PAD: i32 = 4;
-/// How many rows that list shows.
+/// How many rows the task overflow list shows.
 const TASKS_MAX_ROWS: usize = 16;
 /// Size of the chevron at the end of a full task list, logical pixels. Same as
 /// MORE_W in src/modules/tasks.rs.
 const MORE_SPOT: i32 = 26;
-/// The system panel, logical pixels. Must match SystemPopup in panel.slint.
-const SYSTEM_W: i32 = 200;
-const SYSTEM_ROW: i32 = 30;
-/// Rows in the panel, separator lines included. Must match SystemPopup.
-const SYSTEM_ROWS: i32 = 12;
-const SYSTEM_PAD: i32 = 6;
-/// The weather panel, logical pixels. Must match WeatherPopup in panel.slint.
-const WX_W: i32 = 240;
-/// The distance from the panel's top to its first day row: the head, then
-/// three rows of two details.
-const WX_TOP: i32 = 178;
-/// One day row.
-const WX_ROW: i32 = 28;
-/// Space under the last day row.
-const WX_PAD: i32 = 8;
-/// Hay often that check runs, in milliseconds.
+/// How often that check runs, in milliseconds.
 const TRAY_POLL_MS: u32 = 100;
-/// The hidden-icon grid, logical pixels. Must match TrayPopup in panel.slint.
-const TRAY_MARGIN: i32 = 8;
-const TRAY_PITCH: i32 = 32;
-const TRAY_COLS: i32 = 4;
 /// Size of the chevron on the bar, logical pixels. Same as MORE in
 /// src/modules/tray.rs.
 const TRAY_CHEVRON: i32 = 22;
@@ -238,6 +225,8 @@ struct SystemPanel {
 struct Settings {
     surface: Surface,
     ui: SettingsWindow,
+    /// The module block whose tooltip is waiting or up, or -1.
+    tip: Cell<i32>,
 }
 
 /// The playlist window of the bar's own music player.
@@ -264,6 +253,14 @@ struct PlaylistPanel {
     scroll_pending: Cell<bool>,
     /// The cover of the current song, read on a worker thread.
     cover: RefCell<crate::modules::media::CoverLoader>,
+}
+
+/// The error dialog of the music player.
+struct PlayErrorPanel {
+    surface: Surface,
+    ui: PlayErrorWindow,
+    /// The failure the window shows now.
+    shown: Cell<u64>,
 }
 
 /// The notification panel beside the bell.
@@ -299,6 +296,28 @@ struct CalendarPanel {
     selected: Cell<(i32, u32, u32)>,
     /// Every saved reminder.
     reminders: RefCell<Vec<(String, String)>>,
+    /// Every saved alarm.
+    alarms: RefCell<Vec<crate::calendar::Alarm>>,
+}
+
+/// The notes window: one text box, saved to notes.txt.
+struct NotesPanel {
+    surface: Surface,
+    ui: NotesWindow,
+}
+
+/// The stopwatch and timer window.
+struct StopwatchPanel {
+    surface: Surface,
+    ui: StopwatchWindow,
+    /// Stopwatch: time kept before the current run started, and when it began.
+    sw_base: Cell<u64>,
+    sw_started: Cell<Option<std::time::Instant>>,
+    sw_running: Cell<bool>,
+    /// Timer: milliseconds left, and when it ends while running.
+    timer_left: Cell<u64>,
+    timer_end: Cell<Option<std::time::Instant>>,
+    timer_running: Cell<bool>,
 }
 
 /// The weather panel under the weather module.
@@ -366,7 +385,10 @@ thread_local! {
     static TASKS: RefCell<Option<Rc<TasksPanel>>> = const { RefCell::new(None) };
     static WEATHER: RefCell<Option<Rc<WeatherPanel>>> = const { RefCell::new(None) };
     static PLAYLIST: RefCell<Option<Rc<PlaylistPanel>>> = const { RefCell::new(None) };
+    static PLAY_ERROR: RefCell<Option<Rc<PlayErrorPanel>>> = const { RefCell::new(None) };
     static CALENDAR: RefCell<Option<Rc<CalendarPanel>>> = const { RefCell::new(None) };
+    static NOTES: RefCell<Option<Rc<NotesPanel>>> = const { RefCell::new(None) };
+    static STOPWATCH: RefCell<Option<Rc<StopwatchPanel>>> = const { RefCell::new(None) };
     static NOTIFICATIONS: RefCell<Option<Rc<NotificationsPanel>>> = const { RefCell::new(None) };
     static MONITOR: RefCell<Option<Rc<MonitorPanel>>> = const { RefCell::new(None) };
     static SETTINGS: RefCell<Option<Rc<Settings>>> = const { RefCell::new(None) };
@@ -420,6 +442,10 @@ fn current_playlist() -> Option<Rc<PlaylistPanel>> {
     PLAYLIST.with(|p| p.borrow().clone())
 }
 
+fn current_play_error() -> Option<Rc<PlayErrorPanel>> {
+    PLAY_ERROR.with(|p| p.borrow().clone())
+}
+
 fn current_calendar() -> Option<Rc<CalendarPanel>> {
     CALENDAR.with(|c| c.borrow().clone())
 }
@@ -430,6 +456,14 @@ fn current_notifications() -> Option<Rc<NotificationsPanel>> {
 
 fn current_monitor() -> Option<Rc<MonitorPanel>> {
     MONITOR.with(|m| m.borrow().clone())
+}
+
+fn current_notes() -> Option<Rc<NotesPanel>> {
+    NOTES.with(|n| n.borrow().clone())
+}
+
+fn current_stopwatch() -> Option<Rc<StopwatchPanel>> {
+    STOPWATCH.with(|s| s.borrow().clone())
 }
 
 /// A panel or window that shares the screen with the others. The launcher and
@@ -447,6 +481,8 @@ enum Panel {
     Calendar,
     Notifications,
     Monitor,
+    Notes,
+    Stopwatch,
 }
 
 /// Close every panel except the ones in `keep`.
@@ -481,6 +517,12 @@ fn close_panels(keep: &[Panel]) {
     }
     if !has(Panel::Monitor) {
         hide_monitor();
+    }
+    if !has(Panel::Notes) {
+        hide_notes();
+    }
+    if !has(Panel::Stopwatch) {
+        hide_stopwatch();
     }
 }
 
@@ -582,26 +624,26 @@ fn create_window(
 pub fn init() {
     let hwnd = match create_window(
         w!("OfficiumseraPopupWindow"),
-        w!("Officiumsera Panel"),
+        w!("Desktailor Panel"),
         Some(popup_wnd_proc),
         false,
     ) {
         Ok(h) => h,
         Err(e) => {
-            eprintln!("popup: could not create the window: {e}");
+            crate::warn!("popup: could not create the window: {e}");
             return;
         }
     };
     let ui = match LauncherPopup::new() {
         Ok(u) => u,
         Err(e) => {
-            eprintln!("popup: could not create the UI: {e}");
+            crate::warn!("popup: could not create the UI: {e}");
             return;
         }
     };
     let _ = ui.show();
     let Some(surface) = Surface::new(hwnd, TIMER_POPUP) else {
-        eprintln!("popup: Slint did not create a window");
+        crate::warn!("popup: Slint did not create a window");
         return;
     };
     POPUP.with(|slot| {
@@ -616,26 +658,26 @@ pub fn init() {
 
     let hwnd = match create_window(
         w!("OfficiumseraMenuWindow"),
-        w!("Officiumsera Menu"),
+        w!("Desktailor Menu"),
         Some(menu_wnd_proc),
         true,
     ) {
         Ok(h) => h,
         Err(e) => {
-            eprintln!("menu: could not create the window: {e}");
+            crate::warn!("menu: could not create the window: {e}");
             return;
         }
     };
     let ui = match PanelMenu::new() {
         Ok(u) => u,
         Err(e) => {
-            eprintln!("menu: could not create the UI: {e}");
+            crate::warn!("menu: could not create the UI: {e}");
             return;
         }
     };
     let _ = ui.show();
     let Some(surface) = Surface::new(hwnd, TIMER_MENU) else {
-        eprintln!("menu: Slint did not create a window");
+        crate::warn!("menu: Slint did not create a window");
         return;
     };
     MENU.with(|slot| {
@@ -649,26 +691,26 @@ pub fn init() {
 
     let hwnd = match create_window(
         w!("OfficiumseraTrayWindow"),
-        w!("Officiumsera Tray"),
+        w!("Desktailor Tray"),
         Some(tray_wnd_proc),
         true,
     ) {
         Ok(h) => h,
         Err(e) => {
-            eprintln!("tray popup: could not create the window: {e}");
+            crate::warn!("tray popup: could not create the window: {e}");
             return;
         }
     };
     let ui = match TrayPopup::new() {
         Ok(u) => u,
         Err(e) => {
-            eprintln!("tray popup: could not create the UI: {e}");
+            crate::warn!("tray popup: could not create the UI: {e}");
             return;
         }
     };
     let _ = ui.show();
     let Some(surface) = Surface::new(hwnd, TIMER_TRAY) else {
-        eprintln!("tray popup: Slint did not create a window");
+        crate::warn!("tray popup: Slint did not create a window");
         return;
     };
     TRAY.with(|slot| {
@@ -688,20 +730,20 @@ pub fn init() {
     // 1 app list, 2 menu, 3 hidden icons, 4 system panel.
     let hwnd = match create_window(
         w!("OfficiumseraSystemWindow"),
-        w!("Officiumsera System"),
+        w!("Desktailor System"),
         Some(system_wnd_proc),
         true,
     ) {
         Ok(h) => h,
         Err(e) => {
-            eprintln!("system panel: could not create the window: {e}");
+            crate::warn!("system panel: could not create the window: {e}");
             return;
         }
     };
     let ui = match SystemPopup::new() {
         Ok(u) => u,
         Err(e) => {
-            eprintln!("system panel: could not create the UI: {e}");
+            crate::warn!("system panel: could not create the UI: {e}");
             return;
         }
     };
@@ -727,7 +769,7 @@ pub fn init() {
     });
     let _ = ui.show();
     let Some(surface) = Surface::new(hwnd, TIMER_SYSTEM) else {
-        eprintln!("system panel: Slint did not create a window");
+        crate::warn!("system panel: Slint did not create a window");
         return;
     };
     SYSTEM.with(|slot| {
@@ -745,20 +787,20 @@ pub fn init() {
     // 5 task overflow.
     let hwnd = match create_window(
         w!("OfficiumseraTasksWindow"),
-        w!("Officiumsera Tasks"),
+        w!("Desktailor Tasks"),
         Some(tasks_wnd_proc),
         true,
     ) {
         Ok(h) => h,
         Err(e) => {
-            eprintln!("task overflow: could not create the window: {e}");
+            crate::warn!("task overflow: could not create the window: {e}");
             return;
         }
     };
     let ui = match TasksPopup::new() {
         Ok(u) => u,
         Err(e) => {
-            eprintln!("task overflow: could not create the UI: {e}");
+            crate::warn!("task overflow: could not create the UI: {e}");
             return;
         }
     };
@@ -780,7 +822,7 @@ pub fn init() {
     });
     let _ = ui.show();
     let Some(surface) = Surface::new(hwnd, TIMER_TASKS) else {
-        eprintln!("task overflow: Slint did not create a window");
+        crate::warn!("task overflow: Slint did not create a window");
         return;
     };
     TASKS.with(|slot| {
@@ -797,14 +839,14 @@ pub fn init() {
     let hwnd = match create_settings_window() {
         Ok(h) => h,
         Err(e) => {
-            eprintln!("settings: could not create the window: {e}");
+            crate::warn!("settings: could not create the window: {e}");
             return;
         }
     };
     let ui = match SettingsWindow::new() {
         Ok(u) => u,
         Err(e) => {
-            eprintln!("settings: could not create the UI: {e}");
+            crate::warn!("settings: could not create the UI: {e}");
             return;
         }
     };
@@ -832,48 +874,71 @@ pub fn init() {
     values.on_refresh_lists(refresh_lists);
     values.on_copy_bar(copy_bar_from);
     values.on_scroll_page(scroll_page);
+    values.on_hover_module(|text, id, x, y, w, h| show_settings_tip(&text, id, x, y, w, h));
+    values.on_unhover_module(unhover_settings_tip);
     values.on_search_changed(|text| search_changed(&text));
     values.on_open_hit(open_search_hit);
     values.on_set_launcher_label(|text| launcher_label(&text));
+    values.on_set_titlebar_blacklist(|text| titlebar_blacklist(&text));
+    values.on_remove_titlebar_blacklist(remove_titlebar_blacklist);
     values.on_save_layout(|name| layout_save(&name));
     values.on_save_over(layout_save_over);
     values.on_load_layout(layout_load);
     values.on_remove_layout(layout_file_remove);
     values.on_load_builtin(layout_builtin);
     values.on_set_weather_city(|text| weather_city(&text));
+    values.on_set_desktops_names(|text| desktops_names(&text));
     values.on_use_weather_location(use_saved_weather_location);
     values.on_forget_weather_location(forget_weather_location);
     values.on_save_weather_location(save_weather_location);
+    values.on_set_wallpaper_folder(|text| wallpaper_folder(&text));
+    values.on_set_wallpaper_picture_folder(|text| wallpaper_picture_folder(&text));
+    values.on_set_wallpaper_include_presets(wallpaper_include_presets);
+    values.on_wallpaper_browse_picture_folder(wallpaper_browse_picture_folder);
+    values.on_wallpaper_browse_folder(wallpaper_browse_folder);
+    values.on_wallpaper_clear_override(wallpaper_clear_override);
+    values.on_choose_wallpaper_preset(wallpaper_choose_preset);
+    values.on_choose_wallpaper_thumb(wallpaper_choose_thumb);
+    values.on_apply_cursor(|name| apply_cursor(&name));
+    values.on_refresh_cursors(refresh_cursors);
+    values.on_check_updates(check_updates);
+    values.on_install_update(install_update);
     let _ = ui.show();
     let Some(surface) = Surface::new(hwnd, TIMER_SETTINGS) else {
-        eprintln!("settings: Slint did not create a window");
+        crate::warn!("settings: Slint did not create a window");
         return;
     };
-    SETTINGS.with(|slot| *slot.borrow_mut() = Some(Rc::new(Settings { surface, ui })));
+    SETTINGS.with(|slot| {
+        *slot.borrow_mut() = Some(Rc::new(Settings {
+            surface,
+            ui,
+            tip: Cell::new(-1),
+        }))
+    });
 
     // The weather panel is made last, so it gets the next adapter.
     let hwnd = match create_window(
         w!("OfficiumseraWeatherWindow"),
-        w!("Officiumsera Weather"),
+        w!("Desktailor Weather"),
         Some(weather_wnd_proc),
         true,
     ) {
         Ok(h) => h,
         Err(e) => {
-            eprintln!("weather panel: could not create the window: {e}");
+            crate::warn!("weather panel: could not create the window: {e}");
             return;
         }
     };
     let ui = match WeatherPopup::new() {
         Ok(u) => u,
         Err(e) => {
-            eprintln!("weather panel: could not create the UI: {e}");
+            crate::warn!("weather panel: could not create the UI: {e}");
             return;
         }
     };
     let _ = ui.show();
     let Some(surface) = Surface::new(hwnd, TIMER_WEATHER) else {
-        eprintln!("weather panel: Slint did not create a window");
+        crate::warn!("weather panel: Slint did not create a window");
         return;
     };
     WEATHER.with(|slot| {
@@ -890,14 +955,14 @@ pub fn init() {
     let hwnd = match create_playlist_window() {
         Ok(h) => h,
         Err(e) => {
-            eprintln!("playlist: could not create the window: {e}");
+            crate::warn!("playlist: could not create the window: {e}");
             return;
         }
     };
     let ui = match PlaylistWindow::new() {
         Ok(u) => u,
         Err(e) => {
-            eprintln!("playlist: could not create the UI: {e}");
+            crate::warn!("playlist: could not create the UI: {e}");
             return;
         }
     };
@@ -933,7 +998,7 @@ pub fn init() {
             return;
         };
         if let Err(e) = crate::player::save_m3u(&path) {
-            eprintln!("playlist: cannot save {}: {e}", path.display());
+            crate::warn!("playlist: cannot save {}: {e}", path.display());
         }
     });
     ui.on_play(|index| {
@@ -989,7 +1054,7 @@ pub fn init() {
     ui.on_unhover_control(crate::tooltip::hide);
     let _ = ui.show();
     let Some(surface) = Surface::new(hwnd, TIMER_PLAYLIST) else {
-        eprintln!("playlist: Slint did not create a window");
+        crate::warn!("playlist: Slint did not create a window");
         return;
     };
     PLAYLIST.with(|slot| {
@@ -1009,19 +1074,50 @@ pub fn init() {
         }))
     });
 
+    // The error dialog of the music player is a normal window too.
+    let hwnd = match create_play_error_window() {
+        Ok(h) => h,
+        Err(e) => {
+            crate::warn!("playlist: could not create the error window: {e}");
+            return;
+        }
+    };
+    let ui = match PlayErrorWindow::new() {
+        Ok(u) => u,
+        Err(e) => {
+            crate::warn!("playlist: could not create the error UI: {e}");
+            return;
+        }
+    };
+    ui.on_skip(|| finish_failure(FailAction::Skip));
+    ui.on_remove(|| finish_failure(FailAction::Remove));
+    ui.on_stop(|| finish_failure(FailAction::Stop));
+    let _ = ui.show();
+    let Some(surface) = Surface::new(hwnd, TIMER_PLAY_ERROR) else {
+        crate::warn!("playlist: Slint did not create the error window");
+        return;
+    };
+    PLAY_ERROR.with(|slot| {
+        *slot.borrow_mut() = Some(Rc::new(PlayErrorPanel {
+            surface,
+            ui,
+            shown: Cell::new(0),
+        }))
+    });
+
     // The calendar window is a normal window, made after the playlist so it
     // gets the next adapter.
     let hwnd = match create_calendar_window() {
         Ok(h) => h,
         Err(e) => {
-            eprintln!("calendar: could not create the window: {e}");
+            crate::warn!("calendar: could not create the window: {e}");
             return;
         }
     };
     let ui = match CalendarWindow::new() {
         Ok(u) => u,
         Err(e) => {
-            eprintln!("calendar: could not create the UI: {e}");
+            crate::warn!("calendar: could not create the UI: {e}");
             return;
         }
     };
@@ -1066,9 +1162,19 @@ pub fn init() {
     });
     ui.on_add_reminder(add_calendar_reminder);
     ui.on_remove_reminder(remove_calendar_reminder);
+    ui.on_alarm_input_changed(|text| {
+        if let Some(c) = current_calendar() {
+            if c.ui.get_alarm_input().as_str() != text.as_str() {
+                c.ui.set_alarm_input(text);
+            }
+        }
+    });
+    set_calendar_clock(&ui, calendar_is_24h());
+    ui.on_add_alarm(add_calendar_alarm);
+    ui.on_remove_alarm(remove_calendar_alarm);
     let _ = ui.show();
     let Some(surface) = Surface::new(hwnd, TIMER_CALENDAR) else {
-        eprintln!("calendar: Slint did not create a window");
+        crate::warn!("calendar: Slint did not create a window");
         return;
     };
     let now = crate::calendar::today();
@@ -1080,6 +1186,7 @@ pub fn init() {
             month: Cell::new(now.1),
             selected: Cell::new(now),
             reminders: RefCell::new(crate::calendar::load_reminders()),
+            alarms: RefCell::new(crate::calendar::load_alarms()),
         }))
     });
 
@@ -1087,20 +1194,20 @@ pub fn init() {
     // calendar so it gets the next adapter.
     let hwnd = match create_window(
         w!("OfficiumseraNotificationsWindow"),
-        w!("Officiumsera Notifications"),
+        w!("Desktailor Notifications"),
         Some(notifications_wnd_proc),
         true,
     ) {
         Ok(h) => h,
         Err(e) => {
-            eprintln!("notifications: could not create the window: {e}");
+            crate::warn!("notifications: could not create the window: {e}");
             return;
         }
     };
     let ui = match NotificationsPopup::new() {
         Ok(u) => u,
         Err(e) => {
-            eprintln!("notifications: could not create the UI: {e}");
+            crate::warn!("notifications: could not create the UI: {e}");
             return;
         }
     };
@@ -1137,7 +1244,7 @@ pub fn init() {
     });
     let _ = ui.show();
     let Some(surface) = Surface::new(hwnd, TIMER_NOTIF) else {
-        eprintln!("notifications: Slint did not create a window");
+        crate::warn!("notifications: Slint did not create a window");
         return;
     };
     NOTIFICATIONS.with(|slot| {
@@ -1159,26 +1266,26 @@ pub fn init() {
     // notifications so it gets the next adapter.
     let hwnd = match create_window(
         w!("OfficiumseraMonitorWindow"),
-        w!("Officiumsera Monitor"),
+        w!("Desktailor Monitor"),
         Some(monitor_wnd_proc),
         true,
     ) {
         Ok(h) => h,
         Err(e) => {
-            eprintln!("monitor panel: could not create the window: {e}");
+            crate::warn!("monitor panel: could not create the window: {e}");
             return;
         }
     };
     let ui = match MonitorPopup::new() {
         Ok(u) => u,
         Err(e) => {
-            eprintln!("monitor panel: could not create the UI: {e}");
+            crate::warn!("monitor panel: could not create the UI: {e}");
             return;
         }
     };
     let _ = ui.show();
     let Some(surface) = Surface::new(hwnd, TIMER_MONITOR) else {
-        eprintln!("monitor panel: Slint did not create a window");
+        crate::warn!("monitor panel: Slint did not create a window");
         return;
     };
     MONITOR.with(|slot| {
@@ -1191,6 +1298,83 @@ pub fn init() {
             anchor: Cell::new(0),
             dpi: Cell::new(96),
         }))
+    });
+
+    // The notes window is a normal window of its own.
+    let hwnd = match create_tool_window(
+        w!("OfficiumseraNotesWindow"),
+        w!("Desktailor Notes"),
+        notes_wnd_proc,
+        NOTES_W,
+        NOTES_H,
+    ) {
+        Ok(h) => h,
+        Err(e) => {
+            crate::warn!("notes: could not create the window: {e}");
+            return;
+        }
+    };
+    let ui = match NotesWindow::new() {
+        Ok(u) => u,
+        Err(e) => {
+            crate::warn!("notes: could not create the UI: {e}");
+            return;
+        }
+    };
+    ui.on_changed(|text| {
+        save_notes(text.as_str());
+    });
+    let _ = ui.show();
+    let Some(surface) = Surface::new(hwnd, TIMER_NOTES) else {
+        crate::warn!("notes: Slint did not create a window");
+        return;
+    };
+    NOTES.with(|slot| {
+        *slot.borrow_mut() = Some(Rc::new(NotesPanel { surface, ui }));
+    });
+
+    // The stopwatch and timer window is a normal window too.
+    let hwnd = match create_tool_window(
+        w!("OfficiumseraStopwatchWindow"),
+        w!("Desktailor Stopwatch"),
+        stopwatch_wnd_proc,
+        STOPWATCH_W,
+        STOPWATCH_H,
+    ) {
+        Ok(h) => h,
+        Err(e) => {
+            crate::warn!("stopwatch: could not create the window: {e}");
+            return;
+        }
+    };
+    let ui = match StopwatchWindow::new() {
+        Ok(u) => u,
+        Err(e) => {
+            crate::warn!("stopwatch: could not create the UI: {e}");
+            return;
+        }
+    };
+    ui.on_sw_toggle(toggle_stopwatch);
+    ui.on_sw_reset(reset_stopwatch);
+    ui.on_timer_start(start_timer);
+    ui.on_timer_stop(stop_timer);
+    ui.on_timer_reset(reset_timer);
+    let _ = ui.show();
+    let Some(surface) = Surface::new(hwnd, TIMER_STOPWATCH) else {
+        crate::warn!("stopwatch: Slint did not create a window");
+        return;
+    };
+    STOPWATCH.with(|slot| {
+        *slot.borrow_mut() = Some(Rc::new(StopwatchPanel {
+            surface,
+            ui,
+            sw_base: Cell::new(0),
+            sw_started: Cell::new(None),
+            sw_running: Cell::new(false),
+            timer_left: Cell::new(0),
+            timer_end: Cell::new(None),
+            timer_running: Cell::new(false),
+        }));
     });
 
     // The menus follow the bar's colours from the first frame.
@@ -1265,6 +1449,10 @@ pub fn refresh_theme() {
         // The playlist window is a normal window too: it stays solid.
         apply!(p.ui, HWND::default());
     }
+    if let Some(p) = current_play_error() {
+        // The error dialog is a normal window too: it stays solid.
+        apply!(p.ui, HWND::default());
+    }
     if let Some(c) = current_calendar() {
         // The calendar window is a normal window too: it stays solid.
         apply!(c.ui, HWND::default());
@@ -1274,6 +1462,12 @@ pub fn refresh_theme() {
     }
     if let Some(m) = current_monitor() {
         apply!(m.ui, m.surface.hwnd);
+    }
+    if let Some(n) = current_notes() {
+        apply!(n.ui, HWND::default());
+    }
+    if let Some(s) = current_stopwatch() {
+        apply!(s.ui, HWND::default());
     }
 }
 
@@ -1316,7 +1510,7 @@ fn create_settings_window() -> Result<HWND, String> {
         CreateWindowExW(
             SETTINGS_EX_STYLE,
             w!("OfficiumseraSettingsWindow"),
-            w!("Officiumsera Panel Settings"),
+            w!("Desktailor Settings"),
             SETTINGS_STYLE,
             0,
             0,
@@ -1495,6 +1689,7 @@ pub fn show_settings() {
     // one and no empty box flashes.
     s.surface.resize(w, h, dpi);
     push_values();
+    s.ui.global::<SettingsState>().set_page_scroll_y(0.0);
     s.surface.pump();
     unsafe {
         let _ = SetWindowPos(
@@ -1541,7 +1736,49 @@ fn settings_place(w: i32, h: i32) -> (i32, i32) {
 /// Close the settings window. It stays alive, so it opens at once next time.
 pub fn hide_settings() {
     if let Some(s) = current_settings() {
+        s.tip.set(-1);
         s.surface.hide();
+    }
+    crate::tooltip::hide();
+}
+
+/// Show the full name of a module block in the settings window. `lx`, `ly`,
+/// `lw`, `lh` are its place in the window, in logical pixels.
+fn show_settings_tip(text: &str, id: i32, lx: f32, ly: f32, lw: f32, lh: f32) {
+    let Some(s) = current_settings() else {
+        return;
+    };
+    if !s.surface.visible() {
+        return;
+    }
+    if s.tip.get() == id {
+        return; // already waiting or up
+    }
+    s.tip.set(id);
+    let scale = s.surface.dpi() as f32 / 96.0;
+    let mut origin = POINT::default();
+    unsafe {
+        let _ = ClientToScreen(s.surface.hwnd, &mut origin);
+    }
+    let item = crate::tooltip::Item {
+        x: origin.x + (lx * scale).round() as i32,
+        y: origin.y + (ly * scale).round() as i32,
+        width: (lw * scale).round() as i32,
+        height: (lh * scale).round() as i32,
+    };
+    crate::tooltip::show_near(text, item);
+}
+
+/// The pointer left a module block. Only the block that owns the tip clears
+/// it, so moving from one block to the next keeps the next tip. A negative id
+/// clears any tip.
+fn unhover_settings_tip(id: i32) {
+    let Some(s) = current_settings() else {
+        return;
+    };
+    if id < 0 || s.tip.get() == id {
+        s.tip.set(-1);
+        crate::tooltip::hide();
     }
 }
 
@@ -1551,7 +1788,8 @@ fn push_values() {
     let Some(s) = current_settings() else {
         return;
     };
-    let all = Config::load(&config_path()).unwrap_or_else(|_| crate::current_config());
+    let all =
+        crate::config::load_cached(&config_path()).unwrap_or_else(|_| crate::current_config());
     let g = s.ui.global::<SettingsState>();
     // A message from the last change stays until the next one.
     g.set_bar_note("".into());
@@ -1614,6 +1852,16 @@ fn push_values() {
     g.set_autostart(if crate::autostart::enabled() { 1 } else { 0 });
     // The Windows key choice is the program's own too.
     g.set_windows_key(all.keys.windows_key);
+    g.set_titlebar_enabled(all.titlebar.enabled);
+    g.set_titlebar_skin(all.titlebar.skin.code());
+    // The names of the skins, in the same order as TitleBarSkin::ALL.
+    g.set_titlebar_skins(strings(
+        crate::config::TitleBarSkin::ALL
+            .iter()
+            .map(|s| s.label().to_string()),
+    ));
+    g.set_titlebar_blacklist("".into());
+    g.set_titlebar_blocked(strings(all.titlebar.blacklist.iter().cloned()));
     // The layouts that can be loaded. The name typed in the box stays as it is.
     g.set_layout_names(strings(crate::config::layout_names().into_iter()));
     g.set_builtin_layouts(strings(
@@ -1634,8 +1882,12 @@ fn push_values() {
         .chain(&cfg.layout.center)
         .chain(&cfg.layout.end)
     {
-        // A spacer has no options of its own: it is set on the mini bar.
-        if item.module == "spacer" || kinds.iter().any(|k| k.as_str() == item.module) {
+        // A spacer has no options of its own: it is set on the mini bar. The
+        // wallpaper module has its own page under Customization.
+        if item.module == "spacer"
+            || item.module == "wallpaper"
+            || kinds.iter().any(|k| k.as_str() == item.module)
+        {
             continue;
         }
         kinds.push(item.module.clone().into());
@@ -1644,11 +1896,14 @@ fn push_values() {
     g.set_modules(slint::ModelRc::new(slint::VecModel::from(labels)));
     g.set_module_kinds(slint::ModelRc::new(slint::VecModel::from(kinds)));
     // A page that no longer exists (a module was removed) goes back to the bar.
-    // Page 0 is the program, page 1 the bar, page 2 the layouts, then one page
-    // per module.
-    if g.get_page() < 0 || g.get_page() > g.get_modules().row_count() as i32 + 2 {
+    // Page 0 is the program options, 1 the bar, 2 the layouts, 3 the title
+    // bars, 4 the mouse cursors, 5 the wallpaper, 6 the about page, then one
+    // page per module.
+    if g.get_page() < 0 || g.get_page() > g.get_modules().row_count() as i32 + 6 {
         g.set_page(1);
     }
+    // The About page's version and update state.
+    push_about();
 
     // The mini bar: the modules of each region, in order.
     g.set_layout_start(slint::ModelRc::new(slint::VecModel::from(mini_items(
@@ -1672,13 +1927,14 @@ fn push_values() {
     // A bar can hold several spacers, so that one is always offered. The tray
     // works on one bar only, so a second bar cannot offer it.
     let tray_taken = tray_on_other_bar(&all, sel);
-    let palette: Vec<MiniItem> = KNOWN_MODULES
+    let palette: Vec<MiniItem> = crate::modules::MODULES
         .iter()
-        .filter(|kind| **kind == "spacer" || !used.contains(kind))
-        .filter(|kind| !(**kind == "tray" && tray_taken))
-        .map(|kind| MiniItem {
-            kind: (*kind).into(),
-            label: module_title(kind).into(),
+        .filter(|m| m.in_settings)
+        .filter(|m| m.kind == "spacer" || !used.contains(&m.kind))
+        .filter(|m| !(m.kind == "tray" && tray_taken))
+        .map(|m| MiniItem {
+            kind: m.kind.into(),
+            label: m.title.into(),
             index: -1,
         })
         .collect();
@@ -1711,9 +1967,14 @@ fn push_values() {
     g.set_launcher_icon(cfg.launcher.icon.code());
     g.set_launcher_raised(if cfg.launcher.raised { 1 } else { 0 });
     g.set_launcher_orb(if cfg.launcher.orb { 1 } else { 0 });
+    g.set_launcher_recent(if cfg.launcher.recent { 1 } else { 0 });
     g.set_clock_format(if cfg.clock.format.is_24h() { 1 } else { 0 });
+    if let Some(c) = current_calendar() {
+        set_calendar_clock(&c.ui, cfg.clock.format.is_24h());
+    }
     g.set_clock_sunken(if cfg.clock.sunken { 1 } else { 0 });
     g.set_clock_date(cfg.clock.date.code());
+    g.set_showdesktop_icon(cfg.showdesktop.icon.code());
     // The colour of each module's own cell. A clear colour means the bar's
     // colour shows through.
     let tint = |text: &str| -> slint::Color {
@@ -1734,6 +1995,8 @@ fn push_values() {
     g.set_volume_background(tint(&cfg.volume.background));
     g.set_media_style(cfg.media.style.code());
     g.set_media_background(tint(&cfg.media.background));
+    g.set_showdesktop_background(tint(&cfg.showdesktop.background));
+    g.set_desktops_names(cfg.desktops.names.join(", ").into());
     g.set_weather_city(cfg.weather.city.clone().into());
     g.set_weather_locations(strings(cfg.weather.locations.iter().cloned()));
     g.set_weather_units(if cfg.weather.units.is_metric() { 1 } else { 0 });
@@ -1751,8 +2014,10 @@ fn push_values() {
     g.set_monitor_network(cfg.monitor.network);
     g.set_monitor_gpu(cfg.monitor.gpu);
     g.set_monitor_battery(cfg.monitor.battery);
-    // The layout the config came from: its row shows the Save button.
+    // The layout the config came from: its row shows the Save button. The
+    // Layouts page names the layout in use and marks unsaved changes.
     g.set_current_layout(crate::config::current_layout().unwrap_or_default().into());
+    g.set_layout_in_use(crate::config::current_layout_label().into());
     g.set_tasks_text(if cfg.tasks.text == crate::config::TasksText::Running {
         0
     } else {
@@ -1772,8 +2037,17 @@ fn push_values() {
     g.set_tasks_spacing(cfg.tasks.spacing);
     g.set_tasks_centered(if cfg.tasks.centered { 1 } else { 0 });
 
-    // The module pages: pinned apps, categories and the tray icons.
-    fill_lists(&all);
+    // Long lists belong to their pages. Build them only while one is open.
+    let page = g.get_page();
+    if page >= 7 {
+        fill_lists(&all);
+    }
+    if page == 5 {
+        fill_wallpaper(&all.wallpaper);
+    }
+    if page == 4 {
+        fill_cursor_list(false);
+    }
 
     // The window's own colours follow the bar too.
     refresh_theme();
@@ -1806,13 +2080,6 @@ fn tray_on_other_bar(cfg: &Config, bar: usize) -> bool {
                 .any(|item| item.module == "tray")
     })
 }
-
-/// The modules the bar knows. The mini bar offers the ones that are not on the
-/// bar yet.
-const KNOWN_MODULES: [&str; 12] = [
-    "launcher", "tasks", "tray", "clock", "system", "title", "media", "volume", "weather",
-    "monitor", "desktops", "spacer",
-];
 
 /// One module on the mini bar, or in the list of modules to add. `index` is the
 /// place in its region, so a spacer is known apart from other spacers.
@@ -1873,21 +2140,10 @@ fn size_literal(item: &ItemCfg) -> String {
 
 /// A module that is new to the bar: a size that suits it.
 fn default_item(kind: &str) -> (String, String) {
-    let size = match kind {
-        "tasks" => "\"fill\"",
-        "tray" => "120",
-        "volume" => "46",
-        "weather" => "78",
-        "media" => "170",
-        "monitor" => "200",
-        "desktops" => "105",
-        "clock" => "90",
-        "system" => "36",
-        "title" => "\"fill\"",
-        "spacer" => "24",
-        _ => "48",
-    };
-    (kind.to_string(), size.to_string())
+    (
+        kind.to_string(),
+        crate::modules::default_size(kind).to_string(),
+    )
 }
 
 /// Take a module out of one region.
@@ -1951,7 +2207,33 @@ fn copy_bar_from(source: i32) {
                 note("Bar copied. The tray stays on one bar, so it was not copied.");
             }
         }
-        Err(e) => eprintln!("settings: could not copy the bar: {e}"),
+        Err(e) => crate::warn!("settings: could not copy the bar: {e}"),
+    }
+}
+
+/// True when the Layouts page asks for a copy of the layout on every screen.
+fn layout_all_screens() -> bool {
+    current_settings()
+        .map(|s| s.ui.global::<SettingsState>().get_layout_all_screens())
+        .unwrap_or(false)
+}
+
+/// Put copies of a just-loaded layout on the other screens when the box is on.
+/// Returns how many bars were added.
+fn spread_layout() -> usize {
+    if !layout_all_screens() {
+        return 0;
+    }
+    let screens = crate::monitor_count().max(1);
+    if screens <= 1 {
+        return 0;
+    }
+    match crate::config::spread_bars_to_screens(screens) {
+        Ok(n) => n,
+        Err(e) => {
+            crate::warn!("settings: could not copy the layout to the other screens: {e}");
+            0
+        }
     }
 }
 
@@ -1963,7 +2245,7 @@ fn launcher_label(text: &str) {
     let path = config_path();
     let value = quoted(&label);
     if let Err(e) = crate::config::set_value(&path, settings_bar(), "launcher", "label", &value) {
-        eprintln!("settings: could not save the launcher word: {e}");
+        crate::warn!("settings: could not save the launcher word: {e}");
         return;
     }
     push_values();
@@ -1987,6 +2269,22 @@ fn layout_save_over(index: i32) {
         }
         Err(e) => note(&format!("Could not save the layout: {e}")),
     }
+}
+
+/// Save the desktops names typed in the box (comma separated).
+fn desktops_names(text: &str) {
+    let names: Vec<String> = text.split(',').map(|s| s.trim().to_string()).collect();
+    let cfg = settings_bar_cfg(&file_config());
+    if names == cfg.desktops.names {
+        return;
+    }
+    let path = config_path();
+    if let Err(e) = crate::config::set_bar_list(&path, settings_bar(), "desktops", "names", &names)
+    {
+        note(&format!("Could not save the desktop names: {e}"));
+        return;
+    }
+    push_values();
 }
 
 /// The place the weather comes from. Saved when Enter is pressed in the box:
@@ -2061,6 +2359,816 @@ fn forget_weather_location(index: i32) {
     }
 }
 
+/// Write the shared wallpaper settings, then show them.
+fn save_wallpaper(cfg: &WallpaperCfg) {
+    if let Err(e) = crate::config::set_wallpaper(&config_path(), cfg) {
+        note(&format!("Could not save the wallpaper: {e}"));
+        return;
+    }
+    push_values();
+}
+
+/// Which screen the wallpaper page is changing: 0 is all screens, 1 and up are
+/// one screen's own setting.
+fn wallpaper_target() -> i32 {
+    current_settings()
+        .map(|s| s.ui.global::<SettingsState>().get_wallpaper_target())
+        .unwrap_or(0)
+        .max(0)
+}
+
+/// A change to one screen's picture, built-in preset, color or mode.
+enum WallpaperChange {
+    Mode(WallpaperMode),
+    /// Setting a picture also switches the screen to Picture mode.
+    Picture(String),
+    /// Setting a built-in wallpaper also switches to Picture mode.
+    Preset(String),
+    /// Setting a color also switches the screen to Solid color mode.
+    Color(String),
+    /// One screen's own style. Span belongs to all screens.
+    Style(WallpaperStyle),
+}
+
+/// Per-screen settings offer Picture and Solid color; Slideshow belongs to
+/// all screens.
+fn screen_mode(mode: WallpaperMode) -> WallpaperMode {
+    match mode {
+        WallpaperMode::Slideshow => WallpaperMode::Picture,
+        other => other,
+    }
+}
+
+/// Per-screen settings offer every style except Span, which belongs to all
+/// screens.
+fn screen_style(style: WallpaperStyle) -> WallpaperStyle {
+    match style {
+        WallpaperStyle::Span => WallpaperStyle::Fill,
+        other => other,
+    }
+}
+
+fn set_wallpaper_field(target: i32, change: WallpaperChange) {
+    let mut cfg = file_config().wallpaper;
+    if target <= 0 {
+        match &change {
+            WallpaperChange::Mode(mode) => cfg.mode = *mode,
+            WallpaperChange::Picture(picture) => {
+                cfg.picture = picture.clone();
+                cfg.preset.clear();
+                cfg.mode = WallpaperMode::Picture;
+            }
+            WallpaperChange::Preset(preset) => {
+                cfg.preset = preset.clone();
+                cfg.picture.clear();
+                cfg.mode = WallpaperMode::Picture;
+            }
+            WallpaperChange::Color(color) => {
+                cfg.color = color.clone();
+                cfg.mode = WallpaperMode::Solid;
+            }
+            WallpaperChange::Style(style) => cfg.style = *style,
+        }
+    } else {
+        if !cfg.monitors.iter().any(|m| m.monitor == target) {
+            cfg.monitors.push(WallpaperMonitorCfg {
+                monitor: target,
+                mode: screen_mode(cfg.mode),
+                picture: cfg.picture.clone(),
+                preset: cfg.preset.clone(),
+                color: cfg.color.clone(),
+                style: screen_style(cfg.style),
+            });
+        }
+        if let Some(own) = cfg.monitors.iter_mut().find(|m| m.monitor == target) {
+            match &change {
+                WallpaperChange::Mode(mode) => own.mode = screen_mode(*mode),
+                WallpaperChange::Picture(picture) => {
+                    own.picture = picture.clone();
+                    own.preset.clear();
+                    own.mode = WallpaperMode::Picture;
+                }
+                WallpaperChange::Preset(preset) => {
+                    own.preset = preset.clone();
+                    own.picture.clear();
+                    own.mode = WallpaperMode::Picture;
+                }
+                WallpaperChange::Color(color) => {
+                    own.color = color.clone();
+                    own.mode = WallpaperMode::Solid;
+                }
+                WallpaperChange::Style(style) => own.style = screen_style(*style),
+            }
+        }
+    }
+    save_wallpaper(&cfg);
+}
+
+/// One cached folder listing of pictures.
+struct FolderEntry {
+    folder: String,
+    at: std::time::Instant,
+    files: Vec<PathBuf>,
+}
+
+/// Folder listings kept for the wallpaper page. The page never reads a folder
+/// on the UI thread; a short-lived list is reused and a new one is read in the
+/// background.
+static FOLDER_LIST: Mutex<Vec<FolderEntry>> = Mutex::new(Vec::new());
+static FOLDER_LOADING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static FOLDER_ACTIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+const FOLDER_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(5);
+
+thread_local! {
+    static FOLDER_POLL: RefCell<slint::Timer> = RefCell::new(slint::Timer::default());
+}
+
+/// The pictures in a folder, from the cache when it is fresh. On a miss it
+/// starts a background read and gives None; the poll timer calls the page
+/// again when the read is done. A stale list is given at once and refreshed.
+fn folder_files(folder: &str) -> Option<Vec<PathBuf>> {
+    let key = folder.trim().to_string();
+    if key.is_empty() {
+        return Some(Vec::new());
+    }
+    let stale = {
+        let list = FOLDER_LIST.lock().unwrap_or_else(|e| e.into_inner());
+        match list.iter().find(|entry| entry.folder == key) {
+            Some(entry) if entry.at.elapsed() < FOLDER_MAX_AGE => return Some(entry.files.clone()),
+            Some(entry) => Some(entry.files.clone()),
+            None => None,
+        }
+    };
+    let mut loading = FOLDER_LOADING.lock().unwrap_or_else(|e| e.into_inner());
+    if !loading.contains(&key) {
+        loading.push(key.clone());
+        drop(loading);
+        FOLDER_ACTIVE.fetch_add(1, Ordering::SeqCst);
+        FOLDER_POLL.with(|timer| {
+            timer.borrow().start(
+                slint::TimerMode::Repeated,
+                std::time::Duration::from_millis(40),
+                poll_folder_list,
+            );
+        });
+        let worker_key = key.clone();
+        std::thread::spawn(move || {
+            let files = crate::modules::wallpaper::list_pictures(&worker_key);
+            {
+                let mut list = FOLDER_LIST.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(entry) = list.iter_mut().find(|e| e.folder == worker_key) {
+                    entry.at = std::time::Instant::now();
+                    entry.files = files;
+                } else {
+                    if list.len() >= 4 {
+                        list.remove(0);
+                    }
+                    list.push(FolderEntry {
+                        folder: worker_key.clone(),
+                        at: std::time::Instant::now(),
+                        files,
+                    });
+                }
+            }
+            FOLDER_LOADING
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|f| *f != worker_key);
+            FOLDER_ACTIVE.fetch_sub(1, Ordering::SeqCst);
+        });
+    }
+    stale
+}
+
+/// A folder read finished: show the new picture rows when the wallpaper page
+/// is open, and stop the timer when no read is left.
+fn poll_folder_list() {
+    if FOLDER_ACTIVE.load(Ordering::SeqCst) > 0 {
+        return;
+    }
+    FOLDER_POLL.with(|timer| timer.borrow().stop());
+    let Some(s) = current_settings() else {
+        return;
+    };
+    if s.ui.global::<SettingsState>().get_page() != 5 {
+        return;
+    }
+    let cfg = file_config().wallpaper;
+    fill_wallpaper(&cfg);
+}
+
+/// The wallpaper page shows the shared settings, or the chosen screen's own
+/// setting when it has one. The thumbnail grids are built only while the page
+/// is open.
+fn fill_wallpaper(cfg: &WallpaperCfg) {
+    let Some(s) = current_settings() else {
+        return;
+    };
+    let g = s.ui.global::<SettingsState>();
+    let screens = crate::monitor_count().max(1);
+    // One screen has only the shared setting: there is no per-screen choice.
+    let target = if screens > 1 {
+        g.get_wallpaper_target().clamp(0, screens)
+    } else {
+        0
+    };
+    g.set_wallpaper_target(target);
+    let mut targets = vec!["All screens".to_string()];
+    targets.extend(crate::monitor_names());
+    g.set_wallpaper_targets(strings(targets.into_iter()));
+    let own = if target > 0 {
+        cfg.monitors.iter().find(|m| m.monitor == target)
+    } else {
+        None
+    };
+    let (mode, picture, preset, color, style) = match own {
+        Some(m) => (
+            screen_mode(m.mode),
+            m.picture.as_str(),
+            m.preset.as_str(),
+            m.color.as_str(),
+            screen_style(m.style),
+        ),
+        None if target == 0 => (
+            cfg.mode,
+            cfg.picture.as_str(),
+            cfg.preset.as_str(),
+            cfg.color.as_str(),
+            cfg.style,
+        ),
+        None => (
+            screen_mode(cfg.mode),
+            cfg.picture.as_str(),
+            cfg.preset.as_str(),
+            cfg.color.as_str(),
+            screen_style(cfg.style),
+        ),
+    };
+    g.set_wallpaper_custom(own.is_some());
+    g.set_wallpaper_mode(mode.choice());
+    g.set_wallpaper_picture(picture.to_string().into());
+    let tint = crate::config::parse_color(color)
+        .map(|(r, gr, b)| slint::Color::from_rgb_u8(r, gr, b))
+        .unwrap_or_else(|| slint::Color::from_rgb_u8(0x2B, 0x4C, 0x7E));
+    g.set_wallpaper_color(tint);
+    g.set_wallpaper_style(style.choice());
+    g.set_wallpaper_folder(cfg.folder.clone().into());
+    g.set_wallpaper_picture_folder(cfg.picture_folder.clone().into());
+    g.set_wallpaper_include_presets(cfg.include_presets);
+    g.set_wallpaper_interval(cfg.interval);
+    g.set_wallpaper_random(if cfg.random { 1 } else { 0 });
+
+    if g.get_page() != 5 {
+        return;
+    }
+    let mut preset_rows: Vec<WallpaperChoice> = Vec::new();
+    let mut thumb_rows: Vec<WallpaperChoice> = Vec::new();
+    let mut sources: Vec<(u8, usize, ThumbSource)> = Vec::new();
+    let mut status = String::new();
+    let builtin_count = crate::modules::wallpaper::PRESETS.len();
+    match mode {
+        WallpaperMode::Picture => {
+            // Make the full built-in images in the background, so applying one
+            // from the grid does not wait for its drawing.
+            crate::modules::wallpaper::warm_presets();
+            for (slug, name) in crate::modules::wallpaper::PRESETS {
+                let index = preset_rows.len();
+                preset_rows.push(WallpaperChoice {
+                    name: (*name).into(),
+                    image: slint::Image::default(),
+                    selected: preset == *slug,
+                });
+                sources.push((0, index, ThumbSource::Preset((*slug).to_string())));
+            }
+            let folder = cfg.picture_folder.trim();
+            let loaded = folder_files(folder);
+            let files = loaded.clone().unwrap_or_default();
+            if folder.is_empty() {
+                status = "Choose a folder to show its pictures here.".to_string();
+            } else if loaded.is_none() {
+                status = "Reading pictures...".to_string();
+            } else if files.is_empty() {
+                status = "No pictures in this folder.".to_string();
+            } else {
+                let current = std::path::Path::new(picture.trim());
+                for file in files.iter().take(60) {
+                    let selected = !picture.trim().is_empty() && file == current;
+                    let name = file
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let index = thumb_rows.len();
+                    thumb_rows.push(WallpaperChoice {
+                        name: name.into(),
+                        image: slint::Image::default(),
+                        selected,
+                    });
+                    sources.push((1, index, ThumbSource::Picture(file.clone())));
+                }
+                status = format!(
+                    "{} pictures{}",
+                    files.len(),
+                    if files.len() > 60 {
+                        ", showing the first 60"
+                    } else {
+                        ""
+                    }
+                );
+            }
+        }
+        WallpaperMode::Slideshow => {
+            let folder = cfg.folder.trim();
+            let loaded = folder_files(folder);
+            let files = loaded.clone().unwrap_or_default();
+            if folder.is_empty() && !cfg.include_presets {
+                status = "Choose a folder for the slideshow.".to_string();
+            } else if folder.is_empty() {
+                status = format!("{builtin_count} built-in wallpapers");
+            } else if loaded.is_none() {
+                status = "Reading pictures...".to_string();
+            } else if files.is_empty() {
+                status = if cfg.include_presets {
+                    format!("No pictures in this folder. {builtin_count} built-in wallpapers are included.")
+                } else {
+                    "No pictures in this folder.".to_string()
+                };
+            } else {
+                for file in files.iter().take(60) {
+                    let name = file
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let index = thumb_rows.len();
+                    thumb_rows.push(WallpaperChoice {
+                        name: name.into(),
+                        image: slint::Image::default(),
+                        selected: false,
+                    });
+                    sources.push((1, index, ThumbSource::Picture(file.clone())));
+                }
+                let mut text = format!(
+                    "{} pictures{}",
+                    files.len(),
+                    if files.len() > 60 {
+                        ", showing the first 60"
+                    } else {
+                        ""
+                    }
+                );
+                if cfg.include_presets {
+                    text.push_str(&format!(" and {builtin_count} built-in wallpapers"));
+                }
+                status = text;
+            }
+            if cfg.include_presets {
+                for (slug, name) in crate::modules::wallpaper::PRESETS {
+                    let index = thumb_rows.len();
+                    thumb_rows.push(WallpaperChoice {
+                        name: (*name).into(),
+                        image: slint::Image::default(),
+                        selected: false,
+                    });
+                    sources.push((1, index, ThumbSource::Preset((*slug).to_string())));
+                }
+            }
+        }
+        WallpaperMode::Solid => {}
+    }
+    g.set_wallpaper_presets(ModelRc::new(slint::VecModel::from(preset_rows.clone())));
+    g.set_wallpaper_thumbs(ModelRc::new(slint::VecModel::from(thumb_rows.clone())));
+    g.set_wallpaper_status(status.into());
+    start_thumbnail_job(preset_rows, thumb_rows, sources);
+}
+
+/// Where a thumbnail image comes from: a built-in drawing or a folder picture.
+enum ThumbSource {
+    Preset(String),
+    Picture(PathBuf),
+}
+
+struct ThumbShared {
+    queue: Mutex<ThumbQueue>,
+}
+
+struct ThumbQueue {
+    done: bool,
+    items: Vec<(u8, usize, Option<PathBuf>)>,
+}
+
+/// The newest thumbnail job. Older jobs stop when a new one starts.
+static THUMB_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+struct WallpaperThumbs {
+    timer: slint::Timer,
+    shared: Option<Arc<ThumbShared>>,
+    presets: Vec<WallpaperChoice>,
+    thumbs: Vec<WallpaperChoice>,
+}
+
+thread_local! {
+    static WALLPAPER_THUMBS: RefCell<WallpaperThumbs> = RefCell::new(WallpaperThumbs {
+        timer: slint::Timer::default(),
+        shared: None,
+        presets: Vec::new(),
+        thumbs: Vec::new(),
+    });
+}
+
+/// Stop the old job and make the thumbnails on a background thread. The page
+/// shows the tiles at once and fills their images a few at a time, so the
+/// window keeps moving while pictures are prepared.
+fn start_thumbnail_job(
+    presets: Vec<WallpaperChoice>,
+    thumbs: Vec<WallpaperChoice>,
+    sources: Vec<(u8, usize, ThumbSource)>,
+) {
+    let generation = THUMB_GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
+    WALLPAPER_THUMBS.with(|cell| {
+        let mut job = cell.borrow_mut();
+        job.presets = presets;
+        job.thumbs = thumbs;
+        job.timer.stop();
+        job.shared = None;
+    });
+    if sources.is_empty() {
+        return;
+    }
+    let shared = Arc::new(ThumbShared {
+        queue: Mutex::new(ThumbQueue {
+            done: false,
+            items: Vec::new(),
+        }),
+    });
+    WALLPAPER_THUMBS.with(|cell| {
+        let mut job = cell.borrow_mut();
+        job.shared = Some(shared.clone());
+        job.timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_millis(15),
+            poll_thumbnails,
+        );
+    });
+    std::thread::spawn(move || {
+        for (grid, index, source) in sources {
+            if THUMB_GENERATION.load(Ordering::Relaxed) != generation {
+                break;
+            }
+            let path = match source {
+                ThumbSource::Preset(slug) => crate::modules::wallpaper::preset_thumb_file(&slug),
+                ThumbSource::Picture(path) => crate::modules::wallpaper::picture_thumb_file(&path),
+            };
+            shared
+                .queue
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .items
+                .push((grid, index, path));
+        }
+        shared.queue.lock().unwrap_or_else(|e| e.into_inner()).done = true;
+    });
+}
+
+/// Take a few ready thumbnails and put them into the grids.
+fn poll_thumbnails() {
+    let mut preset_rows: Option<Vec<WallpaperChoice>> = None;
+    let mut thumb_rows: Option<Vec<WallpaperChoice>> = None;
+    WALLPAPER_THUMBS.with(|cell| {
+        let mut job = cell.borrow_mut();
+        let Some(shared) = job.shared.clone() else {
+            job.timer.stop();
+            return;
+        };
+        let mut queue = shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+        let done = queue.done && queue.items.is_empty();
+        let take = queue.items.len().min(6);
+        let items: Vec<(u8, usize, Option<PathBuf>)> = queue.items.drain(..take).collect();
+        drop(queue);
+        let mut p_changed = false;
+        let mut t_changed = false;
+        for (grid, index, path) in items {
+            let image = match path {
+                Some(path) => crate::modules::wallpaper::thumb_image(&path),
+                None => slint::Image::default(),
+            };
+            if grid == 0 {
+                if let Some(row) = job.presets.get_mut(index) {
+                    row.image = image;
+                    p_changed = true;
+                }
+            } else if let Some(row) = job.thumbs.get_mut(index) {
+                row.image = image;
+                t_changed = true;
+            }
+        }
+        if p_changed {
+            preset_rows = Some(job.presets.clone());
+        }
+        if t_changed {
+            thumb_rows = Some(job.thumbs.clone());
+        }
+        if done {
+            job.timer.stop();
+            job.shared = None;
+        }
+    });
+    let Some(s) = current_settings() else {
+        return;
+    };
+    let g = s.ui.global::<SettingsState>();
+    if let Some(rows) = preset_rows {
+        g.set_wallpaper_presets(ModelRc::new(slint::VecModel::from(rows)));
+    }
+    if let Some(rows) = thumb_rows {
+        g.set_wallpaper_thumbs(ModelRc::new(slint::VecModel::from(rows)));
+    }
+}
+
+fn wallpaper_color(text: &str) {
+    let target = wallpaper_target();
+    set_wallpaper_field(target, WallpaperChange::Color(text.to_string()));
+}
+
+fn wallpaper_folder(text: &str) {
+    let mut cfg = file_config().wallpaper;
+    cfg.folder = text.trim().to_string();
+    save_wallpaper(&cfg);
+}
+
+fn wallpaper_picture_folder(text: &str) {
+    let mut cfg = file_config().wallpaper;
+    cfg.picture_folder = text.trim().to_string();
+    save_wallpaper(&cfg);
+}
+
+/// Slideshow mode also plays the built-in wallpapers.
+fn wallpaper_include_presets(on: bool) {
+    let mut cfg = file_config().wallpaper;
+    if cfg.include_presets == on {
+        return;
+    }
+    cfg.include_presets = on;
+    save_wallpaper(&cfg);
+}
+
+/// Browse for the folder whose thumbnails Picture mode shows.
+fn wallpaper_browse_picture_folder() {
+    let Some(s) = current_settings() else {
+        return;
+    };
+    if let Some(path) = pick_paths(s.surface.hwnd, true).into_iter().next() {
+        wallpaper_picture_folder(&path.to_string_lossy());
+    }
+}
+
+/// Browse for a slideshow folder.
+fn wallpaper_browse_folder() {
+    let Some(s) = current_settings() else {
+        return;
+    };
+    if let Some(path) = pick_paths(s.surface.hwnd, true).into_iter().next() {
+        wallpaper_folder(&path.to_string_lossy());
+    }
+}
+
+/// Click one of the built-in wallpaper thumbnails.
+fn wallpaper_choose_preset(index: i32) {
+    let Some((slug, _)) = crate::modules::wallpaper::PRESETS.get(index.max(0) as usize) else {
+        return;
+    };
+    let target = wallpaper_target();
+    set_wallpaper_field(target, WallpaperChange::Preset((*slug).to_string()));
+}
+
+/// Click one of the picture thumbnails. In Slideshow mode the grid is only a
+/// look at the folder, so a click changes nothing.
+fn wallpaper_choose_thumb(index: i32) {
+    let cfg = file_config().wallpaper;
+    let target = wallpaper_target();
+    let mode = if target == 0 {
+        cfg.mode
+    } else {
+        cfg.monitors
+            .iter()
+            .find(|m| m.monitor == target)
+            .map(|m| screen_mode(m.mode))
+            .unwrap_or_else(|| screen_mode(cfg.mode))
+    };
+    if mode != WallpaperMode::Picture || !(0..60).contains(&index) {
+        return;
+    }
+    let files = crate::modules::wallpaper::list_pictures(&cfg.picture_folder);
+    let Some(path) = files.get(index as usize) else {
+        return;
+    };
+    set_wallpaper_field(
+        target,
+        WallpaperChange::Picture(path.to_string_lossy().into_owned()),
+    );
+}
+
+/// Make the chosen screen follow the all-screens setting again.
+fn wallpaper_clear_override() {
+    let target = wallpaper_target();
+    if target <= 0 {
+        return;
+    }
+    let mut cfg = file_config().wallpaper;
+    cfg.monitors.retain(|m| m.monitor != target);
+    save_wallpaper(&cfg);
+}
+
+fn cursor_preview_image(pixels: &crate::cursor::PreviewPixels) -> slint::Image {
+    let mut buffer =
+        slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(pixels.width, pixels.height);
+    buffer.make_mut_bytes().copy_from_slice(&pixels.rgba);
+    slint::Image::from_rgba8(buffer)
+}
+
+/// One cursor row as a background job found it, before it becomes a Slint
+/// image on the UI thread.
+struct CursorRawRow {
+    name: String,
+    preview: Option<Arc<crate::cursor::PreviewPixels>>,
+}
+
+struct CursorResult {
+    generation: u64,
+    builtin: Vec<CursorRawRow>,
+    installed: Vec<CursorRawRow>,
+    current: String,
+}
+
+static CURSOR_GENERATION: AtomicU64 = AtomicU64::new(0);
+static CURSOR_RESULT: Mutex<Option<CursorResult>> = Mutex::new(None);
+
+thread_local! {
+    static CURSOR_JOB: RefCell<slint::Timer> = RefCell::new(slint::Timer::default());
+}
+
+/// The cursor page: the built-in sets, the schemes installed on this computer
+/// and the scheme in use. The registry read, cursor parsing and PNG decoding
+/// happen on a background thread, so the page never pauses while it loads.
+fn fill_cursor_list(refresh: bool) {
+    let Some(s) = current_settings() else {
+        return;
+    };
+    if s.ui.global::<SettingsState>().get_page() != 4 {
+        return;
+    }
+    let generation = CURSOR_GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
+    CURSOR_JOB.with(|timer| {
+        timer.borrow().start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_millis(30),
+            poll_cursor_job,
+        );
+    });
+    std::thread::spawn(move || {
+        if refresh {
+            crate::cursor::refresh();
+        }
+        if CURSOR_GENERATION.load(Ordering::Relaxed) != generation {
+            return;
+        }
+        let rows = |list: Vec<crate::cursor::Scheme>| -> Vec<CursorRawRow> {
+            list.into_iter()
+                .map(|scheme| CursorRawRow {
+                    name: scheme.name,
+                    preview: scheme
+                        .preview
+                        .as_deref()
+                        .and_then(crate::cursor::preview_pixels),
+                })
+                .collect()
+        };
+        let builtin = rows(crate::cursor::builtins());
+        let installed = rows(crate::cursor::installed());
+        let current = crate::cursor::current_name();
+        if CURSOR_GENERATION.load(Ordering::Relaxed) != generation {
+            return;
+        }
+        *CURSOR_RESULT.lock().unwrap_or_else(|e| e.into_inner()) = Some(CursorResult {
+            generation,
+            builtin,
+            installed,
+            current,
+        });
+    });
+}
+
+/// Put a finished cursor job into the page.
+fn poll_cursor_job() {
+    let Some(result) = CURSOR_RESULT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+    else {
+        return;
+    };
+    if result.generation != CURSOR_GENERATION.load(Ordering::Relaxed) {
+        return; // a newer job is on its way
+    }
+    CURSOR_JOB.with(|timer| timer.borrow().stop());
+    let Some(s) = current_settings() else {
+        return;
+    };
+    let g = s.ui.global::<SettingsState>();
+    if g.get_page() != 4 {
+        return;
+    }
+    let rows = |rows: Vec<CursorRawRow>| -> Vec<CursorRow> {
+        rows.into_iter()
+            .map(|row| CursorRow {
+                name: row.name.into(),
+                preview: row
+                    .preview
+                    .as_deref()
+                    .map(cursor_preview_image)
+                    .unwrap_or_default(),
+            })
+            .collect()
+    };
+    let builtin = rows(result.builtin);
+    let installed = rows(result.installed);
+    g.set_cursor_builtin(ModelRc::new(slint::VecModel::from(builtin)));
+    g.set_cursor_installed(ModelRc::new(slint::VecModel::from(installed)));
+    g.set_cursor_current(result.current.into());
+    s.surface.pump();
+}
+
+/// Apply one cursor scheme from the page. Windows changes every pointer at
+/// once, and the choice is saved with the layout.
+fn apply_cursor(name: &str) {
+    let clean = name.trim().to_string();
+    match crate::cursor::apply_named(&clean) {
+        Ok(()) => {
+            if let Err(e) = crate::config::set_cursors_value(&config_path(), &clean) {
+                note(&format!("Could not save the cursor choice: {e}"));
+            }
+            fill_cursor_list(false);
+            if let Some(s) = current_settings() {
+                s.surface.pump();
+                s.surface.paint_now();
+            }
+        }
+        Err(e) => {
+            fill_cursor_list(false);
+            note(&format!("Could not change the cursor: {e}"));
+        }
+    }
+}
+
+/// Read the list of schemes again.
+fn refresh_cursors() {
+    fill_cursor_list(true);
+    if let Some(s) = current_settings() {
+        s.surface.pump();
+        s.surface.paint_now();
+    }
+}
+
+/// Put the About page's version and update state into the window.
+fn push_about() {
+    let Some(s) = current_settings() else {
+        return;
+    };
+    let g = s.ui.global::<SettingsState>();
+    g.set_app_version(format!("Version {}", crate::update::current_version()).into());
+    g.set_update_status(crate::update::status_text().into());
+    g.set_update_ready(crate::update::available().is_some());
+}
+
+/// The Check for updates button on the About page.
+fn check_updates() {
+    let status = crate::update::check_now();
+    note(&status);
+    push_about();
+    if let Some(s) = current_settings() {
+        s.surface.pump();
+        s.surface.paint_now();
+    }
+}
+
+/// The Download and install button: fetch the release, then restart the
+/// program through a small helper that waits for this process to exit.
+fn install_update() {
+    note("Downloading the update. The program starts again when it is ready.");
+    if let Some(s) = current_settings() {
+        s.surface.pump();
+        s.surface.paint_now();
+    }
+    match crate::update::install() {
+        Ok(()) => crate::quit_for_update(),
+        Err(e) => {
+            note(&format!("Could not install the update: {e}"));
+            if let Some(s) = current_settings() {
+                s.surface.pump();
+                s.surface.paint_now();
+            }
+        }
+    }
+}
+
 fn layout_save(name: &str) {
     match crate::config::save_layout(name) {
         Ok(clean) => {
@@ -2078,16 +3186,30 @@ fn layout_load(index: i32) {
         return;
     };
     match crate::config::load_layout(name) {
-        Ok(clean) => layout_applied(&format!("Loaded the layout \"{clean}\".")),
+        Ok(clean) => {
+            let copied = spread_layout();
+            let message = if copied > 0 {
+                format!("Loaded the layout \"{clean}\" on every screen.")
+            } else {
+                format!("Loaded the layout \"{clean}\".")
+            };
+            layout_applied(&message);
+        }
         Err(e) => note(&format!("Could not load the layout: {e}")),
     }
 }
 
 fn layout_builtin(index: i32) {
     match crate::config::load_builtin(index.max(0) as usize) {
-        Ok(name) => layout_applied(&format!(
-            "Loaded \"{name}\". Your pins and tray lists stayed."
-        )),
+        Ok(name) => {
+            let copied = spread_layout();
+            let message = if copied > 0 {
+                format!("Loaded \"{name}\" on every screen. Your pins and tray lists stayed.")
+            } else {
+                format!("Loaded \"{name}\". Your pins and tray lists stayed.")
+            };
+            layout_applied(&message);
+        }
         Err(e) => note(&format!("Could not load the layout: {e}")),
     }
 }
@@ -2117,6 +3239,12 @@ fn layout_applied(message: &str) {
         g.set_spacer_zone(-1);
         g.set_spacer_index(-1);
     }
+    // The layout names its own mouse pointer set: apply it now. An empty or
+    // unknown name puts the Windows default cursors back.
+    let scheme = crate::config::file_config().cursors.scheme;
+    if let Err(e) = crate::cursor::apply_named(&scheme) {
+        crate::warn!("settings: could not apply the layout's cursor set: {e}");
+    }
     // The menus and the open lists showed the old bars.
     hide();
     push_values();
@@ -2141,10 +3269,16 @@ fn open_module(kind: &str) {
         return;
     };
     let g = s.ui.global::<SettingsState>();
+    // The wallpaper module shares the program's wallpaper page.
+    if kind == "wallpaper" {
+        g.set_page(5);
+        refresh_lists();
+        return;
+    }
     let kinds = g.get_module_kinds();
     for i in 0..kinds.row_count() {
         if kinds.row_data(i).is_some_and(|k| k.as_str() == kind) {
-            g.set_page(i as i32 + 3);
+            g.set_page(i as i32 + 7);
             refresh_lists();
             return;
         }
@@ -2214,8 +3348,22 @@ fn fill_launcher_lists(cfg: &BarCfg) {
     // is not a name.
     let apps = all_apps();
     let label = |entry: &String| -> String {
+        let entry = entry.trim();
+        if entry == "-" || entry == "---" {
+            return "— separator —".to_string();
+        }
+        if let Some(rest) = entry.strip_prefix('@') {
+            if let Some((name, _)) = rest.split_once('|') {
+                return format!("@{} (folder)", name.trim());
+            }
+        }
+        if let Some((title, _)) = entry.split_once('|') {
+            if !title.trim().is_empty() {
+                return title.trim().to_string();
+            }
+        }
         apps.iter()
-            .find(|app| app.path.to_string_lossy() == entry.as_str())
+            .find(|app| app.path.to_string_lossy() == entry)
             .map(|app| app.title.clone())
             .unwrap_or_else(|| short_label(entry))
     };
@@ -2301,7 +3449,17 @@ fn fill_lists(cfg: &Config) {
 /// Refresh both lists. The sidebar and the mini bar call this when a module
 /// page opens, because the tray icons change while the window is open.
 fn refresh_lists() {
-    fill_lists(&file_config());
+    let cfg = file_config();
+    // The module, cursor and wallpaper pages build their content only when open.
+    if let Some(s) = current_settings() {
+        match s.ui.global::<SettingsState>().get_page() {
+            4 => fill_cursor_list(false),
+            5 => fill_wallpaper(&cfg.wallpaper),
+            6 => push_about(),
+            page if page >= 7 => fill_lists(&cfg),
+            _ => {}
+        }
+    }
 }
 
 /// True while the settings window is on screen.
@@ -2348,7 +3506,7 @@ fn unpin_task(index: i32) {
     let path = config_path();
     // The task list's pins are shared by every bar.
     if let Err(e) = crate::config::set_task_pins(&path, &pinned) {
-        eprintln!("settings: could not save the pinned task buttons: {e}");
+        crate::warn!("settings: could not save the pinned task buttons: {e}");
         return;
     }
     push_values();
@@ -2413,7 +3571,7 @@ fn toggle_tray(index: i32) {
     let path = config_path();
     // The tray is one, so its hidden list is shared by the whole program.
     if let Err(e) = crate::config::set_shared_lists(&path, "tray", &[("hidden", hidden)]) {
-        eprintln!("settings: could not save the hidden icons: {e}");
+        crate::warn!("settings: could not save the hidden icons: {e}");
         return;
     }
     push_values();
@@ -2424,7 +3582,7 @@ fn save_launcher_list(key: &str, entries: &[String]) {
     let path = config_path();
     // The launcher's lists are shared by every bar.
     if let Err(e) = crate::config::set_launcher_list(&path, key, entries) {
-        eprintln!("settings: could not save the launcher {key}: {e}");
+        crate::warn!("settings: could not save the launcher {key}: {e}");
         return;
     }
     push_values();
@@ -2498,7 +3656,7 @@ fn layout_remove(zone: i32, index: i32) {
     // The gear opens this window. The last one stays on a bar, or there would
     // be no way back to the settings.
     if list.get(at).is_some_and(|(name, _)| name == "system") && system_modules(&all) <= 1 {
-        eprintln!("settings: the last System module stays; it opens this window");
+        crate::warn!("settings: the last System module stays; it opens this window");
         return;
     }
     if at < list.len() {
@@ -2547,22 +3705,16 @@ fn set_spacer_size(size: i32) {
 fn save_layout(start: &[(String, String)], center: &[(String, String)], end: &[(String, String)]) {
     let path = config_path();
     if let Err(e) = crate::config::set_layout(&path, settings_bar(), start, center, end) {
-        eprintln!("settings: could not save the layout: {e}");
+        crate::warn!("settings: could not save the layout: {e}");
         return;
     }
     push_values();
 }
 
-/// A module's name as the sidebar shows it: the config word, capitalised.
+/// A module's name as the sidebar shows it. Unknown names are capitalised.
 fn module_title(kind: &str) -> String {
-    if kind == "desktops" {
-        return "Virtual desktops".to_string();
-    }
-    if kind == "monitor" {
-        return "Monitors".to_string();
-    }
-    if kind == "system" {
-        return "Gear menu".to_string();
+    if let Some(title) = crate::modules::title(kind) {
+        return title.to_string();
     }
     let mut title = kind.to_string();
     if let Some(first) = kind.get(0..1) {
@@ -2608,7 +3760,7 @@ fn add_bar() {
         .map(|b| b.panel.hide_native_taskbar)
         .fold(TaskbarMode::Off, crate::strictest);
     if let Err(e) = crate::config::add_bar(&path, &name, edge, screen, taskbar) {
-        eprintln!("settings: could not add a bar: {e}");
+        crate::warn!("settings: could not add a bar: {e}");
         return;
     }
     // Show the new bar at once.
@@ -2644,13 +3796,13 @@ fn remove_bar() {
         .chain(&bar.layout.end)
         .any(|item| item.module == "system");
     if gear_here && system_modules(&all) <= 1 {
-        eprintln!("settings: the last System module stays; it opens this window");
+        crate::warn!("settings: the last System module stays; it opens this window");
         note("This bar keeps its gear: it is the only one. Put a System module on another bar first.");
         return;
     }
     let path = config_path();
     if let Err(e) = crate::config::remove_bar(&path, index) {
-        eprintln!("settings: could not remove the bar: {e}");
+        crate::warn!("settings: could not remove the bar: {e}");
         return;
     }
     if let Some(s) = current_settings() {
@@ -2673,7 +3825,7 @@ fn rename_bar(name: &str) {
     let path = config_path();
     if let Err(e) = crate::config::set_value(&path, settings_bar(), "panel", "name", &quoted(name))
     {
-        eprintln!("settings: could not save the name: {e}");
+        crate::warn!("settings: could not save the name: {e}");
         return;
     }
     // Only the list of names in the sidebar changes. The name field keeps the
@@ -2712,7 +3864,7 @@ fn choose_edge(value: i32) {
         if let Err(e) =
             crate::config::set_value(&path, *other, "panel", "edge", &quoted(old.word()))
         {
-            eprintln!("settings: could not move the other bar: {e}");
+            crate::warn!("settings: could not move the other bar: {e}");
             return;
         }
     }
@@ -2736,7 +3888,7 @@ fn choose_taskbar(value: i32) {
     for bar in 0..count {
         if let Err(e) = crate::config::set_value(&path, bar, "panel", "hide_native_taskbar", &value)
         {
-            eprintln!("settings: could not save the taskbar setting: {e}");
+            crate::warn!("settings: could not save the taskbar setting: {e}");
             return;
         }
     }
@@ -2752,7 +3904,7 @@ fn quoted(s: &str) -> String {
 fn write_option(section: &str, key: &str, value: &str) {
     let path = config_path();
     if let Err(e) = crate::config::set_value(&path, settings_bar(), section, key, value) {
-        eprintln!("settings: could not save {key}: {e}");
+        crate::warn!("settings: could not save {key}: {e}");
         return;
     }
     push_values();
@@ -2763,7 +3915,7 @@ fn write_option(section: &str, key: &str, value: &str) {
 fn write_weather(key: &str, value: &str) {
     let path = config_path();
     if let Err(e) = crate::config::set_weather_value(&path, key, value) {
-        eprintln!("settings: could not save the weather {key}: {e}");
+        crate::warn!("settings: could not save the weather {key}: {e}");
         return;
     }
     push_values();
@@ -2773,7 +3925,7 @@ fn write_weather(key: &str, value: &str) {
 fn write_panel_option(key: &str, value: &str) {
     let path = config_path();
     if let Err(e) = crate::config::set_value(&path, settings_bar(), "panel", key, value) {
-        eprintln!("settings: could not save {key}: {e}");
+        crate::warn!("settings: could not save {key}: {e}");
         return;
     }
     push_values();
@@ -2804,6 +3956,15 @@ fn step_option(key: &str, delta: i32) {
         }
         return;
     }
+    if key == "wallpaper.interval" {
+        let mut wallpaper = file_config().wallpaper;
+        let next = (wallpaper.interval + delta).clamp(1, 1440);
+        if next != wallpaper.interval {
+            wallpaper.interval = next;
+            save_wallpaper(&wallpaper);
+        }
+        return;
+    }
     let p = &cfg.panel;
     let (value, min, max) = match key {
         "thickness" => (
@@ -2827,8 +3988,76 @@ fn step_option(key: &str, delta: i32) {
     }
 }
 
+/// Add the programs typed in the box to the title bar skin blacklist, then
+/// show the clean list the file now holds.
+fn titlebar_blacklist(text: &str) {
+    let path = config_path();
+    let cfg = Config::load(&path).unwrap_or_else(|_| file_config());
+    let mut names = cfg.titlebar.blacklist.clone();
+    let mut added = false;
+    for name in text.split(',') {
+        let name = crate::config::clean_exe_name(name);
+        if name.is_empty() || names.contains(&name) {
+            continue;
+        }
+        if names.len() >= 200 {
+            break;
+        }
+        names.push(name);
+        added = true;
+    }
+    if !added {
+        push_values();
+        if !text.trim().is_empty() {
+            note("That program is already in the list.");
+        }
+        return;
+    }
+    let failure = crate::config::set_titlebar_blacklist(&path, &names).err();
+    push_values();
+    match failure {
+        Some(e) => note(&format!("Could not save the title bar blacklist: {e}")),
+        None => note("Saved the programs to leave alone."),
+    }
+}
+
+/// Remove one program from the title bar blacklist.
+fn remove_titlebar_blacklist(index: i32) {
+    let path = config_path();
+    let cfg = Config::load(&path).unwrap_or_else(|_| file_config());
+    let mut names = cfg.titlebar.blacklist.clone();
+    if index < 0 || index as usize >= names.len() {
+        return;
+    }
+    names.remove(index as usize);
+    match crate::config::set_titlebar_blacklist(&path, &names) {
+        Ok(()) => push_values(),
+        Err(e) => note(&format!("Could not save the title bar blacklist: {e}")),
+    }
+}
+
 /// A choice was picked: write the key and the word the config file uses.
 fn choose_option(key: &str, value: i32) {
+    // The title bar skin belongs to the program, not to a bar.
+    if key == "titlebar.enabled" {
+        let path = config_path();
+        let on = if value == 0 { "false" } else { "true" };
+        if let Err(e) = crate::config::set_titlebar_value(&path, "enabled", on) {
+            note(&format!("Could not save the title bar option: {e}"));
+        }
+        push_values();
+        return;
+    }
+    if key == "titlebar.skin" {
+        let word = crate::config::TitleBarSkin::from_choice(value).word();
+        let value = format!("\"{word}\"");
+        let path = config_path();
+        if let Err(e) = crate::config::set_titlebar_value(&path, "skin", &value) {
+            note(&format!("Could not save the title bar skin: {e}"));
+        }
+        push_values();
+        return;
+    }
     // The Windows key choice belongs to the program, not to a bar.
     if key == "keys.windows_key" {
         let on = value != 0;
@@ -2846,6 +4075,32 @@ fn choose_option(key: &str, value: i32) {
         crate::autostart::set_enabled(value != 0);
         // Show what Windows holds now: the change can fail.
         push_values();
+        return;
+    }
+    // The wallpaper belongs to the program, not to one bar.
+    if key == "wallpaper.target" {
+        if let Some(s) = current_settings() {
+            let screens = crate::monitor_count().max(1);
+            s.ui.global::<SettingsState>()
+                .set_wallpaper_target(value.clamp(0, screens));
+        }
+        push_values();
+        return;
+    }
+    if key == "wallpaper.mode" {
+        let mode = WallpaperMode::from_choice(value);
+        set_wallpaper_field(wallpaper_target(), WallpaperChange::Mode(mode));
+        return;
+    }
+    if key == "wallpaper.style" {
+        let style = WallpaperStyle::from_choice(value);
+        set_wallpaper_field(wallpaper_target(), WallpaperChange::Style(style));
+        return;
+    }
+    if key == "wallpaper.random" {
+        let mut cfg = file_config().wallpaper;
+        cfg.random = value != 0;
+        save_wallpaper(&cfg);
         return;
     }
     // Module options: their own sections of the file.
@@ -2905,6 +4160,14 @@ fn choose_option(key: &str, value: i32) {
         write_option("launcher", "orb", if value == 0 { "false" } else { "true" });
         return;
     }
+    if key == "launcher.recent" {
+        write_option(
+            "launcher",
+            "recent",
+            if value == 0 { "false" } else { "true" },
+        );
+        return;
+    }
     if key == "clock.date" {
         let word = match value {
             0 => "\"off\"",
@@ -2912,6 +4175,11 @@ fn choose_option(key: &str, value: i32) {
             _ => "\"below\"",
         };
         write_option("clock", "date", word);
+        return;
+    }
+    if key == "showdesktop.icon" {
+        let word = crate::config::ShowDesktopIcon::from_choice(value).word();
+        write_option("showdesktop", "icon", &format!("\"{word}\""));
         return;
     }
     if key == "transparency" {
@@ -3060,7 +4328,7 @@ fn restore_defaults() {
     let path = config_path();
     for (key, value) in writes {
         if let Err(e) = crate::config::set_value(&path, settings_bar(), "panel", key, &value) {
-            eprintln!("settings: could not save {key}: {e}");
+            crate::warn!("settings: could not save {key}: {e}");
             return;
         }
     }
@@ -3072,18 +4340,62 @@ fn restore_defaults() {
     });
 }
 
-/// A colour from Windows' own colour picker, for the background or for the
-/// text.
+/// Pick one colour with Windows' colour dialog. Returns `#RRGGBB`, or None
+/// when the user cancels.
+fn choose_color(owner: HWND, current: &str) -> Option<String> {
+    let (r, g, b) = crate::config::parse_color(current).unwrap_or((255, 255, 255));
+    let mut custom = [COLORREF(0); 16];
+    let mut cc = CHOOSECOLORW {
+        lStructSize: std::mem::size_of::<CHOOSECOLORW>() as u32,
+        hwndOwner: owner,
+        // A COLORREF is 0x00BBGGRR.
+        rgbResult: COLORREF(((b as u32) << 16) | ((g as u32) << 8) | r as u32),
+        lpCustColors: custom.as_mut_ptr(),
+        Flags: CC_FULLOPEN | CC_RGBINIT,
+        ..Default::default()
+    };
+    if !unsafe { ChooseColorW(&mut cc).as_bool() } {
+        return None;
+    }
+    let picked = cc.rgbResult.0;
+    Some(format!(
+        "#{:02X}{:02X}{:02X}",
+        picked & 0xFF,
+        (picked >> 8) & 0xFF,
+        (picked >> 16) & 0xFF
+    ))
+}
+
+/// A colour from Windows' own colour picker, for the background, the text or
+/// the wallpaper.
 fn pick_color(key: &str) {
     let Some(s) = current_settings() else {
         return;
     };
-    let cfg = settings_bar_cfg(&file_config());
-    // "background" is the bar's colour; "clock.background" is one module's.
+    // "background" is the bar's color; "clock.background" is one module's.
     let (section, field) = match key.split_once('.') {
         Some((section, field)) => (section, field),
         None => ("panel", key),
     };
+    if section == "wallpaper" {
+        let cfg = file_config().wallpaper;
+        let target = wallpaper_target();
+        let current = if target > 0 {
+            cfg.monitors
+                .iter()
+                .find(|m| m.monitor == target)
+                .map(|m| m.color.clone())
+                .unwrap_or_else(|| cfg.color.clone())
+        } else {
+            cfg.color.clone()
+        };
+        if let Some(picked) = choose_color(s.surface.hwnd, &current) {
+            wallpaper_color(&picked);
+        }
+        s.surface.pump();
+        return;
+    }
+    let cfg = settings_bar_cfg(&file_config());
     let current = match (section, field) {
         ("panel", "background") => cfg.panel.background.clone(),
         ("panel", "text_color") => cfg.panel.text_color.clone(),
@@ -3094,29 +4406,13 @@ fn pick_color(key: &str) {
         ("system", "background") => cfg.system.background.clone(),
         ("title", "background") => cfg.title.background.clone(),
         ("media", "background") => cfg.media.background.clone(),
+        ("showdesktop", "background") => cfg.showdesktop.background.clone(),
         _ => return,
     };
-    let (r, g, b) = crate::config::parse_color(&current).unwrap_or((255, 255, 255));
-    let mut custom = [COLORREF(0); 16];
-    let mut cc = CHOOSECOLORW {
-        lStructSize: std::mem::size_of::<CHOOSECOLORW>() as u32,
-        hwndOwner: s.surface.hwnd,
-        // A COLORREF is 0x00BBGGRR.
-        rgbResult: COLORREF(((b as u32) << 16) | ((g as u32) << 8) | r as u32),
-        lpCustColors: custom.as_mut_ptr(),
-        Flags: CC_FULLOPEN | CC_RGBINIT,
-        ..Default::default()
-    };
-    if !unsafe { ChooseColorW(&mut cc).as_bool() } {
+    let Some(picked) = choose_color(s.surface.hwnd, &current) else {
         return;
-    }
-    let picked = cc.rgbResult.0;
-    let text = format!(
-        "\"#{:02X}{:02X}{:02X}\"",
-        picked & 0xFF,
-        (picked >> 8) & 0xFF,
-        (picked >> 16) & 0xFF
-    );
+    };
+    let text = format!("\"{picked}\"");
     if section == "panel" {
         write_panel_option(field, &text);
     } else {
@@ -3153,6 +4449,7 @@ unsafe extern "system" fn settings_wnd_proc(
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
+            surface.track_leave();
             let (x, y) = mouse_pos(lparam);
             // A module drag follows the real pointer, and the place is set
             // before the frame is drawn: the block's own touch area stops at
@@ -3160,20 +4457,32 @@ unsafe extern "system" fn settings_wnd_proc(
             // behind the pointer.
             let g = s.ui.global::<SettingsState>();
             let dragging = !g.get_drag_kind().is_empty();
+            let scrolling = g.get_page_scroll_drag();
             if dragging {
                 let p = surface.logical(x, y);
                 g.set_drag_x(p.x);
                 g.set_drag_y(p.y);
             }
             surface.pointer_moved(x, y);
-            if dragging {
+            if dragging || scrolling {
                 // A stream of mouse moves keeps WM_PAINT waiting, so draw the
-                // frame at once: the chip follows the pointer without a jump.
+                // frame at once: the chip and the scroll bar follow the pointer
+                // without a jump.
                 surface.paint_now();
             }
             LRESULT(0)
         }
+        WM_MOUSELEAVE => {
+            unhover_settings_tip(-1);
+            surface.pointer_exited();
+            LRESULT(0)
+        }
+        WM_KILLFOCUS => {
+            unhover_settings_tip(-1);
+            LRESULT(0)
+        }
         WM_LBUTTONDOWN => {
+            unhover_settings_tip(-1);
             let (x, y) = mouse_pos(lparam);
             // Hold the mouse while the button is down: a module drag must
             // still hear the release outside the window, or it never ends.
@@ -3220,6 +4529,7 @@ unsafe extern "system" fn settings_wnd_proc(
             } else {
                 surface.pointer_button(x, y, PointerEventButton::Left, false);
             }
+            s.ui.global::<SettingsState>().set_page_scroll_drag(false);
             surface.release_capture();
             LRESULT(0)
         }
@@ -3227,6 +4537,7 @@ unsafe extern "system" fn settings_wnd_proc(
             // The wheel scrolls the list under the pointer.
             let notches = ((wparam.0 >> 16) as u16 as i16 as i32) / 120;
             if notches != 0 {
+                unhover_settings_tip(-1);
                 let (sx, sy) = mouse_pos(lparam);
                 let mut pt = POINT { x: sx, y: sy };
                 let _ = ScreenToClient(hwnd, &mut pt);
@@ -3236,12 +4547,15 @@ unsafe extern "system" fn settings_wnd_proc(
         }
         WM_CAPTURECHANGED => {
             // Another window took the mouse (Alt+Tab, a system window): the
-            // drag is over and the module stays where it was.
+            // drag is over and the module stays where it was. A tooltip goes
+            // away too.
+            unhover_settings_tip(-1);
             if lparam.0 != 0 {
                 if let Some(s) = current_settings() {
                     let g = s.ui.global::<SettingsState>();
                     g.set_drag_kind("".into());
                     g.set_drag_moved(false);
+                    g.set_page_scroll_drag(false);
                 }
             }
             LRESULT(0)
@@ -3273,12 +4587,47 @@ fn create_playlist_window() -> Result<HWND, String> {
         CreateWindowExW(
             PLAYLIST_EX_STYLE,
             w!("OfficiumseraPlaylistWindow"),
-            w!("Officiumsera Playlist"),
+            w!("Desktailor Playlist"),
             PLAYLIST_STYLE,
             0,
             0,
             PLAYLIST_W,
             PLAYLIST_H,
+            None,
+            None,
+            hinstance,
+            None,
+        )
+        .map_err(|e| e.to_string())
+    }
+}
+
+/// The size of the player's error dialog, logical pixels.
+const PLAY_ERROR_W: i32 = 420;
+const PLAY_ERROR_H: i32 = 196;
+
+fn create_play_error_window() -> Result<HWND, String> {
+    unsafe {
+        let hinstance = GetModuleHandleW(None).map_err(|e| e.to_string())?;
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(play_error_wnd_proc),
+            hInstance: hinstance.into(),
+            lpszClassName: w!("OfficiumseraPlayErrorWindow"),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            ..Default::default()
+        };
+        let _ = RegisterClassExW(&wc);
+        CreateWindowExW(
+            PLAYLIST_EX_STYLE,
+            w!("OfficiumseraPlayErrorWindow"),
+            w!("Desktailor Player"),
+            PLAYLIST_STYLE,
+            0,
+            0,
+            PLAY_ERROR_W,
+            PLAY_ERROR_H,
             None,
             None,
             hinstance,
@@ -3312,6 +4661,7 @@ fn module_options(kind: &str) -> &'static [&'static str] {
         "clock" => &["Face", "Box", "Date", "Background"],
         "launcher" => &[
             "App rows",
+            "Recent apps",
             "Button word",
             "Icon",
             "Circle",
@@ -3343,7 +4693,19 @@ fn module_options(kind: &str) -> &'static [&'static str] {
             "Background",
         ],
         "monitor" => &["CPU", "Memory", "Disk", "Network", "GPU", "Battery"],
+        "desktops" => &["Names"],
+        "showdesktop" => &["Icon", "Background"],
         "media" => &["Style", "Background"],
+        "wallpaper" => &[
+            "Screen",
+            "Mode",
+            "Picture",
+            "Solid color",
+            "Slideshow folder",
+            "Interval",
+            "Random order",
+            "Style",
+        ],
         _ => &[],
     }
 }
@@ -3354,15 +4716,22 @@ fn module_words(kind: &str) -> &'static str {
         "system" => "gear bell notifications menu settings power",
         "monitor" => "system monitor performance",
         "clock" => "time date 12h 24h",
-        "launcher" => "start menu apps pin",
+        "launcher" => "start menu apps pin recent documents folder separator label",
         "tray" => "icons hidden chevron",
         "tasks" => "taskbar windows buttons",
         "title" => "window title",
         "volume" => "sound speaker mute",
         "weather" => "temperature forecast",
         "media" => "music player playlist",
-        "desktops" => "virtual desktops workspaces",
+        "wallpaper" => "desktop background picture slideshow solid color preset monitor screen",
+        "desktops" => "virtual desktops workspaces names",
+        "keyboard" => "language input layout",
+        "calendar" => "date day calendar",
+        "recycle" => "trash bin",
+        "notes" => "notepad memo text",
+        "stopwatch" => "timer countdown alarm",
         "command" => "command script",
+        "showdesktop" => "desktop minimize windows show corner",
         _ => "",
     }
 }
@@ -3381,8 +4750,38 @@ fn search_hits(g: &SettingsState, text: &str) -> Vec<SearchHit> {
             0,
             "autostart startup login",
         ),
+        opt(
+            "About",
+            "About",
+            6,
+            "about program version license trademark",
+        ),
+        opt(
+            "Check for updates",
+            "About",
+            6,
+            "update upgrade github release download self-update version",
+        ),
         opt("Windows taskbar", "Program", 0, "hide auto-hide taskbar"),
         opt("Windows key", "Program", 0, "launcher start menu hotkey"),
+        opt(
+            "Window title bars",
+            "Title bars",
+            3,
+            "skin skinning frames titlebar border window",
+        ),
+        opt(
+            "Title bar skin",
+            "Title bars",
+            3,
+            "slate line default windows 9x 95 98 xp 7 10 dark light vista mac os x aqua system 7 elementary gnome gtk ubuntu mate beos nextstep 3.1 cde amiga kde platinum titlebar frame",
+        ),
+        opt(
+            "Leave title bars alone",
+            "Title bars",
+            3,
+            "blacklist exclude ignore programs titlebar",
+        ),
         opt("Bar name", "Bar", 1, "rename"),
         opt("Edge", "Bar", 1, "position top bottom left right"),
         opt("Mode", "Bar", 1, "whole edge dock"),
@@ -3396,8 +4795,8 @@ fn search_hits(g: &SettingsState, text: &str) -> Vec<SearchHit> {
         opt("Corners", "Bar", 1, "round radius"),
         opt("Opacity", "Bar", 1, "solid transparent"),
         opt("Transparency", "Bar", 1, "clear glass frosted"),
-        opt("Background", "Bar", 1, "colour color"),
-        opt("Text colour", "Bar", 1, "color font text"),
+        opt("Background", "Bar", 1, "color"),
+        opt("Text color", "Bar", 1, "color font text"),
         opt("Font", "Bar", 1, "typeface text"),
         opt("Mini bar", "Bar", 1, "modules layout drag add remove"),
         opt("Copy layout from", "Bar", 1, "copy bar"),
@@ -3406,6 +4805,42 @@ fn search_hits(g: &SettingsState, text: &str) -> Vec<SearchHit> {
         opt("Load layout", "Layouts", 2, "preset theme"),
         opt("Built-in layouts", "Layouts", 2, "preset theme"),
         opt("Remove layout", "Layouts", 2, "delete"),
+        opt(
+            "Mouse cursors",
+            "Mouse cursors",
+            4,
+            "pointer scheme arrow cursor mouse cursor",
+        ),
+        opt(
+            "Mouse pointer scheme",
+            "Mouse cursors",
+            4,
+            "pointer arrow cursor apply scheme preview",
+        ),
+        opt(
+            "Wallpaper",
+            "Wallpaper",
+            5,
+            "desktop background picture slideshow solid color monitor screen",
+        ),
+        opt(
+            "Wallpaper mode",
+            "Wallpaper",
+            5,
+            "picture solid color slideshow",
+        ),
+        opt(
+            "Built-in wallpapers",
+            "Wallpaper",
+            5,
+            "windows mac system 7 beos gnome amiga cde nextstep kde wallpaper preset",
+        ),
+        opt(
+            "Wallpaper slideshow",
+            "Wallpaper",
+            5,
+            "folder interval random order slideshow built-in include",
+        ),
     ];
     let kinds = g.get_module_kinds();
     for i in 0..kinds.row_count() {
@@ -3414,7 +4849,7 @@ fn search_hits(g: &SettingsState, text: &str) -> Vec<SearchHit> {
         };
         let kind = kind.as_str();
         let name = module_title(kind);
-        let target = i as i32 + 3;
+        let target = i as i32 + 7;
         let words = module_words(kind);
         // The page itself is a result too.
         options.push(opt(&name, &name, target, words));
@@ -3454,7 +4889,7 @@ fn open_search_hit(target: i32) {
         return;
     };
     let g = s.ui.global::<SettingsState>();
-    let last = g.get_modules().row_count() as i32 + 2;
+    let last = g.get_modules().row_count() as i32 + 6;
     g.set_page(target.clamp(0, last));
     g.set_search_text("".into());
     g.set_search_hits(ModelRc::new(slint::VecModel::from(Vec::<SearchHit>::new())));
@@ -3480,6 +4915,7 @@ fn clock_text(seconds: f64) -> String {
 
 /// Put the playlist and the current song into the playlist window.
 pub fn sync_playlist() {
+    sync_play_error();
     let Some(p) = current_playlist() else {
         return;
     };
@@ -3814,6 +5250,153 @@ pub fn hide_playlist() {
     crate::host::request_pump();
 }
 
+/// Apply the user's choice in the player's error dialog.
+fn finish_failure(action: FailAction) {
+    crate::player::resolve_failure(action);
+    sync_playlist();
+    crate::host::request_pump();
+}
+
+/// Show, update or close the player's error dialog.
+fn sync_play_error() {
+    let Some(p) = current_play_error() else {
+        return;
+    };
+    let Some(f) = crate::player::failure() else {
+        if p.surface.visible() {
+            p.shown.set(0);
+            p.surface.hide();
+        }
+        return;
+    };
+    if p.shown.get() == f.id && p.surface.visible() {
+        return;
+    }
+    p.shown.set(f.id);
+    let title = if f.title.trim().is_empty() {
+        crate::player::title_from_path(&f.path)
+    } else {
+        f.title.clone()
+    };
+    let heading = format!("Cannot play \"{title}\".");
+    p.ui.set_heading(heading.into());
+    p.ui.set_detail(f.reason.into());
+    p.ui.set_path(f.path.display().to_string().into());
+    if p.surface.visible() {
+        p.surface.pump();
+        p.surface.paint_now();
+    } else {
+        show_play_error(&p);
+    }
+}
+
+/// Place the player's error dialog on the screen and show it.
+fn show_play_error(p: &PlayErrorPanel) {
+    let dpi = p.surface.dpi();
+    let scale = dpi as f32 / 96.0;
+    let w = (PLAY_ERROR_W as f32 * scale).round() as i32;
+    let h = (PLAY_ERROR_H as f32 * scale).round() as i32;
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: w,
+        bottom: h,
+    };
+    unsafe {
+        let _ = AdjustWindowRectExForDpi(
+            &mut rc,
+            PLAYLIST_STYLE,
+            BOOL(0),
+            PLAYLIST_EX_STYLE,
+            dpi as u32,
+        );
+    }
+    let outer_w = rc.right - rc.left;
+    let outer_h = rc.bottom - rc.top;
+    let mon = crate::monitor_rect();
+    let x = mon.left + ((mon.right - mon.left) - outer_w) / 2;
+    let y = mon.top + ((mon.bottom - mon.top) - outer_h) / 3;
+    p.surface.resize(w, h, dpi);
+    p.surface.pump();
+    unsafe {
+        let _ = SetWindowPos(
+            p.surface.hwnd,
+            HWND_TOPMOST,
+            x,
+            y,
+            outer_w,
+            outer_h,
+            SWP_SHOWWINDOW,
+        );
+        let _ = SetForegroundWindow(p.surface.hwnd);
+    }
+    p.surface.pump();
+    p.surface.paint_now();
+}
+
+unsafe extern "system" fn play_error_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let Some(p) = current_play_error() else {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    };
+    let surface = &p.surface;
+    match msg {
+        WM_PAINT => {
+            surface.blit();
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_SIZE => {
+            let w = (lparam.0 & 0xFFFF) as i32;
+            let h = ((lparam.0 >> 16) & 0xFFFF) as i32;
+            surface.resize(w, h, surface.dpi());
+            LRESULT(0)
+        }
+        // The title bar's X button: stop playback and close the dialog.
+        WM_CLOSE => {
+            finish_failure(FailAction::Stop);
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            surface.pump();
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            surface.track_leave();
+            let (x, y) = mouse_pos(lparam);
+            surface.pointer_moved(x, y);
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            surface.pointer_exited();
+            LRESULT(0)
+        }
+        WM_SETFOCUS => {
+            surface.active(true);
+            LRESULT(0)
+        }
+        WM_KILLFOCUS => {
+            surface.active(false);
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let (x, y) = mouse_pos(lparam);
+            surface.pointer_button(x, y, PointerEventButton::Left, true);
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = mouse_pos(lparam);
+            surface.pointer_button(x, y, PointerEventButton::Left, false);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
 /// Show the tooltip of a playlist control. `lx`, `ly`, `lw`, `lh` are its place
 /// in the window, in logical pixels, as the Slint layout puts it.
 fn show_playlist_tip(id: i32, lx: f32, ly: f32, lw: f32, lh: f32) {
@@ -3869,7 +5452,7 @@ fn pick_paths(owner: HWND, folder: bool) -> Vec<PathBuf> {
         let dialog: IFileOpenDialog = match CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL) {
             Ok(d) => d,
             Err(e) => {
-                eprintln!("playlist: cannot open the file chooser: {e}");
+                crate::warn!("playlist: cannot open the file chooser: {e}");
                 return Vec::new();
             }
         };
@@ -4007,13 +5590,7 @@ unsafe extern "system" fn playlist_wnd_proc(
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
-            let mut track = TRACKMOUSEEVENT {
-                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                dwFlags: TME_LEAVE,
-                hwndTrack: hwnd,
-                dwHoverTime: 0,
-            };
-            let _ = TrackMouseEvent(&mut track);
+            p.surface.track_leave();
             let (x, y) = mouse_pos(lparam);
             surface.pointer_moved(x, y);
             if p.dragging.get() {
@@ -4025,8 +5602,7 @@ unsafe extern "system" fn playlist_wnd_proc(
         }
         WM_MOUSELEAVE => {
             crate::tooltip::hide();
-            p.surface.window.dispatch_event(WindowEvent::PointerExited);
-            surface.pump();
+            p.surface.pointer_exited();
             LRESULT(0)
         }
         WM_CHAR => {
@@ -4116,7 +5692,7 @@ fn create_calendar_window() -> Result<HWND, String> {
         CreateWindowExW(
             CALENDAR_EX_STYLE,
             w!("OfficiumseraCalendarWindow"),
-            w!("Officiumsera Calendar"),
+            w!("Desktailor Calendar"),
             CALENDAR_STYLE,
             0,
             0,
@@ -4164,6 +5740,18 @@ fn sync_calendar(c: &CalendarPanel) {
         .map(|(_, text)| slint::SharedString::from(text.as_str()))
         .collect();
     c.ui.set_reminders(ModelRc::new(slint::VecModel::from(items)));
+    let is24 = calendar_is_24h();
+    let alarms: Vec<slint::SharedString> = c
+        .alarms
+        .borrow()
+        .iter()
+        .map(|alarm| {
+            let time = crate::calendar::format_alarm_time(&alarm.time, is24);
+            let once = if alarm.daily { "" } else { " (once)" };
+            slint::SharedString::from(format!("{time}  {}{once}", alarm.label))
+        })
+        .collect();
+    c.ui.set_alarms(ModelRc::new(slint::VecModel::from(alarms)));
     if c.surface.visible() {
         c.surface.pump();
     }
@@ -4240,9 +5828,69 @@ fn remove_calendar_reminder(index: i32) {
     crate::host::request_pump();
 }
 
+/// Whether the active bar's clock uses the 24-hour face.
+fn calendar_is_24h() -> bool {
+    crate::current_bar().clock.format.is_24h()
+}
+
+/// Give the calendar window the hour and minute lists for the clock's
+/// 12/24-hour mode. The hour list is 0..23 or 1..12.
+fn set_calendar_clock(ui: &CalendarWindow, is24: bool) {
+    let hours: Vec<slint::SharedString> = if is24 {
+        (0..24).map(|h| format!("{h:02}").into()).collect()
+    } else {
+        (1..=12).map(|h| h.to_string().into()).collect()
+    };
+    let minutes: Vec<slint::SharedString> = (0..60).map(|m| format!("{m:02}").into()).collect();
+    ui.set_clock_24h(is24);
+    ui.set_hour_options(ModelRc::new(slint::VecModel::from(hours)));
+    ui.set_minute_options(ModelRc::new(slint::VecModel::from(minutes)));
+}
+
+fn add_calendar_alarm(hour: i32, minute: i32, once: bool) {
+    let Some(c) = current_calendar() else {
+        return;
+    };
+    let label = c.ui.get_alarm_input().trim().to_string();
+    if label.is_empty() {
+        return;
+    }
+    let time = format!("{:02}:{:02}", hour.clamp(0, 23), minute.clamp(0, 59));
+    if !crate::calendar::valid_alarm_time(&time) {
+        return;
+    }
+    c.alarms.borrow_mut().push(crate::calendar::Alarm {
+        time,
+        label,
+        daily: !once,
+    });
+    save_calendar(&c);
+    c.ui.set_alarm_input("".into());
+    sync_calendar(&c);
+    crate::host::request_pump();
+}
+
+fn remove_calendar_alarm(index: i32) {
+    let Some(c) = current_calendar() else {
+        return;
+    };
+    let mut list = c.alarms.borrow_mut();
+    let i = index.max(0) as usize;
+    if i < list.len() {
+        list.remove(i);
+    }
+    drop(list);
+    save_calendar(&c);
+    sync_calendar(&c);
+    crate::host::request_pump();
+}
+
 fn save_calendar(c: &CalendarPanel) {
     if let Err(e) = crate::calendar::save_reminders(&c.reminders.borrow()) {
-        eprintln!("calendar: could not save the reminders: {e}");
+        crate::warn!("calendar: could not save the reminders: {e}");
+    }
+    if let Err(e) = crate::calendar::save_alarms(&c.alarms.borrow()) {
+        crate::warn!("calendar: could not save the alarms: {e}");
     }
 }
 
@@ -4268,6 +5916,10 @@ pub fn open_calendar(offset: i32, length: i32) {
     }
     close_panels(&[Panel::Calendar]);
     c.reminders.replace(crate::calendar::load_reminders());
+    c.alarms.replace(crate::calendar::load_alarms());
+    set_calendar_clock(&c.ui, calendar_is_24h());
+    c.ui.set_alarm_menu(0);
+    c.ui.set_alarm_once(false);
     let dpi = c.surface.dpi();
     let scale = dpi as f32 / 96.0;
     let w = (CALENDAR_W as f32 * scale).round() as i32;
@@ -4320,6 +5972,14 @@ pub fn hide_calendar() {
     crate::host::request_pump();
 }
 
+/// Read the alarm list again, after a one-time alarm rang and went away.
+pub fn refresh_calendar_alarms() {
+    if let Some(c) = current_calendar() {
+        c.alarms.replace(crate::calendar::load_alarms());
+        sync_calendar(&c);
+    }
+}
+
 unsafe extern "system" fn calendar_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -4351,21 +6011,14 @@ unsafe extern "system" fn calendar_wnd_proc(
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
-            let mut track = TRACKMOUSEEVENT {
-                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                dwFlags: TME_LEAVE,
-                hwndTrack: hwnd,
-                dwHoverTime: 0,
-            };
-            let _ = TrackMouseEvent(&mut track);
+            surface.track_leave();
             let (x, y) = mouse_pos(lparam);
             surface.pointer_moved(x, y);
             LRESULT(0)
         }
         WM_MOUSELEAVE => {
             crate::tooltip::hide();
-            surface.window.dispatch_event(WindowEvent::PointerExited);
-            surface.pump();
+            surface.pointer_exited();
             LRESULT(0)
         }
         WM_CHAR => {
@@ -4397,6 +6050,610 @@ unsafe extern "system" fn calendar_wnd_proc(
         }
         WM_KILLFOCUS => {
             surface.active(false);
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let (x, y) = mouse_pos(lparam);
+            SetCapture(hwnd);
+            surface.pointer_button(x, y, PointerEventButton::Left, true);
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = mouse_pos(lparam);
+            surface.pointer_button(x, y, PointerEventButton::Left, false);
+            surface.release_capture();
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+// --------------------------------------------------------------- notes ---
+
+fn create_tool_window(
+    class: PCWSTR,
+    title: PCWSTR,
+    proc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
+    w: i32,
+    h: i32,
+) -> Result<HWND, String> {
+    unsafe {
+        let hinstance = GetModuleHandleW(None).map_err(|e| e.to_string())?;
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(proc),
+            hInstance: hinstance.into(),
+            lpszClassName: class,
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            ..Default::default()
+        };
+        let _ = RegisterClassExW(&wc);
+        CreateWindowExW(
+            CALENDAR_EX_STYLE,
+            class,
+            title,
+            CALENDAR_STYLE,
+            0,
+            0,
+            w,
+            h,
+            None,
+            None,
+            hinstance,
+            None,
+        )
+        .map_err(|e| e.to_string())
+    }
+}
+
+fn notes_path() -> std::path::PathBuf {
+    crate::config::config_dir().join("notes.txt")
+}
+
+/// The saved note text.
+pub fn notes_text() -> String {
+    std::fs::read_to_string(notes_path()).unwrap_or_default()
+}
+
+fn save_notes(text: &str) {
+    let dir = crate::config::config_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    if let Err(e) = std::fs::write(notes_path(), text) {
+        crate::warn!("notes: could not save the note: {e}");
+    }
+    crate::host::request_pump();
+}
+
+/// True while the notes window is on screen.
+pub fn notes_open() -> bool {
+    match current_notes() {
+        Some(n) => n.surface.visible(),
+        None => false,
+    }
+}
+
+/// Show the notes window beside the module, which starts at `offset` device
+/// pixels along the bar and is `length` pixels long.
+pub fn open_notes(offset: i32, length: i32) {
+    let Some(n) = current_notes() else {
+        return;
+    };
+    if n.surface.visible() {
+        unsafe {
+            let _ = SetForegroundWindow(n.surface.hwnd);
+        }
+        return;
+    }
+    close_panels(&[Panel::Notes]);
+    let dpi = n.surface.dpi();
+    let scale = dpi as f32 / 96.0;
+    let w = (NOTES_W as f32 * scale).round() as i32;
+    let h = (NOTES_H as f32 * scale).round() as i32;
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: w,
+        bottom: h,
+    };
+    unsafe {
+        let _ = AdjustWindowRectExForDpi(
+            &mut rc,
+            CALENDAR_STYLE,
+            BOOL(0),
+            CALENDAR_EX_STYLE,
+            dpi as u32,
+        );
+    }
+    let outer_w = rc.right - rc.left;
+    let outer_h = rc.bottom - rc.top;
+    let anchor = offset + length / 2 - outer_w / 2;
+    let (x, y) = place(anchor, outer_w, outer_h);
+    n.surface.resize(w, h, dpi);
+    n.ui.set_text(notes_text().into());
+    n.surface.pump();
+    unsafe {
+        let _ = SetWindowPos(
+            n.surface.hwnd,
+            HWND_TOP,
+            x,
+            y,
+            outer_w,
+            outer_h,
+            SWP_SHOWWINDOW,
+        );
+    }
+    activate(n.surface.hwnd);
+    n.ui.invoke_focus_note();
+    n.surface.pump();
+    n.surface.paint_now();
+}
+
+/// Close the notes window. The text is saved as it is typed.
+pub fn hide_notes() {
+    if let Some(n) = current_notes() {
+        n.surface.hide();
+    }
+    crate::host::request_pump();
+}
+
+unsafe extern "system" fn notes_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let Some(n) = current_notes() else {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    };
+    let surface = &n.surface;
+    match msg {
+        WM_PAINT => {
+            surface.blit();
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_SIZE => {
+            let w = (lparam.0 & 0xFFFF) as i32;
+            let h = ((lparam.0 >> 16) & 0xFFFF) as i32;
+            surface.resize(w, h, surface.dpi());
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            hide_notes();
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            surface.pump();
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let (x, y) = mouse_pos(lparam);
+            surface.pointer_moved(x, y);
+            LRESULT(0)
+        }
+        WM_CHAR => {
+            if let Some(ch) = char::from_u32(wparam.0 as u32) {
+                if !ch.is_control() {
+                    surface.key_pressed(ch.to_string());
+                }
+            }
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            let vk = wparam.0 as u32;
+            if vk == VK_RETURN.0 as u32 {
+                surface.key_pressed("\n".to_string());
+            } else if let Some(key) = special_key(vk) {
+                surface.key_pressed(key);
+            }
+            LRESULT(0)
+        }
+        WM_KEYUP => {
+            let vk = wparam.0 as u32;
+            if let Some(key) = special_key(vk) {
+                surface.key_released(key);
+            }
+            LRESULT(0)
+        }
+        WM_SETFOCUS => {
+            surface.active(true);
+            n.ui.invoke_focus_note();
+            LRESULT(0)
+        }
+        WM_KILLFOCUS => {
+            surface.active(false);
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let (x, y) = mouse_pos(lparam);
+            SetCapture(hwnd);
+            surface.pointer_button(x, y, PointerEventButton::Left, true);
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = mouse_pos(lparam);
+            surface.pointer_button(x, y, PointerEventButton::Left, false);
+            surface.release_capture();
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+// ----------------------------------------------------------- stopwatch ---
+
+fn fmt_sw(ms: u64) -> String {
+    let tenths = (ms / 100) % 10;
+    let total = ms / 1000;
+    let h = total / 3600;
+    let m = (total % 3600) / 60;
+    let s = total % 60;
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}.{tenths}")
+    } else {
+        format!("{m:02}:{s:02}.{tenths}")
+    }
+}
+
+fn fmt_timer(ms: u64) -> String {
+    let total = ms.div_ceil(1000);
+    let h = total / 3600;
+    let m = (total % 3600) / 60;
+    let s = total % 60;
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m:02}:{s:02}")
+    }
+}
+
+fn fmt_bar(ms: u64) -> String {
+    let total = ms / 1000;
+    let h = total / 3600;
+    let m = (total % 3600) / 60;
+    let s = total % 60;
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m:02}:{s:02}")
+    }
+}
+
+fn sw_ms(s: &StopwatchPanel) -> u64 {
+    s.sw_base.get()
+        + s.sw_started
+            .get()
+            .map(|t| t.elapsed().as_millis() as u64)
+            .unwrap_or(0)
+}
+
+fn timer_left_now(s: &StopwatchPanel) -> u64 {
+    match s.timer_end.get() {
+        Some(end) => end
+            .checked_duration_since(std::time::Instant::now())
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0),
+        None => s.timer_left.get(),
+    }
+}
+
+fn sync_stopwatch_tick(s: &StopwatchPanel) {
+    let active = s.sw_running.get() || s.timer_running.get();
+    unsafe {
+        if active {
+            SetTimer(s.surface.hwnd, TIMER_STOPWATCH_TICK, 50, None);
+        } else {
+            let _ = KillTimer(s.surface.hwnd, TIMER_STOPWATCH_TICK);
+        }
+    }
+}
+
+fn refresh_stopwatch(s: &StopwatchPanel) {
+    s.ui.set_sw_time(fmt_sw(sw_ms(s)).into());
+    s.ui.set_sw_running(s.sw_running.get());
+    s.ui.set_timer_time(fmt_timer(timer_left_now(s)).into());
+    s.ui.set_timer_running(s.timer_running.get());
+    if s.surface.visible() {
+        s.surface.pump();
+        s.surface.paint_now();
+    }
+}
+
+fn tick_stopwatch() {
+    let Some(s) = current_stopwatch() else {
+        return;
+    };
+    if s.timer_running.get() && timer_left_now(&s) == 0 {
+        s.timer_running.set(false);
+        s.timer_end.set(None);
+        s.timer_left.set(0);
+        sync_stopwatch_tick(&s);
+        timer_finished();
+    }
+    refresh_stopwatch(&s);
+    crate::host::request_pump();
+}
+
+/// Tell the user that the countdown timer is done, in a message box like
+/// the alarm notice of the clock module.
+fn timer_finished() {
+    notice("Desktailor timer", "The timer has finished.");
+}
+
+/// Show a message box on its own thread, then force that box to the front and
+/// keep it above other windows, even if the user clicks another window as it
+/// appears. Used by the timer and the alarm.
+pub fn notice(title: &str, text: &str) {
+    let text: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let title_w: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    let title_find = title_w.clone();
+    std::thread::spawn(move || unsafe {
+        use windows::core::PCWSTR;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            MessageBoxW, MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND, MB_TOPMOST,
+        };
+        MessageBoxW(
+            None,
+            PCWSTR(text.as_ptr()),
+            PCWSTR(title_w.as_ptr()),
+            MB_OK | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND,
+        );
+    });
+    // A click on another window while the box is being made can put it behind.
+    // Find the dialog once it exists and put it back on top.
+    std::thread::spawn(move || unsafe {
+        use windows::core::PCWSTR;
+        let title_ptr = PCWSTR(title_find.as_ptr());
+        for _ in 0..40 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let Ok(hwnd) = FindWindowW(w!("#32770"), title_ptr) else {
+                continue;
+            };
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            );
+            activate(hwnd);
+            break;
+        }
+    });
+}
+
+fn toggle_stopwatch() {
+    let Some(s) = current_stopwatch() else {
+        return;
+    };
+    if s.sw_running.get() {
+        let base = sw_ms(&s);
+        s.sw_base.set(base);
+        s.sw_started.set(None);
+        s.sw_running.set(false);
+    } else {
+        s.sw_started.set(Some(std::time::Instant::now()));
+        s.sw_running.set(true);
+    }
+    sync_stopwatch_tick(&s);
+    refresh_stopwatch(&s);
+    crate::host::request_pump();
+}
+
+fn reset_stopwatch() {
+    let Some(s) = current_stopwatch() else {
+        return;
+    };
+    s.sw_base.set(0);
+    s.sw_started.set(None);
+    s.sw_running.set(false);
+    sync_stopwatch_tick(&s);
+    refresh_stopwatch(&s);
+    crate::host::request_pump();
+}
+
+fn start_timer(text: slint::SharedString) {
+    let Some(s) = current_stopwatch() else {
+        return;
+    };
+    let minutes: u64 = text.trim().parse().unwrap_or(0);
+    if minutes == 0 || minutes > 999 {
+        return;
+    }
+    let ms = minutes * 60_000;
+    s.timer_left.set(ms);
+    s.timer_end.set(Some(
+        std::time::Instant::now() + std::time::Duration::from_millis(ms),
+    ));
+    s.timer_running.set(true);
+    sync_stopwatch_tick(&s);
+    refresh_stopwatch(&s);
+    crate::host::request_pump();
+}
+
+fn stop_timer() {
+    let Some(s) = current_stopwatch() else {
+        return;
+    };
+    if s.timer_running.get() {
+        let left = timer_left_now(&s);
+        s.timer_left.set(left);
+        s.timer_end.set(None);
+        s.timer_running.set(false);
+    }
+    sync_stopwatch_tick(&s);
+    refresh_stopwatch(&s);
+    crate::host::request_pump();
+}
+
+fn reset_timer() {
+    let Some(s) = current_stopwatch() else {
+        return;
+    };
+    s.timer_left.set(0);
+    s.timer_end.set(None);
+    s.timer_running.set(false);
+    sync_stopwatch_tick(&s);
+    refresh_stopwatch(&s);
+    crate::host::request_pump();
+}
+
+/// What the bar module shows: the stopwatch if it is not zero, else the timer.
+pub fn stopwatch_bar() -> (String, bool) {
+    let Some(s) = current_stopwatch() else {
+        return ("0:00".to_string(), false);
+    };
+    let sw = sw_ms(&s);
+    if sw > 0 || s.sw_running.get() {
+        return (fmt_bar(sw), s.sw_running.get());
+    }
+    let left = timer_left_now(&s);
+    if left > 0 || s.timer_running.get() {
+        return (fmt_bar(left), s.timer_running.get());
+    }
+    ("0:00".to_string(), false)
+}
+
+/// True while the stopwatch window is on screen.
+pub fn stopwatch_open() -> bool {
+    match current_stopwatch() {
+        Some(s) => s.surface.visible(),
+        None => false,
+    }
+}
+
+pub fn open_stopwatch(offset: i32, length: i32) {
+    let Some(s) = current_stopwatch() else {
+        return;
+    };
+    if s.surface.visible() {
+        unsafe {
+            let _ = SetForegroundWindow(s.surface.hwnd);
+        }
+        return;
+    }
+    close_panels(&[Panel::Stopwatch]);
+    let dpi = s.surface.dpi();
+    let scale = dpi as f32 / 96.0;
+    let w = (STOPWATCH_W as f32 * scale).round() as i32;
+    let h = (STOPWATCH_H as f32 * scale).round() as i32;
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: w,
+        bottom: h,
+    };
+    unsafe {
+        let _ = AdjustWindowRectExForDpi(
+            &mut rc,
+            CALENDAR_STYLE,
+            BOOL(0),
+            CALENDAR_EX_STYLE,
+            dpi as u32,
+        );
+    }
+    let outer_w = rc.right - rc.left;
+    let outer_h = rc.bottom - rc.top;
+    let anchor = offset + length / 2 - outer_w / 2;
+    let (x, y) = place(anchor, outer_w, outer_h);
+    s.surface.resize(w, h, dpi);
+    refresh_stopwatch(&s);
+    s.surface.pump();
+    unsafe {
+        let _ = SetWindowPos(
+            s.surface.hwnd,
+            HWND_TOP,
+            x,
+            y,
+            outer_w,
+            outer_h,
+            SWP_SHOWWINDOW,
+        );
+    }
+    activate(s.surface.hwnd);
+    s.ui.invoke_select_timer_input();
+    s.surface.pump();
+    s.surface.paint_now();
+}
+
+pub fn hide_stopwatch() {
+    if let Some(s) = current_stopwatch() {
+        s.surface.hide();
+    }
+    crate::host::request_pump();
+}
+
+unsafe extern "system" fn stopwatch_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let Some(s) = current_stopwatch() else {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    };
+    let surface = &s.surface;
+    match msg {
+        WM_PAINT => {
+            surface.blit();
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_SIZE => {
+            let w = (lparam.0 & 0xFFFF) as i32;
+            let h = ((lparam.0 >> 16) & 0xFFFF) as i32;
+            surface.resize(w, h, surface.dpi());
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            hide_stopwatch();
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            if wparam.0 == TIMER_STOPWATCH_TICK {
+                tick_stopwatch();
+            } else {
+                surface.pump();
+            }
+            LRESULT(0)
+        }
+        WM_CHAR => {
+            if let Some(ch) = char::from_u32(wparam.0 as u32) {
+                if !ch.is_control() {
+                    surface.key_pressed(ch.to_string());
+                }
+            }
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            let vk = wparam.0 as u32;
+            if let Some(key) = special_key(vk) {
+                surface.key_pressed(key);
+            }
+            LRESULT(0)
+        }
+        WM_KEYUP => {
+            let vk = wparam.0 as u32;
+            if let Some(key) = special_key(vk) {
+                surface.key_released(key);
+            }
+            LRESULT(0)
+        }
+        WM_SETFOCUS => {
+            surface.active(true);
+            s.ui.invoke_focus_timer_input();
+            LRESULT(0)
+        }
+        WM_KILLFOCUS => {
+            surface.active(false);
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let (x, y) = mouse_pos(lparam);
+            surface.pointer_moved(x, y);
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
@@ -4621,7 +6878,7 @@ fn open_page(uri: &str) {
 fn power(action: crate::power::Power) {
     hide_system();
     if let Err(e) = crate::power::run(action) {
-        eprintln!("power: {e}");
+        crate::warn!("power: {e}");
     }
 }
 
@@ -4900,7 +7157,7 @@ fn monitor_layout(
         rows,
         cpus,
         core_title_y,
-        height: y + MONITOR_PAD,
+        height: y + MONITOR_PAD + MONITOR_BUTTON,
     }
 }
 
@@ -4926,6 +7183,12 @@ pub fn show_monitor(
     m.ui.set_rows(ModelRc::new(slint::VecModel::from(layout.rows)));
     m.ui.set_cpus(ModelRc::new(slint::VecModel::from(layout.cpus)));
     m.ui.set_core_title_y(layout.core_title_y);
+    m.ui.on_task_manager(|| {
+        if let Err(e) = std::process::Command::new("taskmgr.exe").spawn() {
+            crate::warn!("monitor: could not open Task Manager: {e}");
+        }
+        hide_monitor();
+    });
     m.surface.resize(w, h, m.surface.dpi());
     m.outside.set(0);
     m.bar.set(bar);
@@ -5043,6 +7306,18 @@ unsafe extern "system" fn monitor_wnd_proc(
         WM_MOUSEMOVE => {
             let (x, y) = mouse_pos(lparam);
             surface.pointer_moved(x, y);
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let (x, y) = mouse_pos(lparam);
+            SetCapture(hwnd);
+            surface.pointer_button(x, y, PointerEventButton::Left, true);
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = mouse_pos(lparam);
+            surface.pointer_button(x, y, PointerEventButton::Left, false);
+            surface.release_capture();
             LRESULT(0)
         }
         WM_RBUTTONDOWN => {
@@ -5378,6 +7653,119 @@ fn bar_spot(anchor: i32, size: i32, dpi: i32) -> RECT {
     }
 }
 
+/// Path of the program that owns a window, for the volume mixer search.
+fn window_program_path(hwnd: HWND) -> Option<String> {
+    unsafe {
+        use windows::core::PWSTR;
+        use windows::Win32::System::Threading::{
+            OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+            PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 {
+            return None;
+        }
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+        .is_ok();
+        let _ = CloseHandle(process);
+        if !ok || len == 0 {
+            return None;
+        }
+        Some(String::from_utf16_lossy(
+            &buf[..(len as usize).min(buf.len())],
+        ))
+    }
+}
+
+unsafe extern "system" fn enum_sndvol(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let found = &mut *(lparam.0 as *mut Option<HWND>);
+    if !IsWindowVisible(hwnd).as_bool() {
+        return TRUE;
+    }
+    if let Some(path) = window_program_path(hwnd) {
+        let is_mixer = std::path::Path::new(&path)
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("sndvol.exe"));
+        if is_mixer {
+            *found = Some(hwnd);
+            return BOOL(0);
+        }
+    }
+    TRUE
+}
+
+/// Open the Windows volume mixer near the volume module at `anchor` (device
+/// pixels along the bar's main axis). Windows puts it near the top-left on its
+/// own; start it near the module and move it once its window is up.
+pub fn open_mixer(anchor: i32) {
+    let bar = crate::bar_rect();
+    let edge = crate::bar_edge();
+    let mon = crate::monitor_rect();
+    let dpi = (unsafe { GetDpiForWindow(crate::host::panel_hwnd()) } as i32).max(96);
+    let scale = dpi as f32 / 96.0;
+    let guess_w = (360.0 * scale).round() as i32;
+    let guess_h = (560.0 * scale).round() as i32;
+    let (gx, gy) = match bar {
+        Some(bar) => place_in(bar, edge, mon, anchor - guess_w / 2, guess_w, guess_h),
+        None => (
+            mon.left + ((mon.right - mon.left) - guess_w) / 2,
+            mon.top + ((mon.bottom - mon.top) - guess_h) / 2,
+        ),
+    };
+    let coord = (((gy as u16 as u32) << 16) | (gx as u16 as u32)) as i32;
+    let mut cmd = std::process::Command::new("sndvol.exe");
+    cmd.arg("-t").arg(coord.to_string());
+    if let Err(e) = cmd.spawn() {
+        crate::warn!("volume: could not open the mixer: {e}");
+        return;
+    }
+    let Some(bar) = bar else {
+        return;
+    };
+    // The window takes a moment to appear. Find it, then put it beside the
+    // module, clear of the bar, so its place does not depend on Windows'
+    // memory of where it was last.
+    std::thread::spawn(move || {
+        for _ in 0..60 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let mut found: Option<HWND> = None;
+            unsafe {
+                let _ = EnumWindows(
+                    Some(enum_sndvol),
+                    LPARAM(&mut found as *mut Option<HWND> as isize),
+                );
+            }
+            let Some(hwnd) = found else {
+                continue;
+            };
+            let mut rc = RECT::default();
+            if unsafe { GetWindowRect(hwnd, &mut rc) }.is_err() {
+                continue;
+            }
+            let w = rc.right - rc.left;
+            let h = rc.bottom - rc.top;
+            if w <= 0 || h <= 0 {
+                continue;
+            }
+            let (x, y) = place_in(bar, edge, mon, anchor - w / 2, w, h);
+            unsafe {
+                let _ = SetWindowPos(hwnd, HWND_TOP, x, y, 0, 0, SWP_NOSIZE | SWP_SHOWWINDOW);
+                activate(hwnd);
+            }
+            break;
+        }
+    });
+}
+
 /// Show the list at `width` x `height` device pixels, next to the launcher
 /// button at `anchor` (device pixels along the bar's main axis).
 pub fn show(anchor: i32, width: i32, height: i32) {
@@ -5482,10 +7870,19 @@ pub fn hide_menu() {
 
 /// Fill the list before showing it. `apps` is shared with the caller, which
 /// fills in icons row by row as they load.
-pub fn set_items(pinned: Vec<AppItem>, apps: slint::ModelRc<AppItem>) {
+pub fn set_items(pinned: Vec<AppItem>, recent: Vec<AppItem>, apps: slint::ModelRc<AppItem>) {
     if let Some(p) = current() {
         p.ui.set_pinned(slint::ModelRc::new(slint::VecModel::from(pinned)));
+        p.ui.set_recent(slint::ModelRc::new(slint::VecModel::from(recent)));
         p.ui.set_apps(apps);
+    }
+}
+
+/// Put the open pinned folder in the popup, or clear it with an empty title.
+pub fn set_folder(title: String, apps: Vec<AppItem>) {
+    if let Some(p) = current() {
+        p.ui.set_folder_title(title.into());
+        p.ui.set_folder_apps(slint::ModelRc::new(slint::VecModel::from(apps)));
     }
 }
 
@@ -5820,6 +8217,24 @@ impl Surface {
         LogicalPosition::new(x as f32 / s, y as f32 / s)
     }
 
+    /// Ask Windows for a mouse-leave message when the pointer leaves the
+    /// window. Every overlay window that tracks hover calls this on each move.
+    unsafe fn track_leave(&self) {
+        let mut track = TRACKMOUSEEVENT {
+            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+            dwFlags: TME_LEAVE,
+            hwndTrack: self.hwnd,
+            dwHoverTime: 0,
+        };
+        let _ = TrackMouseEvent(&mut track);
+    }
+
+    /// Tell the UI the pointer left the window and draw any hover change.
+    fn pointer_exited(&self) {
+        self.window.dispatch_event(WindowEvent::PointerExited);
+        self.pump();
+    }
+
     fn pointer_moved(&self, x: i32, y: i32) {
         self.window.dispatch_event(WindowEvent::PointerMoved {
             position: self.logical(x, y),
@@ -5921,13 +8336,7 @@ unsafe extern "system" fn popup_wnd_proc(
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
-            let mut track = TRACKMOUSEEVENT {
-                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                dwFlags: TME_LEAVE,
-                hwndTrack: hwnd,
-                dwHoverTime: 0,
-            };
-            let _ = TrackMouseEvent(&mut track);
+            surface.track_leave();
             let (x, y) = mouse_pos(lparam);
             surface.pointer_moved(x, y);
             LRESULT(0)

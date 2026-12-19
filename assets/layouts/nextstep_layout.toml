@@ -1,0 +1,83 @@
+# NeXTSTEP: a gray menu bar at the top with the workspace menu, and a
+# vertical dock on the right with the open apps.
+[titlebar]
+enabled = true
+skin = "nextstep"
+
+[[bar]]
+
+[bar.panel]
+name = "Menu bar"
+edge = "top"
+mode = "full"
+thickness = 28
+padding = 6
+spacing = 6
+background = "#D4D4D4"
+text_color = "#000000"
+font = "Arial"
+hide_native_taskbar = "full"
+
+[[bar.layout.start]]
+module = "launcher"
+size = 130
+
+[[bar.layout.center]]
+module = "title"
+size = "fill"
+
+[[bar.layout.end]]
+module = "tray"
+size = 100
+
+[[bar.layout.end]]
+module = "volume"
+size = 46
+
+[[bar.layout.end]]
+module = "clock"
+size = 130
+
+[[bar.layout.end]]
+module = "system"
+size = 30
+
+[bar.launcher]
+label = "Workspace"
+icon = "grid"
+
+[bar.clock]
+format = "12h"
+date = "beside"
+
+[bar.tray]
+style = "flat"
+
+[bar.volume]
+style = "flat"
+
+[bar.system]
+style = "flat"
+
+[[bar]]
+
+[bar.panel]
+name = "Dock"
+edge = "right"
+mode = "dock"
+thickness = 56
+dock_margin = 8
+padding = 8
+spacing = 6
+background = "#D4D4D4"
+text_color = "#000000"
+font = "Arial"
+hide_native_taskbar = "full"
+
+[[bar.layout.center]]
+module = "tasks"
+size = "fill"
+
+[bar.tasks]
+text = "never"
+preview = "tooltip"

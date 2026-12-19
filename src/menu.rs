@@ -48,6 +48,18 @@ enum Action {
     WeatherPlace(String),
     /// Sign out, sleep, restart, shut down or lock.
     Power(crate::power::Power),
+    /// Open the Recycle Bin.
+    RecycleOpen,
+    /// Empty the Recycle Bin.
+    RecycleEmpty,
+    /// Wallpaper: next, previous or a random picture in the slideshow folder.
+    WallpaperNext,
+    WallpaperPrev,
+    WallpaperRandom,
+    /// Open the settings window on the wallpaper page.
+    WallpaperSettings,
+    /// Open the slideshow folder in Explorer.
+    WallpaperOpenFolder,
 }
 
 /// The button the menu belongs to.
@@ -241,15 +253,91 @@ fn run(action: Action) {
         Action::WeatherSettings => crate::popup::show_module_page("weather"),
         Action::WeatherPlace(city) => {
             if let Err(e) = crate::popup::use_weather_place(&city) {
-                eprintln!("menu: could not change the weather place: {e}");
+                crate::warn!("menu: could not change the weather place: {e}");
             }
         }
         Action::Power(action) => {
             if let Err(e) = crate::power::run(action) {
-                eprintln!("power: {e}");
+                crate::warn!("power: {e}");
             }
         }
+        Action::RecycleOpen => crate::modules::recycle::open_bin(),
+        Action::RecycleEmpty => crate::modules::recycle::empty_bin(),
+        Action::WallpaperNext => crate::modules::wallpaper::menu_next(),
+        Action::WallpaperPrev => crate::modules::wallpaper::menu_prev(),
+        Action::WallpaperRandom => crate::modules::wallpaper::menu_random(),
+        Action::WallpaperSettings => crate::popup::show_module_page("wallpaper"),
+        Action::WallpaperOpenFolder => crate::modules::wallpaper::open_folder(),
     }
+}
+
+/// Show the wallpaper menu at the cursor: next, previous, random, the settings
+/// page, and the slideshow folder when one is set.
+pub fn show_wallpaper() {
+    let cfg = crate::config::file_config().wallpaper;
+    let folder = cfg.folder;
+    let mut entries = vec![
+        MenuEntry {
+            label: "Wallpaper".into(),
+            kind: 1,
+        },
+        MenuEntry {
+            label: "".into(),
+            kind: 2,
+        },
+    ];
+    let mut actions = vec![None, None];
+    // Next, previous and random move through the slideshow folder, so they
+    // show only in Slideshow mode.
+    if cfg.mode == crate::config::WallpaperMode::Slideshow {
+        entries.extend([
+            MenuEntry {
+                label: "Next wallpaper".into(),
+                kind: 0,
+            },
+            MenuEntry {
+                label: "Previous wallpaper".into(),
+                kind: 0,
+            },
+            MenuEntry {
+                label: "Random wallpaper".into(),
+                kind: 0,
+            },
+            MenuEntry {
+                label: "".into(),
+                kind: 2,
+            },
+        ]);
+        actions.extend([
+            Some(Action::WallpaperNext),
+            Some(Action::WallpaperPrev),
+            Some(Action::WallpaperRandom),
+            None,
+        ]);
+    }
+    entries.push(MenuEntry {
+        label: "Wallpaper settings...".into(),
+        kind: 0,
+    });
+    actions.push(Some(Action::WallpaperSettings));
+    if !folder.trim().is_empty() {
+        entries.push(MenuEntry {
+            label: "".into(),
+            kind: 2,
+        });
+        entries.push(MenuEntry {
+            label: "Open picture folder".into(),
+            kind: 0,
+        });
+        actions.push(None);
+        actions.push(Some(Action::WallpaperOpenFolder));
+    }
+    MENU_BAR.with(|b| b.set(crate::active_bar()));
+    let scale = dpi() as f32 / 96.0;
+    let width = (WIDTH_LOGICAL as f32 * scale) as i32;
+    let height = ((entries.len() as i32 * ROW_LOGICAL + PAD_LOGICAL) as f32 * scale) as i32;
+    ACTIONS.with(|a| *a.borrow_mut() = actions);
+    crate::popup::show_menu(entries, width, height);
 }
 
 /// The power menu of the launcher: sign out, sleep, restart, shut down and
@@ -293,6 +381,41 @@ pub fn show_power() {
         Some(Action::Power(crate::power::Power::Restart)),
         Some(Action::Power(crate::power::Power::ShutDown)),
         Some(Action::Power(crate::power::Power::Lock)),
+    ];
+    MENU_BAR.with(|b| b.set(crate::active_bar()));
+
+    let scale = dpi() as f32 / 96.0;
+    let width = (WIDTH_LOGICAL as f32 * scale) as i32;
+    let height = ((entries.len() as i32 * ROW_LOGICAL + PAD_LOGICAL) as f32 * scale) as i32;
+    ACTIONS.with(|a| *a.borrow_mut() = actions);
+    crate::popup::show_menu(entries, width, height);
+}
+
+/// Show the Recycle Bin menu at the cursor: Open or Empty.
+pub fn show_recycle() {
+    let entries = vec![
+        MenuEntry {
+            label: "Recycle bin".into(),
+            kind: 1,
+        },
+        MenuEntry {
+            label: "".into(),
+            kind: 2,
+        },
+        MenuEntry {
+            label: "Open".into(),
+            kind: 0,
+        },
+        MenuEntry {
+            label: "Empty".into(),
+            kind: 0,
+        },
+    ];
+    let actions = vec![
+        None,
+        None,
+        Some(Action::RecycleOpen),
+        Some(Action::RecycleEmpty),
     ];
     MENU_BAR.with(|b| b.set(crate::active_bar()));
 
@@ -400,7 +523,7 @@ fn set_pinned(section: &str, command: &str, pin: bool) {
         config::set_launcher_list(&path, "pinned", &list)
     };
     if let Err(e) = saved {
-        eprintln!("could not save pinned apps: {e}");
+        crate::warn!("could not save pinned apps: {e}");
         return;
     }
     // Do not wait for the config watcher: the bar and the settings window

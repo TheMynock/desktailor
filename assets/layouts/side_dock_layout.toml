@@ -1,0 +1,53 @@
+# A vertical dock on the left edge: launcher at the top, open windows in
+# the middle, clock and tray at the bottom.
+[titlebar]
+enabled = true
+skin = "slate"
+
+[[bar]]
+
+[bar.panel]
+name = "Side Dock"
+edge = "left"
+mode = "dock"
+thickness = 56
+dock_margin = 8
+padding = 6
+spacing = 6
+background = "#20242A"
+text_color = "#FFFFFF"
+font = "Segoe UI"
+radius = 10
+hide_native_taskbar = "full"
+
+[[bar.layout.start]]
+module = "launcher"
+size = 44
+
+[[bar.layout.center]]
+module = "tasks"
+size = "fill"
+
+[[bar.layout.end]]
+module = "tray"
+size = 48
+
+[[bar.layout.end]]
+module = "volume"
+size = 44
+
+[[bar.layout.end]]
+module = "clock"
+size = 72
+
+[[bar.layout.end]]
+module = "system"
+size = 36
+
+[bar.tasks]
+text = "never"
+preview = "tooltip"
+
+[bar.clock]
+format = "12h"
+date = "off"

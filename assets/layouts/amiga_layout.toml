@@ -1,0 +1,64 @@
+# Amiga Workbench: a blue screen bar at the top with white text, and the
+# blue and orange Workbench gadgets on windows.
+[titlebar]
+enabled = true
+skin = "amiga"
+
+[[bar]]
+
+[bar.panel]
+name = "Workbench"
+edge = "top"
+mode = "full"
+thickness = 26
+padding = 6
+spacing = 6
+background = "#0055AA"
+text_color = "#FFFFFF"
+font = "Arial"
+hide_native_taskbar = "full"
+
+[[bar.layout.start]]
+module = "launcher"
+size = 110
+
+[[bar.layout.center]]
+module = "tasks"
+size = "fill"
+
+[[bar.layout.end]]
+module = "tray"
+size = 100
+
+[[bar.layout.end]]
+module = "volume"
+size = 46
+
+[[bar.layout.end]]
+module = "clock"
+size = 90
+
+[[bar.layout.end]]
+module = "system"
+size = 30
+
+[bar.launcher]
+label = "Workbench"
+icon = "grid"
+
+[bar.tasks]
+text = "running"
+preview = "tooltip"
+
+[bar.clock]
+format = "12h"
+date = "off"
+
+[bar.tray]
+style = "flat"
+
+[bar.volume]
+style = "flat"
+
+[bar.system]
+style = "flat"

@@ -1,0 +1,53 @@
+# Work Mode: a slim dark bar at the top with only the launcher, the open
+# windows with their titles, the system monitor, the clock and the gear.
+[titlebar]
+enabled = true
+skin = "slate"
+
+[[bar]]
+
+[bar.panel]
+name = "Work Bar"
+edge = "top"
+mode = "full"
+thickness = 36
+padding = 6
+spacing = 6
+background = "#20252B"
+text_color = "#FFFFFF"
+font = "Segoe UI"
+hide_native_taskbar = "full"
+
+[[bar.layout.start]]
+module = "launcher"
+size = 44
+
+[[bar.layout.center]]
+module = "tasks"
+size = "fill"
+
+[[bar.layout.end]]
+module = "monitor"
+size = 170
+
+[[bar.layout.end]]
+module = "clock"
+size = 90
+
+[[bar.layout.end]]
+module = "system"
+size = 34
+
+[bar.tasks]
+text = "running"
+preview = "tooltip"
+
+[bar.clock]
+format = "12h"
+date = "below"
+
+[bar.monitor]
+cpu = true
+memory = true
+network = true
+battery = true

@@ -11,13 +11,15 @@ use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 
 use windows::core::{w, PWSTR};
-use windows::Win32::Foundation::{BOOL, COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{BOOL, COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmRegisterThumbnail, DwmUnregisterThumbnail, DwmUpdateThumbnailProperties,
     DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION,
     DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE,
 };
-use windows::Win32::Graphics::Gdi::CreateSolidBrush;
+use windows::Win32::Graphics::Gdi::{
+    CreateSolidBrush, GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{
     InitCommonControlsEx, ICC_BAR_CLASSES, INITCOMMONCONTROLSEX, TTF_ABSOLUTE, TTF_TRACK,
@@ -464,7 +466,24 @@ fn position(edge: Edge, bar: Option<RECT>, item: Item, w: i32, h: i32) -> (i32, 
 /// Top left corner of a tip just above the item (or below it when there is no
 /// room above), centred on the item and kept inside the monitor.
 fn position_near(item: Item, w: i32, h: i32) -> (i32, i32) {
-    let mon = crate::monitor_rect();
+    // The item can be on another screen than the bar, for example a settings
+    // window. Keep the tip on the screen that holds the item.
+    let point = POINT {
+        x: item.x + item.width / 2,
+        y: item.y + item.height / 2,
+    };
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let mon = unsafe {
+        let screen = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
+        if GetMonitorInfoW(screen, &mut info).as_bool() {
+            info.rcMonitor
+        } else {
+            crate::monitor_rect()
+        }
+    };
     let cx = item.x + item.width / 2;
     let mut y = item.y - h - GAP;
     if y < mon.top + EDGE {
@@ -534,7 +553,7 @@ fn ensure(tip: &mut Option<Tip>) -> &mut Option<Tip> {
         )
     };
     if added.0 == 0 {
-        eprintln!("tooltip: the system refused the tool");
+        crate::warn!("tooltip: the system refused the tool");
         unsafe {
             let _ = DestroyWindow(window);
         }

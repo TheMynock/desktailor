@@ -21,11 +21,12 @@ use lofty::prelude::*;
 use lofty::read_from_path;
 use rodio::source::SeekError;
 use rodio::{ChannelCount, Decoder, MixerDeviceSink, Player, SampleRate, Source};
+use serde::{Deserialize, Serialize};
 
 /// One song of the playlist. The title, artist and album come from the file's
 /// tags when it has them. Without an album tag, the song's folder is its
 /// album.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Track {
     pub path: PathBuf,
     pub title: String,
@@ -141,6 +142,29 @@ impl View {
     }
 }
 
+/// A song that could not play, for the error dialog.
+#[derive(Clone, Debug)]
+pub struct Failure {
+    pub index: usize,
+    pub title: String,
+    pub path: PathBuf,
+    /// Why the song could not play, as a sentence.
+    pub reason: String,
+    /// Changes with each new failure.
+    pub id: u64,
+}
+
+/// What the user chose in the error dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FailAction {
+    /// Try the next song that can play.
+    Skip,
+    /// Remove the song from the playlist, then try the next that can play.
+    Remove,
+    /// Stop playback.
+    Stop,
+}
+
 /// The cover picture in a song's tags, as the file stores it.
 fn tag_cover(path: &Path) -> Option<Vec<u8>> {
     let file = read_from_path(path).ok()?;
@@ -219,6 +243,45 @@ fn saved_path() -> PathBuf {
     crate::config::config_dir().join("playlist.m3u")
 }
 
+/// The file that keeps the playlist with each song's title, artist and album,
+/// so the list shows at once on the next start.
+fn cache_path() -> PathBuf {
+    crate::config::config_dir().join("playlist.cache")
+}
+
+/// Read the saved playlist from the cache file.
+fn load_cache() -> Option<Vec<Track>> {
+    let bytes = std::fs::read(cache_path()).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// Write the saved playlist to the cache file.
+fn write_cache(tracks: &[Track]) -> Result<(), String> {
+    let bytes = serde_json::to_vec(tracks).map_err(|e| e.to_string())?;
+    std::fs::write(cache_path(), bytes).map_err(|e| e.to_string())
+}
+
+/// Write the playlist files now. Runs on the saver thread or at exit.
+/// Both files are written even when one fails, so a failure in the `.m3u`
+/// file does not keep the cache from the next start.
+fn save_files(tracks: &[Track]) -> Result<(), String> {
+    let path = saved_path();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let m3u = std::fs::write(&path, to_m3u(tracks)).map_err(|e| format!("{}: {e}", path.display()));
+    let cache = write_cache(tracks);
+    match (m3u, cache) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(e), Ok(())) | (Ok(()), Err(e)) => Err(e),
+        (Err(a), Err(b)) => Err(format!("{a}; {b}")),
+    }
+}
+
+/// A list sent to the saver thread. The sender of the optional channel waits
+/// until the list is on disk.
+type SaveJob = (Vec<Track>, Option<Sender<()>>);
+
 /// Save the playlist in the background, so the bar does not stop while a
 /// long list is written. Only the newest list waits to be saved.
 fn write_default(state: &State) {
@@ -226,29 +289,65 @@ fn write_default(state: &State) {
     SAVER.with(|slot| {
         let mut slot = slot.borrow_mut();
         if slot.is_none() {
-            let (tx, rx) = mpsc::channel::<Vec<Track>>();
+            let (tx, rx) = mpsc::channel::<SaveJob>();
             std::thread::spawn(move || {
-                while let Ok(mut tracks) = rx.recv() {
-                    while let Ok(newer) = rx.try_recv() {
+                while let Ok((mut tracks, mut ack)) = rx.recv() {
+                    while let Ok((newer, newer_ack)) = rx.try_recv() {
                         tracks = newer;
+                        if newer_ack.is_some() {
+                            ack = newer_ack;
+                        }
                     }
-                    let path = saved_path();
-                    if let Some(dir) = path.parent() {
-                        let _ = std::fs::create_dir_all(dir);
+                    if let Err(e) = save_files(&tracks) {
+                        crate::warn!("media: cannot save the playlist: {e}");
                     }
-                    if let Err(e) = std::fs::write(&path, to_m3u(&tracks)) {
-                        eprintln!("media: cannot save the playlist: {e}");
+                    if let Some(ack) = ack {
+                        let _ = ack.send(());
                     }
                 }
             });
             *slot = Some(tx);
         }
         if let Some(tx) = slot.as_ref() {
-            if tx.send(tracks).is_err() {
-                eprintln!("media: the playlist saver stopped");
+            if tx.send((tracks, None)).is_err() {
+                crate::warn!("media: the playlist saver stopped");
             }
         }
     });
+}
+
+/// Write the playlist to disk now, and wait for it. Called when the program
+/// closes, so the last list survives a quick exit.
+pub fn flush() {
+    let tracks = STATE.try_with(|s| {
+        let st = s.borrow();
+        if !st.loaded {
+            return None;
+        }
+        Some(st.playlist.clone())
+    });
+    let Ok(Some(tracks)) = tracks else {
+        return;
+    };
+    let waited = SAVER
+        .try_with(|slot| {
+            let slot = slot.borrow();
+            let Some(tx) = slot.as_ref() else {
+                return false;
+            };
+            let (ack_tx, ack_rx) = mpsc::channel::<()>();
+            if tx.send((tracks.clone(), Some(ack_tx))).is_err() {
+                return false;
+            }
+            ack_rx.recv_timeout(Duration::from_secs(3)).is_ok()
+        })
+        .unwrap_or(false);
+    if !waited {
+        // No saver thread, or it did not finish: write here.
+        if let Err(e) = save_files(&tracks) {
+            crate::warn!("media: cannot save the playlist: {e}");
+        }
+    }
 }
 
 /// Save the playlist as an `.m3u` file. Returns how many songs it has.
@@ -428,7 +527,7 @@ fn save_shuffle(on: bool) {
         let _ = std::fs::create_dir_all(dir);
     }
     if let Err(e) = std::fs::write(&path, if on { "1" } else { "0" }) {
-        eprintln!("media: cannot save the shuffle mode: {e}");
+        crate::warn!("media: cannot save the shuffle mode: {e}");
     }
 }
 
@@ -477,7 +576,7 @@ fn save_progress(seconds: f64, path: Option<&Path>) {
         }
         if let Some(tx) = slot.as_ref() {
             if tx.send(text).is_err() {
-                eprintln!("media: the progress saver stopped");
+                crate::warn!("media: the progress saver stopped");
             }
         }
     });
@@ -590,6 +689,27 @@ struct State {
     list_version: u64,
     /// The length of the current song, in seconds, or 0 when unknown.
     duration: f64,
+    /// A song that did not start, waiting for the user's choice in the error
+    /// dialog.
+    failure: Option<Failure>,
+    /// Goes up with each failure, so the dialog knows when it changed.
+    failure_seq: u64,
+}
+
+/// Why a song could not start.
+enum StartError {
+    /// The audio output itself did not open.
+    Audio(String),
+    /// The song cannot be played.
+    Track(String),
+}
+
+/// The result of trying a row of songs until one plays.
+enum TryOutcome {
+    Playing,
+    Failed { index: usize, reason: String },
+    Audio(String),
+    Empty,
 }
 
 impl State {
@@ -604,9 +724,23 @@ impl State {
         Ok(())
     }
 
-    /// Play one song of the playlist from its start.
+    /// Play one song the user asked for, from its start. When it cannot play,
+    /// select it stopped and show the error dialog.
     fn play(&mut self, index: usize) -> bool {
-        self.play_inner(index, true)
+        if index >= self.playlist.len() {
+            return false;
+        }
+        match self.start(index, true) {
+            Ok(()) => true,
+            Err(StartError::Audio(e)) => {
+                crate::warn!("media: cannot open the audio output: {e}");
+                self.play_failed(index)
+            }
+            Err(StartError::Track(reason)) => {
+                self.fail(index, reason);
+                false
+            }
+        }
     }
 
     /// The song could not start: keep it selected, stopped, and update the bars.
@@ -618,23 +752,47 @@ impl State {
         false
     }
 
-    /// Play one song. `remember` adds the old song to the history.
-    fn play_inner(&mut self, index: usize, remember: bool) -> bool {
-        if index >= self.playlist.len() {
-            return false;
+    /// The song cannot play: select it stopped and keep the reason for the
+    /// error dialog.
+    fn fail(&mut self, index: usize, reason: String) {
+        if let Some(audio) = &self.audio {
+            audio.player.clear();
         }
-        let path = self.playlist[index].path.clone();
+        let track = self.playlist.get(index);
+        self.current = Some(index);
+        self.playing = false;
+        self.duration = 0.0;
+        self.failure_seq = self.failure_seq.wrapping_add(1);
+        self.failure = Some(Failure {
+            index,
+            id: self.failure_seq,
+            title: track.map(|t| t.title.clone()).unwrap_or_default(),
+            path: track.map(|t| t.path.clone()).unwrap_or_default(),
+            reason,
+        });
+        self.store_progress(Some(0.0));
+        self.bump();
+    }
+
+    /// Start one song. `remember` adds the old song to the history. On failure
+    /// nothing changes, so the caller decides what to do next.
+    fn start(&mut self, index: usize, remember: bool) -> Result<(), StartError> {
+        let track = self
+            .playlist
+            .get(index)
+            .ok_or_else(|| StartError::Track("The song is not in the playlist.".to_string()))?;
+        let path = track.path.clone();
         if let Err(e) = self.ensure_audio() {
-            eprintln!("media: cannot open the audio output: {e}");
-            return self.play_failed(index);
+            return Err(StartError::Audio(e));
         }
-        let file = match File::open(&path) {
-            Ok(f) => f,
-            Err(e) => {
-                eprintln!("media: cannot open {}: {e}", path.display());
-                return self.play_failed(index);
-            }
-        };
+        let file = File::open(&path).map_err(|e| {
+            let reason = if e.kind() == std::io::ErrorKind::NotFound {
+                "The file is missing. Check that its drive or folder is available.".to_string()
+            } else {
+                format!("The file cannot be opened: {e}")
+            };
+            StartError::Track(reason)
+        })?;
         let decoder = match Decoder::try_from(file) {
             Ok(d) => TrackSource::Standard(d),
             Err(e) => match File::open(&path)
@@ -642,10 +800,7 @@ impl State {
                 .and_then(|f| crate::opus::OpusSource::new(f).ok())
             {
                 Some(source) => TrackSource::Opus(Box::new(source)),
-                None => {
-                    eprintln!("media: cannot decode {}: {e}", path.display());
-                    return self.play_failed(index);
-                }
+                None => return Err(StartError::Track(format!("The file cannot be played: {e}"))),
             },
         };
         let duration = decoder
@@ -687,6 +842,7 @@ impl State {
         }
         self.current = Some(index);
         self.playing = true;
+        self.failure = None;
         self.duration = duration;
         let mut seconds = self.position();
         if seconds.is_nan() || seconds < 0.0 {
@@ -695,6 +851,72 @@ impl State {
         save_progress(seconds, Some(&path));
         self.last_save = Instant::now();
         self.bump();
+        Ok(())
+    }
+
+    /// Try the songs in `order` until one plays. When none plays, the first
+    /// failure is kept for the error dialog.
+    fn try_order(&mut self, order: &[usize], remember: bool) -> TryOutcome {
+        let mut first: Option<(usize, String)> = None;
+        for &index in order {
+            match self.start(index, remember) {
+                Ok(()) => return TryOutcome::Playing,
+                Err(StartError::Audio(e)) => return TryOutcome::Audio(e),
+                Err(StartError::Track(reason)) => {
+                    if first.is_none() {
+                        first = Some((index, reason));
+                    }
+                }
+            }
+        }
+        match first {
+            Some((index, reason)) => TryOutcome::Failed { index, reason },
+            None => TryOutcome::Empty,
+        }
+    }
+
+    /// Remove one song from the list. Returns false when the index is out of
+    /// range. Removing the current song stops the sound.
+    fn remove_at(&mut self, index: usize) -> bool {
+        if index >= self.playlist.len() {
+            return false;
+        }
+        let removed = self.playlist.remove(index);
+        self.paths.remove(&path_key(&removed.path));
+        self.history.retain(|&i| i != index);
+        for i in self.history.iter_mut() {
+            if *i > index {
+                *i -= 1;
+            }
+        }
+        if let Some((ri, _)) = &mut self.resume {
+            if *ri == index {
+                self.resume = None;
+            } else if *ri > index {
+                *ri -= 1;
+            }
+        }
+        if self.failure.as_ref().is_some_and(|f| f.index == index) {
+            self.failure = None;
+        } else if let Some(f) = &mut self.failure {
+            if f.index > index {
+                f.index -= 1;
+            }
+        }
+        if let Some(current) = self.current {
+            if index == current {
+                if let Some(audio) = &self.audio {
+                    audio.player.clear();
+                }
+                self.current = None;
+                self.playing = false;
+                self.duration = 0.0;
+                save_progress(0.0, None);
+                self.last_save = Instant::now();
+            } else if index < current {
+                self.current = Some(current - 1);
+            }
+        }
         true
     }
 
@@ -776,13 +998,37 @@ impl State {
     /// Play a random song. Tries the other songs when one cannot be opened.
     fn play_random(&mut self) -> bool {
         let len = self.playlist.len();
-        for _ in 0..len {
-            let Some(index) = self.random_index() else {
-                return false;
+        if len == 0 {
+            return false;
+        }
+        let mut tried = vec![false; len];
+        let mut left = len;
+        let mut first: Option<(usize, String)> = None;
+        while left > 0 {
+            let Some(start) = self.random_index() else {
+                break;
             };
-            if self.play(index) {
-                return true;
+            let mut index = start;
+            while tried[index] {
+                index = (index + 1) % len;
             }
+            tried[index] = true;
+            left -= 1;
+            match self.start(index, true) {
+                Ok(()) => return true,
+                Err(StartError::Audio(e)) => {
+                    crate::warn!("media: cannot open the audio output: {e}");
+                    return false;
+                }
+                Err(StartError::Track(reason)) => {
+                    if first.is_none() {
+                        first = Some((index, reason));
+                    }
+                }
+            }
+        }
+        if let Some((index, reason)) = first {
+            self.fail(index, reason);
         }
         false
     }
@@ -802,8 +1048,15 @@ impl State {
         }
         if self.repeat == 2 {
             if let Some(c) = self.current {
-                if self.play_inner(c, false) {
-                    return;
+                match self.start(c, false) {
+                    Ok(()) => return,
+                    Err(StartError::Track(reason)) => {
+                        self.fail(c, reason);
+                        return;
+                    }
+                    Err(StartError::Audio(e)) => {
+                        crate::warn!("media: cannot open the audio output: {e}");
+                    }
                 }
             }
             self.playing = false;
@@ -812,7 +1065,7 @@ impl State {
             return;
         }
         if self.shuffle {
-            if !self.play_random() {
+            if !self.play_random() && self.failure.is_none() {
                 self.playing = false;
                 self.store_progress(Some(0.0));
                 self.bump();
@@ -821,20 +1074,23 @@ impl State {
         }
         let len = self.playlist.len();
         let start = match self.current {
-            Some(c) => c + 1,
-            None => 0,
+            Some(c) if len > 0 => (c + 1) % len,
+            _ => 0,
         };
-        for index in start..len {
-            if self.play(index) {
+        let mut order: Vec<usize> = (start..len).collect();
+        if self.repeat == 1 {
+            order.extend(0..start);
+        }
+        match self.try_order(&order, true) {
+            TryOutcome::Playing => return,
+            TryOutcome::Failed { index, reason } => {
+                self.fail(index, reason);
                 return;
             }
-        }
-        if self.repeat == 1 {
-            for index in 0..start.min(len) {
-                if self.play(index) {
-                    return;
-                }
+            TryOutcome::Audio(e) => {
+                crate::warn!("media: cannot open the audio output: {e}");
             }
+            TryOutcome::Empty => {}
         }
         self.playing = false;
         self.store_progress(Some(0.0));
@@ -863,13 +1119,15 @@ thread_local! {
         rng: 0,
         list_version: 0,
         duration: 0.0,
+        failure: None,
+        failure_seq: 0,
     });
     /// Playlist additions that run on a worker thread, with the playlist
     /// generation they belong to.
     static PENDING: RefCell<Vec<(u64, Receiver<Vec<Track>>)>> = const { RefCell::new(Vec::new()) };
     static GENERATION: Cell<u64> = const { Cell::new(0) };
     /// Sends the playlist to the thread that writes it to disk.
-    static SAVER: RefCell<Option<Sender<Vec<Track>>>> = const { RefCell::new(None) };
+    static SAVER: RefCell<Option<Sender<SaveJob>>> = const { RefCell::new(None) };
     /// Sends the progress text to the thread that writes it to disk.
     static SAVER_PROGRESS: RefCell<Option<Sender<String>>> = const { RefCell::new(None) };
 }
@@ -885,10 +1143,35 @@ pub fn add_user() {
         st.loaded = true;
         st.shuffle = load_shuffle();
         st.restore = load_progress();
+        // The cache holds the songs and their tags, so the list shows at once,
+        // as it was at the last save, even when a drive is offline.
+        if let Some(tracks) = load_cache() {
+            for track in tracks {
+                let key = path_key(&track.path);
+                if st.paths.insert(key.clone()) {
+                    let index = st.playlist.len();
+                    st.playlist.push(track);
+                    if st.current.is_none() {
+                        if let Some((saved, secs)) = st.restore.clone() {
+                            if saved == key {
+                                st.restore = None;
+                                st.current = Some(index);
+                                st.resume = Some((index, Duration::from_secs_f64(secs)));
+                            }
+                        }
+                    }
+                }
+            }
+            if !st.playlist.is_empty() {
+                st.list_version = st.list_version.wrapping_add(1);
+                st.bump();
+            }
+            return None;
+        }
         let path = saved_path();
         path.is_file().then_some(path)
     });
-    // Read the saved songs on a worker thread, so the bar starts at once.
+    // No cache yet: read an old saved playlist on a worker thread.
     if let Some(path) = saved {
         add_paths(&[path]);
     }
@@ -962,18 +1245,15 @@ fn collect_tracks(paths: &[PathBuf], emit: &mut dyn FnMut(Track)) {
             let text = String::from_utf8_lossy(&bytes);
             let base = path.parent().unwrap_or_else(|| Path::new("."));
             // Read the tags song by song, so the first songs show up while
-            // the rest of a long playlist is still loading.
+            // the rest of a long playlist is still loading. A song whose file
+            // is missing stays in the list; the player checks it at playback.
             if extension(path) == "pls" {
                 for (file, title) in pls_entries(&text, base) {
-                    if file.is_file() {
-                        emit(Track::new(file, title));
-                    }
+                    emit(Track::new(file, title));
                 }
             } else {
                 for_each_m3u(&text, base, |file, title| {
-                    if file.is_file() {
-                        emit(Track::new(file, title));
-                    }
+                    emit(Track::new(file, title));
                 });
             }
         } else if is_audio(path) && path.is_file() {
@@ -1073,8 +1353,8 @@ fn drain_imports() {
         if added > 0 {
             st.list_version = st.list_version.wrapping_add(1);
         }
-        // Save once the import has ended, not on every batch.
-        if added > 0 && (finished > 0 || st.importing == 0) {
+        // Save as the songs join the list, so a quick exit keeps them.
+        if added > 0 {
             write_default(&st);
         }
         st.bump();
@@ -1110,6 +1390,7 @@ pub fn clear() {
         st.history.clear();
         st.resume = None;
         st.restore = None;
+        st.failure = None;
         st.importing = 0;
         st.imported = 0;
         if st.shuffle {
@@ -1134,37 +1415,8 @@ pub fn play_index(index: usize) {
 pub fn remove_index(index: usize) {
     STATE.with(|s| {
         let mut st = s.borrow_mut();
-        if index >= st.playlist.len() {
+        if !st.remove_at(index) {
             return;
-        }
-        let removed = st.playlist.remove(index);
-        st.paths.remove(&path_key(&removed.path));
-        st.history.retain(|&i| i != index);
-        for i in st.history.iter_mut() {
-            if *i > index {
-                *i -= 1;
-            }
-        }
-        if let Some((ri, _)) = &mut st.resume {
-            if *ri == index {
-                st.resume = None;
-            } else if *ri > index {
-                *ri -= 1;
-            }
-        }
-        if let Some(current) = st.current {
-            if index == current {
-                if let Some(audio) = &st.audio {
-                    audio.player.clear();
-                }
-                st.current = None;
-                st.playing = false;
-                st.duration = 0.0;
-                save_progress(0.0, None);
-                st.last_save = Instant::now();
-            } else if index < current {
-                st.current = Some(current - 1);
-            }
         }
         st.bump();
         st.list_version = st.list_version.wrapping_add(1);
@@ -1229,8 +1481,79 @@ pub fn stop() {
         }
         st.playing = false;
         st.resume = None;
+        st.failure = None;
         st.store_progress(Some(0.0));
         st.bump();
+    });
+}
+
+/// A song that could not play, for the error dialog.
+pub fn failure() -> Option<Failure> {
+    STATE.with(|s| s.borrow().failure.clone())
+}
+
+/// Apply the user's choice in the error dialog.
+pub fn resolve_failure(action: FailAction) {
+    STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        let Some(failed) = st.failure.take() else {
+            return;
+        };
+        match action {
+            FailAction::Stop => {
+                st.bump();
+            }
+            FailAction::Skip => {
+                let len = st.playlist.len();
+                if len > 1 && failed.index < len {
+                    let start = (failed.index + 1) % len;
+                    let order: Vec<usize> = (0..len)
+                        .map(|step| (start + step) % len)
+                        .filter(|&i| i != failed.index)
+                        .collect();
+                    match st.try_order(&order, true) {
+                        TryOutcome::Playing => {}
+                        TryOutcome::Failed { .. } | TryOutcome::Empty => {
+                            st.playing = false;
+                            st.bump();
+                        }
+                        TryOutcome::Audio(e) => {
+                            crate::warn!("media: cannot open the audio output: {e}");
+                            st.playing = false;
+                            st.bump();
+                        }
+                    }
+                } else {
+                    st.bump();
+                }
+            }
+            FailAction::Remove => {
+                if !st.remove_at(failed.index) {
+                    st.bump();
+                    return;
+                }
+                st.list_version = st.list_version.wrapping_add(1);
+                write_default(&st);
+                if st.playlist.is_empty() {
+                    st.bump();
+                    return;
+                }
+                // Try the song that moved into its place, then the rest.
+                let len = st.playlist.len();
+                let start = failed.index.min(len - 1);
+                let order: Vec<usize> = (0..len).map(|step| (start + step) % len).collect();
+                match st.try_order(&order, true) {
+                    TryOutcome::Playing => {}
+                    TryOutcome::Failed { index, reason } => st.fail(index, reason),
+                    TryOutcome::Audio(e) => {
+                        crate::warn!("media: cannot open the audio output: {e}");
+                        st.playing = false;
+                        st.bump();
+                    }
+                    TryOutcome::Empty => st.bump(),
+                }
+            }
+        }
     });
 }
 
@@ -1315,8 +1638,15 @@ pub fn prev() {
         if st.shuffle {
             // Go back through the songs that played before this one.
             while let Some(index) = st.history.pop() {
-                if index < len && Some(index) != st.current && st.play_inner(index, false) {
-                    return;
+                if index < len && Some(index) != st.current {
+                    match st.start(index, false) {
+                        Ok(()) => return,
+                        Err(StartError::Track(_)) => continue,
+                        Err(StartError::Audio(e)) => {
+                            crate::warn!("media: cannot open the audio output: {e}");
+                            return;
+                        }
+                    }
                 }
             }
             return;

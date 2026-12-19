@@ -1,0 +1,70 @@
+# Windows 3.1: a clear dock with flat controls, so the bar shows no frame
+# of its own. The title bars have the old gray 3D look.
+[titlebar]
+enabled = true
+skin = "win31"
+
+[[bar]]
+
+[bar.panel]
+name = "Taskbar"
+edge = "bottom"
+mode = "dock"
+thickness = 34
+dock_margin = 2
+padding = 2
+spacing = 2
+background = "#C0C0C0"
+text_color = "#000000"
+font = "Tahoma"
+classic = true
+transparency = "clear"
+hide_native_taskbar = "full"
+
+[[bar.layout.start]]
+module = "launcher"
+size = 80
+
+[[bar.layout.center]]
+module = "tasks"
+size = "fill"
+
+[[bar.layout.end]]
+module = "tray"
+size = 130
+
+[[bar.layout.end]]
+module = "volume"
+size = 46
+
+[[bar.layout.end]]
+module = "clock"
+size = 80
+
+[[bar.layout.end]]
+module = "system"
+size = 36
+
+[bar.tasks]
+text = "never"
+style = "raised"
+quick_launch = false
+preview = "tooltip"
+
+[bar.launcher]
+label = "Start"
+icon = "flag"
+raised = false
+
+[bar.tray]
+style = "flat"
+
+[bar.volume]
+style = "flat"
+
+[bar.system]
+style = "flat"
+
+[bar.clock]
+format = "12h"
+sunken = false

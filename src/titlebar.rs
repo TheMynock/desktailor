@@ -1,0 +1,787 @@
+//! Window title bar skins. The bar loads the hook DLL (officiumsera_hook.dll,
+//! beside the exe) into the programs that own other windows, and tells it to
+//! repaint their title bar and borders.
+//!
+//! A window is left alone when its program is in the user's blacklist, when it
+//! is one of the programs or window kinds that the skin would break, and when
+//! the program carries a game anti-cheat module. The host work runs on one
+//! worker thread, so a slow or stuck window never stops the bar.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::thread::JoinHandle;
+use std::time::UNIX_EPOCH;
+
+use officiumsera_hook::skin::Skin;
+use officiumsera_hook::{metrics, proto, shared, skins};
+use windows::core::{s, w, PCWSTR, PWSTR};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows::Win32::System::ProcessStatus::{EnumProcessModules, GetModuleBaseNameW};
+use windows::Win32::System::Threading::{
+    GetCurrentProcessId, GetCurrentThreadId, IsWow64Process, OpenProcess,
+    QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
+};
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+/// The 32-bit hook DLL and its helper, built by build.rs for 32-bit programs.
+const HOOK32_DLL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/officiumsera_hook32.dll"));
+const HELPER32_EXE: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/officiumsera_titlebar32.exe"));
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Programs that the skin always leaves alone: the shell and its pieces, and
+/// the full-screen game overlay. Their windows either draw their own frame,
+/// are managed by Windows itself, or break when another program paints them.
+const AUTO_EXES: &[&str] = &[
+    "explorer.exe",
+    "applicationframehost.exe",
+    "searchhost.exe",
+    "searchapp.exe",
+    "startmenuexperiencehost.exe",
+    "shellexperiencehost.exe",
+    "lockapp.exe",
+    "textinputhost.exe",
+    "systemsettings.exe",
+    "sihost.exe",
+    "dwm.exe",
+    "winlogon.exe",
+    "logonui.exe",
+    "csrss.exe",
+    "conhost.exe",
+    "openconsole.exe",
+    "windowsterminal.exe",
+    "wt.exe",
+    "photos.exe",
+    "mediaplayer.exe",
+    "openwith.exe",
+    "gamebar.exe",
+    "xboxgamebar.exe",
+];
+
+/// Window classes that Windows or the app itself frames: the desktop, the
+/// taskbar, UWP shell windows and the Chromium/Electron custom title bar.
+const AUTO_CLASSES: &[&str] = &[
+    "Progman",
+    "WorkerW",
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+    "ApplicationFrameWindow",
+    "Windows.UI.Core.CoreWindow",
+    "Chrome_WidgetWin_1",
+    "CASCADIA_HOSTING_WINDOW_CLASS",
+    "WinUIDesktopWin32WindowClass",
+    "ConsoleWindowClass",
+    "MultitaskingViewFrame",
+    "ForegroundStaging",
+    "Xaml_WindowedPopupClass",
+];
+
+/// Parts of game anti-cheat modules, in lower case. A window whose program
+/// loads one of these is left alone: these games protect their process, and
+/// putting another DLL inside can get the player banned or stop the game.
+const ANTICHEAT_MODULES: &[&str] = &[
+    "easyanticheat",
+    "beclient",
+    "battleye",
+    "anticheat",
+    "vgc",
+    "vgk",
+    "vanguard",
+    "acebase",
+    "ace-guard",
+    "aceguard",
+    "gameguard",
+    "xigncode",
+    "nprotect",
+    "richochet",
+    "pnkbstr",
+];
+
+/// The settings the host works with, copied from the config file.
+#[derive(Clone, PartialEq)]
+struct Settings {
+    enabled: bool,
+    skin: usize,
+    blacklist: Vec<String>,
+}
+
+fn settings_slot() -> &'static Mutex<Option<Settings>> {
+    static SLOT: OnceLock<Mutex<Option<Settings>>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(None))
+}
+
+fn desired() -> Settings {
+    settings_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or(Settings {
+            enabled: false,
+            skin: 0,
+            blacklist: Vec::new(),
+        })
+}
+
+static STOP: AtomicBool = AtomicBool::new(false);
+static TID: AtomicU32 = AtomicU32::new(0);
+
+fn worker_slot() -> &'static Mutex<Option<JoinHandle<()>>> {
+    static SLOT: OnceLock<Mutex<Option<JoinHandle<()>>>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(None))
+}
+
+/// Apply the title bar settings from the config file. Called at start and at
+/// every config reload, so a change in the settings window takes effect at once.
+pub fn apply(cfg: &crate::config::TitleBarCfg) {
+    let setting = Settings {
+        enabled: cfg.enabled,
+        skin: cfg.skin.code().max(0) as usize % skins::count().max(1),
+        blacklist: cfg.blacklist.clone(),
+    };
+    *settings_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(setting.clone());
+    if setting.enabled {
+        start();
+    } else {
+        stop(true);
+    }
+}
+
+/// Stop the worker and put everything back. Called on exit, including a panic.
+pub fn shutdown() {
+    *settings_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(Settings {
+        enabled: false,
+        skin: 0,
+        blacklist: Vec::new(),
+    });
+    stop(true);
+}
+
+/// Put the system caption and border sizes back after a bad exit.
+pub fn restore_metrics() -> bool {
+    unsafe { metrics::restore_backup() }
+}
+
+fn start() {
+    let mut slot = worker_slot().lock().unwrap_or_else(|e| e.into_inner());
+    if slot.as_ref().is_some_and(|h| !h.is_finished()) {
+        return;
+    }
+    if let Some(old) = slot.take() {
+        let _ = old.join();
+    }
+    STOP.store(false, Ordering::SeqCst);
+    TID.store(0, Ordering::SeqCst);
+    match std::thread::Builder::new()
+        .name("officiumsera-titlebar".into())
+        .spawn(|| unsafe {
+            if let Err(e) = run_worker() {
+                crate::warn!("title bar skins: {e}");
+            }
+        }) {
+        Ok(handle) => *slot = Some(handle),
+        Err(e) => crate::warn!("title bar skins: could not start: {e}"),
+    }
+}
+
+fn stop(join: bool) {
+    STOP.store(true, Ordering::SeqCst);
+    let tid = TID.load(Ordering::SeqCst);
+    if tid != 0 {
+        unsafe {
+            let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
+        }
+    }
+    if join {
+        let handle = worker_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(handle) = handle {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// Copy the DLL to a private file named by its modified time, so a running
+/// copy pinned in another program never locks the build output.
+fn stage_dll(src: &Path) -> Option<PathBuf> {
+    let dir = std::env::temp_dir().join("officiumsera-hook");
+    std::fs::create_dir_all(&dir).ok()?;
+    let stamp = std::fs::metadata(src)
+        .and_then(|m| m.modified())
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    let copy = dir.join(format!("officiumsera_hook_{stamp}.dll"));
+    if !copy.exists() {
+        std::fs::copy(src, &copy).ok()?;
+    }
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if entry.path() != copy && name.starts_with("officiumsera_hook_") {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+    Some(copy)
+}
+
+fn fnv(bytes: &[u8]) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+/// Write bytes that are packed into the bar program to a file in the temp
+/// folder, named by their content, so a running copy is never overwritten.
+fn stage_bytes(name: &str, ext: &str, bytes: &[u8]) -> Option<PathBuf> {
+    let dir = std::env::temp_dir().join("officiumsera-hook");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(format!("{name}_{:016x}.{ext}", fnv(bytes)));
+    if !path.exists() {
+        std::fs::write(&path, bytes).ok()?;
+    }
+    Some(path)
+}
+
+unsafe fn is_wow64(pid: u32) -> bool {
+    let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+        return false;
+    };
+    let mut flag = BOOL(0);
+    let wow = IsWow64Process(h, &mut flag).is_ok() && flag.as_bool();
+    let _ = CloseHandle(h);
+    wow
+}
+
+fn hwnd_from(k: isize) -> HWND {
+    HWND(k as *mut std::ffi::c_void)
+}
+
+/// A 32-bit window that was already open when skinning started can keep a
+/// stale frame with extra bars. Move it by one pixel and back so it lays out
+/// again, the same as closing and opening the window.
+unsafe fn nudge_frame(hwnd: HWND) {
+    if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() || IsZoomed(hwnd).as_bool() {
+        return;
+    }
+    let mut rect = RECT::default();
+    if GetWindowRect(hwnd, &mut rect).is_err() {
+        return;
+    }
+    let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+    if w < 80 || h < 50 {
+        return;
+    }
+    let flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+    let _ = SetWindowPos(hwnd, None, 0, 0, w + 1, h, flags);
+    let _ = SetWindowPos(hwnd, None, 0, 0, w, h, flags);
+}
+
+struct Attached {
+    tries: u8,
+    ticks: u8,
+    exe: String,
+    is32: bool,
+    nudged: bool,
+}
+
+struct Host {
+    hinst: HINSTANCE,
+    hook: HOOKPROC,
+    /// Hooked thread, with the program that owned it. A thread id can be
+    /// reused by another program after the first thread ends.
+    hooks: HashMap<u32, (HHOOK, u32)>,
+    /// 32-bit threads: a small 32-bit helper process holds the hook for them.
+    helpers: HashMap<u32, (u32, Child)>,
+    dll32: Option<PathBuf>,
+    helper32: Option<PathBuf>,
+    failed: HashSet<(u32, u32)>,
+    attached: HashMap<isize, Attached>,
+    skipped: HashSet<isize>,
+    /// True when the program of this process may not be skinned (a game
+    /// anti-cheat module, or a process the host cannot look into).
+    blocked_pids: HashMap<u32, bool>,
+    shared: &'static shared::Shared,
+    settings: Settings,
+    metrics: Option<metrics::Metrics>,
+}
+
+thread_local! {
+    static HOST: RefCell<Option<Host>> = const { RefCell::new(None) };
+}
+
+impl Host {
+    unsafe fn spawn_helper(&mut self, tid: u32, pid: u32) -> Option<Child> {
+        let dll = match &self.dll32 {
+            Some(p) => p.clone(),
+            None => {
+                let p = stage_bytes("officiumsera_hook32", "dll", HOOK32_DLL)?;
+                self.dll32 = Some(p.clone());
+                p
+            }
+        };
+        let exe = match &self.helper32 {
+            Some(p) => p.clone(),
+            None => {
+                let p = stage_bytes("officiumsera_titlebar32", "exe", HELPER32_EXE)?;
+                self.helper32 = Some(p.clone());
+                p
+            }
+        };
+        let mut cmd = Command::new(&exe);
+        cmd.arg(&dll)
+            .arg(tid.to_string())
+            .arg(GetCurrentProcessId().to_string())
+            .arg(pid.to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW);
+        match cmd.spawn() {
+            Ok(child) => Some(child),
+            Err(e) => {
+                crate::warn!("title bar skins: could not start the 32-bit helper: {e}");
+                None
+            }
+        }
+    }
+
+    fn skin(&self) -> &'static dyn Skin {
+        let all = skins::list();
+        &*all[self.settings.skin % all.len()]
+    }
+
+    unsafe fn send(&self, hwnd: HWND, msg: u32, timeout_ms: u32) {
+        let _ = SendMessageTimeoutW(
+            hwnd,
+            msg,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            timeout_ms,
+            None,
+        );
+    }
+
+    unsafe fn broadcast(&self, msg: u32, timeout_ms: u32) {
+        for &k in self.attached.keys() {
+            self.send(hwnd_from(k), msg, timeout_ms);
+        }
+    }
+
+    /// True when our window procedure answers the probe. A program can put
+    /// its own subclass above ours, and that still answers; if the chain was
+    /// broken, the probe fails and the caller sends attach again.
+    unsafe fn probe(&self, hwnd: HWND) -> bool {
+        let mut result: usize = 0;
+        let _ = SendMessageTimeoutW(
+            hwnd,
+            proto::msgs().probe,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            150,
+            Some(&mut result as *mut usize),
+        );
+        result as isize == proto::PROBE_MAGIC
+    }
+
+    /// Copy a changed setting into the open windows.
+    unsafe fn apply_settings(&mut self, want: Settings) {
+        let old = self.settings.clone();
+        if want.skin != old.skin {
+            self.shared.skin.store(want.skin as u32, Ordering::SeqCst);
+            self.settings.skin = want.skin;
+            if let Some(m) = &self.metrics {
+                m.apply(self.skin());
+            }
+            self.broadcast(proto::msgs().refresh, 400);
+        }
+        if want.blacklist != old.blacklist {
+            let blacklist = &want.blacklist;
+            let detach: Vec<isize> = self
+                .attached
+                .iter()
+                .filter(|(_, a)| blacklist.contains(&a.exe))
+                .map(|(k, _)| *k)
+                .collect();
+            for k in detach {
+                self.send(hwnd_from(k), proto::msgs().detach, 300);
+                self.attached.remove(&k);
+            }
+            self.skipped.clear();
+        }
+        self.settings = want;
+    }
+
+    unsafe fn consider(&mut self, hwnd: HWND) {
+        let key = hwnd.0 as isize;
+        if self.attached.contains_key(&key) || self.skipped.contains(&key) {
+            return;
+        }
+        if !IsWindowVisible(hwnd).as_bool() {
+            return;
+        }
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        if style & WS_CAPTION.0 != WS_CAPTION.0 {
+            return;
+        }
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        if ex & WS_EX_TOOLWINDOW.0 != 0 || ex & WS_EX_NOACTIVATE.0 != 0 || ex & WS_EX_LAYERED.0 != 0
+        {
+            return;
+        }
+        // A cloaked window is a suspended UWP window or a hidden shell window:
+        // it is not on screen, and its frame is not ours to draw.
+        let mut cloaked = 0u32;
+        let _ = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut u32 as *mut std::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
+        if cloaked != 0 || IsHungAppWindow(hwnd).as_bool() {
+            return;
+        }
+        let mut rect = RECT::default();
+        if GetWindowRect(hwnd, &mut rect).is_err() {
+            return;
+        }
+        if rect.right - rect.left < 80 || rect.bottom - rect.top < 50 {
+            return;
+        }
+        let class = class_name(hwnd);
+        if AUTO_CLASSES.iter().any(|c| c.eq_ignore_ascii_case(&class)) {
+            self.skipped.insert(key);
+            return;
+        }
+        let mut pid = 0u32;
+        let tid = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 || tid == 0 || pid == GetCurrentProcessId() {
+            return;
+        }
+        if self.failed.contains(&(tid, pid)) {
+            return;
+        }
+        let Some(exe) = exe_name(pid) else {
+            return;
+        };
+        if AUTO_EXES.contains(&exe.as_str()) || self.settings.blacklist.contains(&exe) {
+            self.skipped.insert(key);
+            return;
+        }
+        let blocked = *self
+            .blocked_pids
+            .entry(pid)
+            .or_insert_with(|| unsafe { has_anticheat_module(pid) });
+        if blocked {
+            self.skipped.insert(key);
+            return;
+        }
+        if self.hooks.get(&tid).is_some_and(|(_, owner)| *owner != pid) {
+            if let Some((h, _)) = self.hooks.remove(&tid) {
+                let _ = UnhookWindowsHookEx(h);
+            }
+        }
+        // A 64-bit program cannot install a window hook into a 32-bit one.
+        // Start a small 32-bit helper to hold the hook for that thread.
+        let is32 = is_wow64(pid);
+        if is32 {
+            if self
+                .helpers
+                .get(&tid)
+                .is_some_and(|(owner, _)| *owner != pid)
+            {
+                if let Some((_, mut c)) = self.helpers.remove(&tid) {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                }
+            }
+            if !self.helpers.contains_key(&tid) {
+                match self.spawn_helper(tid, pid) {
+                    Some(child) => {
+                        self.helpers.insert(tid, (pid, child));
+                    }
+                    None => {
+                        self.failed.insert((tid, pid));
+                        return;
+                    }
+                }
+            }
+        } else if !self.hooks.contains_key(&tid) {
+            match SetWindowsHookExW(WH_CALLWNDPROC, self.hook, self.hinst, tid) {
+                Ok(h) => {
+                    self.hooks.insert(tid, (h, pid));
+                }
+                Err(_) => {
+                    // Elevated or 32-bit programs cannot receive this DLL.
+                    self.failed.insert((tid, pid));
+                    return;
+                }
+            }
+        }
+        self.send(hwnd, proto::msgs().attach, 200);
+        self.attached.insert(
+            key,
+            Attached {
+                tries: 1,
+                ticks: 0,
+                exe,
+                is32,
+                nudged: false,
+            },
+        );
+    }
+
+    unsafe fn scan(&mut self) {
+        let ended: Vec<(u32, u32)> = self
+            .helpers
+            .iter_mut()
+            .filter_map(|(&tid, (pid, child))| match child.try_wait() {
+                Ok(Some(_)) => Some((tid, *pid)),
+                _ => None,
+            })
+            .collect();
+        for (tid, pid) in ended {
+            self.helpers.remove(&tid);
+            self.failed.insert((tid, pid));
+        }
+        self.attached
+            .retain(|&k, _| IsWindow(hwnd_from(k)).as_bool());
+        self.skipped.retain(|&k| IsWindow(hwnd_from(k)).as_bool());
+        // Re-send "attach" a few times (harmless if already attached) in case
+        // the first one was lost while the DLL or the 32-bit helper was still
+        // loading. After that, check every two seconds that our window
+        // procedure still answers, and send attach only if it does not. This
+        // recovers from a broken chain, and from a skin that was turned off
+        // and on while the program had its own subclass above ours.
+        let mut again: Vec<isize> = Vec::new();
+        let mut check: Vec<isize> = Vec::new();
+        for (&k, a) in self.attached.iter_mut() {
+            a.ticks = a.ticks.wrapping_add(1);
+            if a.tries < 4 {
+                a.tries += 1;
+                again.push(k);
+            } else if a.ticks % 4 == 0 {
+                check.push(k);
+            }
+        }
+        for k in check {
+            if !self.probe(hwnd_from(k)) {
+                again.push(k);
+            }
+        }
+        for k in again {
+            let hwnd = hwnd_from(k);
+            self.send(hwnd, proto::msgs().attach, 100);
+            // A 32-bit window that was open before the frame sizes changed
+            // keeps its old layout until it is resized once.
+            let nudge = self.attached.get(&k).is_some_and(|a| a.is32 && !a.nudged)
+                && !GetPropW(hwnd, w!("SkinBlinds.State")).is_invalid();
+            if nudge {
+                if let Some(a) = self.attached.get_mut(&k) {
+                    a.nudged = true;
+                }
+                nudge_frame(hwnd);
+            }
+        }
+        let mut list: Vec<isize> = Vec::new();
+        let _ = EnumWindows(Some(collect), LPARAM(&mut list as *mut Vec<isize> as isize));
+        for k in list {
+            self.consider(hwnd_from(k));
+        }
+    }
+
+    unsafe fn tick(&mut self, want: Settings) {
+        if !want.enabled || STOP.load(Ordering::SeqCst) {
+            PostQuitMessage(0);
+            return;
+        }
+        if want != self.settings {
+            self.apply_settings(want);
+        }
+        self.scan();
+    }
+
+    unsafe fn shutdown(&mut self) {
+        // Every skinned window restores its own frame and window procedure.
+        self.broadcast(proto::msgs().detach, 300);
+        // A window that misses the message notices that the host is gone.
+        self.shared.host_pid.store(0, Ordering::SeqCst);
+        for (_, (h, _)) in self.hooks.drain() {
+            let _ = UnhookWindowsHookEx(h);
+        }
+        for (_, (_, mut child)) in self.helpers.drain() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        self.attached.clear();
+        if let Some(m) = &self.metrics {
+            m.restore();
+        }
+        self.metrics = None;
+    }
+}
+
+unsafe extern "system" fn collect(hwnd: HWND, lp: LPARAM) -> BOOL {
+    let v = &mut *(lp.0 as *mut Vec<isize>);
+    v.push(hwnd.0 as isize);
+    true.into()
+}
+
+unsafe extern "system" fn on_timer(_: HWND, _: u32, _: usize, _: u32) {
+    let want = desired();
+    with_host(|h| h.tick(want));
+}
+
+fn with_host(f: impl FnOnce(&mut Host)) {
+    HOST.with(|h| {
+        if let Ok(mut h) = h.try_borrow_mut() {
+            if let Some(h) = h.as_mut() {
+                f(h);
+            }
+        }
+    });
+}
+
+unsafe fn class_name(hwnd: HWND) -> String {
+    let mut buf = [0u16; 256];
+    let n = GetClassNameW(hwnd, &mut buf);
+    if n <= 0 {
+        String::new()
+    } else {
+        String::from_utf16_lossy(&buf[..(n as usize).min(buf.len())])
+    }
+}
+
+unsafe fn exe_name(pid: u32) -> Option<String> {
+    let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+    let mut buf = [0u16; 520];
+    let mut len = buf.len() as u32;
+    let r = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len);
+    let _ = CloseHandle(h);
+    r.ok()?;
+    let path = String::from_utf16_lossy(&buf[..(len as usize).min(buf.len())]);
+    path.rsplit('\\').next().map(|s| s.to_lowercase())
+}
+
+/// True when the program cannot be looked into, or when it loads a game
+/// anti-cheat module. Both cases mean the window is left as it is.
+unsafe fn has_anticheat_module(pid: u32) -> bool {
+    let Ok(process) = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, false, pid) else {
+        return true;
+    };
+    let mut modules = [HMODULE::default(); 1024];
+    let mut needed = 0u32;
+    let listed = EnumProcessModules(
+        process,
+        modules.as_mut_ptr(),
+        std::mem::size_of_val(&modules) as u32,
+        &mut needed,
+    )
+    .is_ok();
+    let mut found = !listed;
+    if listed {
+        let count = (needed as usize / std::mem::size_of::<HMODULE>()).min(modules.len());
+        for module in &modules[..count] {
+            let mut buf = [0u16; 260];
+            let n = GetModuleBaseNameW(process, *module, &mut buf) as usize;
+            if n == 0 {
+                continue;
+            }
+            let name = String::from_utf16_lossy(&buf[..n.min(buf.len())]).to_lowercase();
+            if ANTICHEAT_MODULES.iter().any(|part| name.contains(part)) {
+                found = true;
+                break;
+            }
+        }
+    }
+    let _ = CloseHandle(process);
+    found
+}
+
+unsafe fn run_worker() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let src = exe.with_file_name("officiumsera_hook.dll");
+    if !src.is_file() {
+        return Err(format!(
+            "{} is missing; the title bar skin cannot run",
+            src.display()
+        ));
+    }
+    let dll = stage_dll(&src).unwrap_or(src);
+    let wide: Vec<u16> = dll
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let hmod = LoadLibraryW(PCWSTR(wide.as_ptr()))
+        .map_err(|e| format!("could not load {}: {e}", dll.display()))?;
+    let hook: HOOKPROC = std::mem::transmute(GetProcAddress(hmod, s!("hook_proc")));
+    if hook.is_none() {
+        return Err("the hook DLL has no hook_proc".into());
+    }
+    let Some(shared) = shared::create() else {
+        return Err("could not create the shared settings block".into());
+    };
+    let setting = desired();
+    if !setting.enabled || STOP.load(Ordering::SeqCst) {
+        shared.host_pid.store(0, Ordering::SeqCst);
+        return Ok(());
+    }
+    // A previous run that died left the thin system metrics behind.
+    metrics::restore_backup();
+    shared.skin.store(setting.skin as u32, Ordering::SeqCst);
+    // Windows always lays out the frames with the skin's sizes while the bar
+    // runs. The hook only repaints the frame, so menus and borders line up.
+    shared.native_layout.store(1, Ordering::SeqCst);
+    let mut host = Host {
+        hinst: HINSTANCE(hmod.0),
+        hook,
+        hooks: HashMap::new(),
+        helpers: HashMap::new(),
+        dll32: None,
+        helper32: None,
+        failed: HashSet::new(),
+        attached: HashMap::new(),
+        skipped: HashSet::new(),
+        blocked_pids: HashMap::new(),
+        shared,
+        settings: setting.clone(),
+        metrics: None,
+    };
+    host.metrics = metrics::Metrics::new();
+    if let Some(m) = &host.metrics {
+        m.apply(host.skin());
+    }
+    HOST.with(|h| *h.borrow_mut() = Some(host));
+    // Make this thread's message queue before another thread can post to it.
+    let mut msg = MSG::default();
+    let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+    TID.store(GetCurrentThreadId(), Ordering::SeqCst);
+    SetTimer(HWND::default(), 1, 500, Some(on_timer));
+    on_timer(HWND::default(), 0, 0, 0);
+    while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        let _ = TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    TID.store(0, Ordering::SeqCst);
+    let _ = KillTimer(HWND::default(), 1);
+    with_host(|h| h.shutdown());
+    HOST.with(|h| *h.borrow_mut() = None);
+    Ok(())
+}

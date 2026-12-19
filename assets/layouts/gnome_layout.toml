@@ -1,0 +1,76 @@
+# GNOME (Adwaita dark): a dark top bar, and a dark dock on the left.
+[titlebar]
+enabled = true
+skin = "gnome"
+
+[[bar]]
+
+[bar.panel]
+name = "Top bar"
+edge = "top"
+monitor = 1
+mode = "full"
+thickness = 34
+padding = 10
+spacing = 8
+background = "#242424"
+text_color = "#FFFFFF"
+font = "Segoe UI"
+transparency = "glass"
+opacity = 92
+hide_native_taskbar = "full"
+
+[[bar.layout.start]]
+module = "title"
+size = "fill"
+
+[[bar.layout.center]]
+module = "clock"
+size = 150
+
+[[bar.layout.end]]
+module = "tray"
+size = 110
+
+[[bar.layout.end]]
+module = "volume"
+size = 46
+
+[[bar.layout.end]]
+module = "system"
+size = 32
+
+[bar.clock]
+format = "12h"
+date = "beside"
+
+[[bar]]
+
+[bar.panel]
+name = "Dock"
+edge = "left"
+monitor = 1
+mode = "dock"
+thickness = 64
+dock_margin = 4
+padding = 8
+spacing = 6
+radius = 12
+background = "#242424"
+text_color = "#FFFFFF"
+font = "Segoe UI"
+transparency = "glass"
+opacity = 92
+hide_native_taskbar = "full"
+
+[[bar.layout.center]]
+module = "tasks"
+size = "fill"
+
+[[bar.layout.end]]
+module = "launcher"
+size = 48
+
+[bar.tasks]
+text = "never"
+preview = "tooltip"

@@ -1,0 +1,83 @@
+# macOS: a light menu bar at the top, and a rounded frosted dock below.
+[titlebar]
+enabled = true
+skin = "aqua"
+
+[[bar]]
+
+[bar.panel]
+name = "Menu bar"
+edge = "top"
+monitor = 1
+mode = "full"
+thickness = 32
+padding = 8
+spacing = 10
+background = "#F2F2F2"
+text_color = "#1D1D1F"
+font = "Segoe UI"
+transparency = "glass"
+opacity = 88
+hide_native_taskbar = "full"
+
+[[bar.layout.start]]
+module = "launcher"
+size = 40
+
+[[bar.layout.center]]
+module = "title"
+size = "fill"
+
+[[bar.layout.end]]
+module = "tray"
+size = 100
+
+[[bar.layout.end]]
+module = "volume"
+size = 46
+
+[[bar.layout.end]]
+module = "clock"
+size = 136
+
+[[bar.layout.end]]
+module = "system"
+size = 28
+
+[bar.launcher]
+icon = "apple_black"
+
+# The date sits beside the time on one line, as the macOS menu bar shows it.
+[bar.clock]
+date = "beside"
+
+[[bar]]
+
+[bar.panel]
+name = "Dock"
+edge = "bottom"
+monitor = 1
+mode = "dock"
+thickness = 64
+dock_margin = 8
+padding = 10
+spacing = 8
+radius = 18
+background = "#FFFFFF"
+text_color = "#1D1D1F"
+font = "Segoe UI"
+transparency = "frosted"
+opacity = 72
+hide_native_taskbar = "full"
+
+[[bar.layout.center]]
+module = "tasks"
+size = "fill"
+
+[[bar.layout.end]]
+module = "system"
+size = 32
+
+[bar.tasks]
+text = "never"
+preview = "live"

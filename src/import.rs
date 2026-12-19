@@ -226,7 +226,7 @@ pub fn from_windows(path: &Path) {
         return;
     }
     write_lists(path, &taskbar, &start, &hidden);
-    eprintln!(
+    crate::warn!(
         "first run: copied {} taskbar pin(s), {} Start menu pin(s), {} hidden tray icon(s)",
         taskbar.len(),
         start.len(),
@@ -240,18 +240,18 @@ pub fn from_windows(path: &Path) {
 pub fn write_lists(path: &Path, taskbar: &[String], start: &[String], hidden: &[String]) {
     if !taskbar.is_empty() {
         if let Err(e) = crate::config::set_task_pins(path, taskbar) {
-            eprintln!("first run: could not save the taskbar pins: {e}");
+            crate::warn!("first run: could not save the taskbar pins: {e}");
         }
     }
     if !start.is_empty() {
         if let Err(e) = crate::config::set_launcher_list(path, "pinned", start) {
-            eprintln!("first run: could not save the Start menu pins: {e}");
+            crate::warn!("first run: could not save the Start menu pins: {e}");
         }
     }
     if !hidden.is_empty() {
         let lists: [(&str, Vec<String>); 1] = [("hidden", hidden.to_vec())];
         if let Err(e) = crate::config::set_shared_lists(path, "tray", &lists) {
-            eprintln!("first run: could not save the hidden tray icons: {e}");
+            crate::warn!("first run: could not save the hidden tray icons: {e}");
         }
     }
 }

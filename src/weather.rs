@@ -357,7 +357,7 @@ fn get(url: &str) -> Result<String, String> {
 
     unsafe {
         let session = WinHttpOpen(
-            w!("officiumsera/0.4"),
+            w!("Desktailor/0.4"),
             WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
             PCWSTR::null(),
             PCWSTR::null(),

@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Title bar ideas for the Default layout</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 28px 34px 40px;
+    background: #14181d;
+    color: #dbe2ea;
+    font: 14px/1.45 "Segoe UI", system-ui, sans-serif;
+  }
+  h1 { margin: 0 0 4px; font-size: 21px; font-weight: 600; letter-spacing: .1px; color: #fff; }
+  .lead { margin: 0 0 22px; color: #8f9baa; font-size: 13px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; max-width: 1210px; }
+  .card {
+    background: #1b2026;
+    border: 1px solid #2b333d;
+    border-radius: 10px;
+    padding: 16px 18px 18px;
+  }
+  .card h2 { margin: 0; font-size: 15px; font-weight: 600; color: #fff; }
+  .tag { float: right; font-size: 11px; color: #7f8b99; border: 1px solid #313b46; border-radius: 99px; padding: 2px 8px; }
+  .note { margin: 5px 0 13px; color: #8f9baa; font-size: 12px; min-height: 34px; }
+  .desk {
+    padding: 18px 22px 20px;
+    border-radius: 7px;
+    background:
+      radial-gradient(120% 90% at 15% 0%, #33465c 0%, transparent 55%),
+      radial-gradient(90% 80% at 95% 100%, #24333f 0%, transparent 60%),
+      #0d1116;
+  }
+  .win { width: 100%; box-shadow: 0 8px 22px rgba(0,0,0,.45); }
+  .body {
+    height: 62px;
+    border: 1px solid #2a323a;
+    border-top: 0;
+    background: #f4f6f8;
+    border-radius: 0 0 3px 3px;
+    padding: 12px 14px;
+    color: #6b7684;
+    font-size: 11px;
+  }
+  .body .row { height: 7px; border-radius: 4px; background: #dde3e9; margin-bottom: 7px; }
+  .body .row.short { width: 46%; }
+  .body .row.mid { width: 72%; }
+  .bar { position: relative; display: flex; align-items: stretch; overflow: hidden; }
+  .ttl { display: flex; align-items: center; min-width: 0; flex: 1; }
+  .ttl span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .btns { display: flex; align-items: stretch; flex: none; }
+  .btn { display: flex; align-items: center; justify-content: center; }
+  .btn svg { display: block; }
+  .caption { margin: 12px 0 0; color: #8f9baa; font-size: 11.5px; }
+  .caption b { color: #b7c2ce; font-weight: 600; }
+
+  /* A. Slate Line */
+  .slate .bar {
+    height: 32px;
+    background: #252a30;
+    border: 1px solid #3a424b;
+    border-bottom: 0;
+    border-radius: 3px 3px 0 0;
+    color: #fff;
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+  .slate .mark { width: 3px; height: 14px; border-radius: 2px; background: #3daee9; margin: 0 9px 0 11px; }
+  .slate .btn { width: 44px; color: #dbe3eb; }
+  .slate .btn.close:hover { background: #d9443c; color: #fff; }
+  .slate .btn:hover { background: rgba(255,255,255,.08); }
+  .slate.off .bar { background: #20252a; border-color: #30373f; color: #8d99a6; font-weight: 500; }
+  .slate.off .mark { background: #4a5664; }
+  .slate.off .btn { color: #738190; }
+
+  /* B. Plate */
+  .plate .bar {
+    height: 34px;
+    background: linear-gradient(#323a43, #282e36);
+    border: 1px solid #15191e;
+    border-bottom-color: #101418;
+    border-radius: 4px 4px 0 0;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.10);
+    color: #fff;
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .plate .ttl { justify-content: center; padding-left: 44px; padding-right: 44px; }
+  .plate .dot { width: 7px; height: 7px; border-radius: 50%; background: #3daee9; margin-right: 8px; flex: none; }
+  .plate .btns { position: absolute; right: 9px; top: 6px; bottom: 6px; gap: 6px; }
+  .plate .btn {
+    width: 30px;
+    border-radius: 6px;
+    border: 1px solid rgba(255,255,255,.16);
+    background: rgba(255,255,255,.045);
+    color: #e7eef5;
+  }
+  .plate .btn:hover { background: rgba(255,255,255,.14); }
+  .plate .btn.close:hover { background: #d9443c; border-color: #e4665f; color: #fff; }
+  .plate.off .bar { background: linear-gradient(#2b3138, #252a30); color: #8994a0; }
+  .plate.off .dot { background: #56626f; }
+  .plate.off .btn { color: #788592; border-color: rgba(255,255,255,.09); }
+
+  /* C. Dock */
+  .dock .bar {
+    height: 36px;
+    background: #1e2328;
+    border: 1px solid #363f49;
+    border-bottom: 0;
+    border-radius: 4px 4px 0 0;
+    color: #fff;
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+  .dock .ttl { margin: 5px 0 5px 6px; padding: 0 12px 0 0; background: #2a323a; border-radius: 5px; box-shadow: inset 0 0 0 1px #3a444f; max-width: calc(100% - 138px); flex: 0 1 auto; }
+  .dock .mark { width: 4px; height: 18px; border-radius: 2px; background: #3daee9; margin: 0 10px 0 4px; }
+  .dock .spacer { flex: 1; }
+  .dock .btns { margin: 5px 5px 5px 0; border: 1px solid #414c58; border-radius: 5px; overflow: hidden; }
+  .dock .btn { width: 41px; color: #e4ebf2; box-shadow: inset 1px 0 0 #414c58; }
+  .dock .btn:first-child { box-shadow: none; }
+  .dock .btn:hover { background: #303a45; }
+  .dock .btn.close:hover { background: #d9443c; color: #fff; }
+  .dock.off .bar { background: #191d22; border-color: #2b333b; color: #8793a0; }
+  .dock.off .ttl { background: #22282e; box-shadow: inset 0 0 0 1px #2e363f; }
+  .dock.off .mark { background: #52606e; }
+  .dock.off .btns { border-color: #343e48; }
+  .dock.off .btn { color: #768391; box-shadow: inset 1px 0 0 #343e48; }
+
+  /* D. Ink */
+  .ink .bar {
+    height: 30px;
+    background: #252a30;
+    border: 1px solid #252a30;
+    border-bottom: 1px solid #3a424b;
+    color: #e8eef4;
+    font-size: 12.5px;
+    font-weight: 600;
+    letter-spacing: .15px;
+  }
+  .ink .bar::after {
+    content: "";
+    position: absolute;
+    left: 14px;
+    bottom: 0;
+    width: 78px;
+    height: 2px;
+    background: linear-gradient(90deg, #3daee9, rgba(61,174,233,0));
+  }
+  .ink .grid4 { display: grid; grid-template-columns: 4px 4px; gap: 2px; margin: 0 10px 0 14px; }
+  .ink .grid4 i { width: 4px; height: 4px; background: #3daee9; border-radius: 1px; }
+  .ink .btn { width: 40px; color: #dfe7ee; }
+  .ink .btn:hover { background: rgba(255,255,255,.07); }
+  .ink .btn.close:hover { background: #d9443c; color: #fff; }
+  .ink.off .bar { background: #20252a; border-color: #20252a; border-bottom-color: #2f363e; color: #8b97a4; }
+  .ink.off .bar::after { opacity: 0; }
+  .ink.off .grid4 i { background: #4d5a67; }
+  .ink.off .btn { color: #74808d; }
+  .inactive-label { margin: 8px 0 0; font-size: 10.5px; color: #6f7c8a; letter-spacing: .2px; text-transform: uppercase; }
+</style>
+</head>
+<body>
+  <h1>Title bar ideas for the Default layout</h1>
+  <p class="lead">Four original designs drawn for the dark slate bar (<b style="color:#b7c2ce">#252A30</b>, white text, accent <b style="color:#8fd2f5">#3DAEE9</b>). Each uses square outer corners and a thin 1 px frame unless noted.</p>
+  <div class="grid">
+
+    <div class="card slate">
+      <span class="tag">calm · flat</span>
+      <h2>A. Slate Line</h2>
+      <p class="note">The bar's own colour, one blue accent mark at the left, and plain line glyphs. The frame is a thin neutral grey instead of a thick glass border.</p>
+      <div class="desk">
+        <div class="win">
+          <div class="bar">
+            <div class="ttl"><i class="mark"></i><span>Officiumsera — Settings</span></div>
+            <div class="btns">
+              <div class="btn"><svg width="11" height="11" viewBox="0 0 11 11"><path d="M1 6h9" stroke="currentColor" stroke-width="1.2"/></svg></div>
+              <div class="btn"><svg width="11" height="11" viewBox="0 0 11 11"><rect x="1.5" y="1.5" width="8" height="8" fill="none" stroke="currentColor" stroke-width="1.2"/></svg></div>
+              <div class="btn close"><svg width="11" height="11" viewBox="0 0 11 11"><path d="M1.5 1.5l8 8M9.5 1.5l-8 8" stroke="currentColor" stroke-width="1.2"/></svg></div>
+            </div>
+          </div>
+          <div class="body"><div class="row mid"></div><div class="row"></div><div class="row short"></div></div>
+        </div>
+        <div class="win" style="margin-top:12px">
+          <div class="bar">
+            <div class="ttl"><i class="mark"></i><span>Background window</span></div>
+            <div class="btns">
+              <div class="btn"><svg width="11" height="11" viewBox="0 0 11 11"><path d="M1 6h9" stroke="currentColor" stroke-width="1.2"/></svg></div>
+              <div class="btn"><svg width="11" height="11" viewBox="0 0 11 11"><rect x="1.5" y="1.5" width="8" height="8" fill="none" stroke="currentColor" stroke-width="1.2"/></svg></div>
+              <div class="btn close"><svg width="11" height="11" viewBox="0 0 11 11"><path d="M1.5 1.5l8 8M9.5 1.5l-8 8" stroke="currentColor" stroke-width="1.2"/></svg></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <p class="caption"><b>Inactive:</b> darker face, mute text and mark. Title 12.5 px Segoe UI Semibold, 32 px bar, 44 px buttons.</p>
+    </div>
+
+    <div class="card plate off">
+      <span class="tag">centred · soft</span>
+      <h2>B. Plate</h2>
+      <p class="note">A slightly lighter slate plate with a soft top highlight. The title is centred beside a blue status dot, and the buttons are separate rounded keycaps.</p>
+      <div class="desk">
+        <div class="win">
+          <div class="bar">
+            <div class="ttl"><i class="dot"></i><span>Officiumsera — Settings</span></div>
+            <div class="btns">
+              <div class="btn"><svg width="11" height="11" viewBox="0 0 11 11"><path d="M1 6h9" stroke="currentColor" stroke-width="1.3"/></svg></div>
+              <div class="btn"><svg width="11" height="11" viewBox="0 0 11 11"><rect x="1.5" y="1.5" width="8" height="8" fill="none" stroke="currentColor" stroke-width="1.3"/></svg></div>
+              <div class="btn close"><svg width="11" height="11" viewBox="0 0 11 11"><path d="M1.5 1.5l8 8M9.5 1.5l-8 8" stroke="currentColor" stroke-width="1.3"/></svg></div>
+            </div>
+          </div>
+          <div class="body"><div class="row mid"></div><div class="row"></div><div class="row short"></div></div>
+        </div>
+        <div class="win" style="margin-top:12px">
+          <div class="bar">
+            <div class="ttl"><i class="dot"></i><span>Background window</span></div>
+            <div class="btns">
+              <div class="btn"><svg width="11" height="11" viewBox="0 0 11 11"><path d="M1 6h9" stroke="currentColor" stroke-width="1.3"/></svg></div>
+              <div class="btn"><svg width="11" height="11" viewBox="0 0 11 11"><rect x="1.5" y="1.5" width="8" height="8" fill="none" stroke="currentColor" stroke-width="1.3"/></svg></div>
+              <div class="btn close"><svg width="11" height="11" viewBox="0 0 11 11"><path d="M1.5 1.5l8 8M9.5 1.5l-8 8" stroke="currentColor" stroke-width="1.3"/></svg></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <p class="caption"><b>Inactive:</b> softer plate, grey dot and dimmed keycaps. Title 13 px, 34 px bar, 30×22 px keycaps.</p>
+    </div>
+
+    <div class="card dock off">
+      <span class="tag">grouped · bar-like</span>
+      <h2>C. Dock</h2>
+      <p class="note">The title sits in a raised chip that echoes the bar's module slots. The three buttons share one outlined group with narrow dividers.</p>
+      <div class="desk">
+        <div class="win">
+          <div class="bar">
+            <div class="ttl"><i class="mark"></i><span>Officiumsera — Settings</span></div>
+            <div class="spacer"></div>
+            <div class="btns">
+              <div class="btn"><svg width="11" height="11" viewBox="0 0 11 11"><path d="M1 6h9" stroke="currentColor" stroke-width="1.2"/></svg></div>
+              <div class="btn"><svg width="11" height="11" viewBox="0 0 11 11"><rect x="1.5" y="1.5" width="8" height="8" fill="none" stroke="currentColor" stroke-width="1.2"/></svg></div>
+              <div class="btn close"><svg width="11" height="11" viewBox="0 0 11 11"><path d="M1.5 1.5l8 8M9.5 1.5l-8 8" stroke="currentColor" stroke-width="1.2"/></svg></div>
+            </div>
+          </div>
+          <div class="body"><div class="row mid"></div><div class="row"></div><div class="row short"></div></div>
+        </div>
+        <div class="win" style="margin-top:12px">
+          <div class="bar">
+            <div class="ttl"><i class="mark"></i><span>Background window</span></div>
+            <div class="spacer"></div>
+            <div class="btns">
+              <div class="btn"><svg width="11" height="11" viewBox="0 0 11 11"><path d="M1 6h9" stroke="currentColor" stroke-width="1.2"/></svg></div>
+              <div class="btn"><svg width="11" height="11" viewBox="0 0 11 11"><rect x="1.5" y="1.5" width="8" height="8" fill="none" stroke="currentColor" stroke-width="1.2"/></svg></div>
+              <div class="btn close"><svg width="11" height="11" viewBox="0 0 11 11"><path d="M1.5 1.5l8 8M9.5 1.5l-8 8" stroke="currentColor" stroke-width="1.2"/></svg></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <p class="caption"><b>Inactive:</b> the chip recesses into the bar and the group border fades. Title 12.5 px, 36 px bar, 41 px buttons.</p>
+    </div>
+
+    <div class="card ink off">
+      <span class="tag">thin · quiet</span>
+      <h2>D. Ink</h2>
+      <p class="note">Thinnest of the four: no side borders, only a bottom rule. A short blue underline marks the active window; buttons only show a face on hover.</p>
+      <div class="desk">
+        <div class="win">
+          <div class="bar">
+            <i class="grid4"><i></i><i></i><i></i><i></i></i>
+            <div class="ttl"><span>Officiumsera — Settings</span></div>
+            <div class="btns">
+              <div class="btn"><svg width="11" height="11" viewBox="0 0 11 11"><path d="M1 6h9" stroke="currentColor" stroke-width="1.2"/></svg></div>
+              <div class="btn"><svg width="11" height="11" viewBox="0 0 11 11"><rect x="1.5" y="1.5" width="8" height="8" fill="none" stroke="currentColor" stroke-width="1.2"/></svg></div>
+              <div class="btn close"><svg width="11" height="11" viewBox="0 0 11 11"><path d="M1.5 1.5l8 8M9.5 1.5l-8 8" stroke="currentColor" stroke-width="1.2"/></svg></div>
+            </div>
+          </div>
+          <div class="body"><div class="row mid"></div><div class="row"></div><div class="row short"></div></div>
+        </div>
+        <div class="win" style="margin-top:12px">
+          <div class="bar">
+            <i class="grid4"><i></i><i></i><i></i><i></i></i>
+            <div class="ttl"><span>Background window</span></div>
+            <div class="btns">
+              <div class="btn"><svg width="11" height="11" viewBox="0 0 11 11"><path d="M1 6h9" stroke="currentColor" stroke-width="1.2"/></svg></div>
+              <div class="btn"><svg width="11" height="11" viewBox="0 0 11 11"><rect x="1.5" y="1.5" width="8" height="8" fill="none" stroke="currentColor" stroke-width="1.2"/></svg></div>
+              <div class="btn close"><svg width="11" height="11" viewBox="0 0 11 11"><path d="M1.5 1.5l8 8M9.5 1.5l-8 8" stroke="currentColor" stroke-width="1.2"/></svg></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <p class="caption"><b>Inactive:</b> underline disappears, title and glyphs dim. Title 12.5 px, 30 px bar, 40 px buttons.</p>
+    </div>
+
+  </div>
+</body>
+</html>

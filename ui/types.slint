@@ -1,0 +1,35 @@
+// Shared data rows for the settings window.
+
+// One module of the settings window's mini bar, or of the list of modules that
+// can be added to the bar.
+export struct MiniItem {
+    // The config word: "launcher", "clock", ...
+    kind: string,
+    // The name to show: "Launcher", "Clock", ...
+    label: string,
+    // The place in its region, or -1 for a module in the list below the bar.
+    // A spacer is known by its place, because several can be on the bar.
+    index: int,
+}
+
+// One result of the settings search: an option and the page it is on.
+export struct SearchHit {
+    title: string,
+    page: string,
+    // The settings page to open: 0 program, 1 bar, 2 layouts, 3 title bars,
+    // 4 mouse cursors, 5 wallpaper, 6 and up modules.
+    target: int,
+}
+
+// One mouse pointer choice on the cursor page: its name and a small preview.
+export struct CursorRow {
+    name: string,
+    preview: image,
+}
+
+// One thumbnail on the wallpaper page: a folder picture or a built-in one.
+export struct WallpaperChoice {
+    name: string,
+    image: image,
+    selected: bool,
+}

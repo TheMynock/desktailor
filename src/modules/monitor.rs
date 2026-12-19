@@ -114,6 +114,8 @@ pub struct MonitorModule {
     /// The bar that owns this monitor.
     bar: usize,
     timer: Timer,
+    /// True while this module holds a share of the shared sampler.
+    sampler: bool,
 }
 
 impl MonitorModule {
@@ -126,6 +128,15 @@ impl MonitorModule {
             length: Rc::new(Cell::new(200)),
             bar: 0,
             timer: Timer::default(),
+            sampler: false,
+        }
+    }
+}
+
+impl Drop for MonitorModule {
+    fn drop(&mut self) {
+        if self.sampler {
+            crate::monitor::release();
         }
     }
 }
@@ -205,6 +216,10 @@ impl Module for MonitorModule {
     }
 
     fn start(&mut self, ui: &PanelWindow) {
+        if !self.sampler {
+            crate::monitor::acquire();
+            self.sampler = true;
+        }
         let offset = self.offset.clone();
         let length = self.length.clone();
         let parts = self.parts.clone();

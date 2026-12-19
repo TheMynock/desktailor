@@ -391,7 +391,7 @@ fn files(query: &str, max: usize) -> Vec<Hit> {
 
             let factory: ISearchFolderItemFactory =
                 CoCreateInstance(&SearchFolderItemFactory, None, CLSCTX_INPROC_SERVER)?;
-            factory.SetDisplayName(w!("Officiumsera"))?;
+            factory.SetDisplayName(w!("Desktailor"))?;
             factory.SetCondition(&condition)?;
             let root: IShellItem = factory.GetShellItem()?;
             let list: IEnumShellItems = root.BindToHandler(None::<&IBindCtx>, &BHID_EnumItems)?;
@@ -488,9 +488,9 @@ mod tests {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         }
         let items = control_panel();
-        eprintln!("control panel items: {}", items.len());
+        crate::warn!("control panel items: {}", items.len());
         for s in items.iter().take(3) {
-            eprintln!("  {} -> {}", s.title, s.target);
+            crate::warn!("  {} -> {}", s.title, s.target);
         }
         assert!(!items.is_empty());
         assert!(items.iter().all(|s| s.target.starts_with("shell:")));
@@ -502,7 +502,7 @@ mod tests {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         }
         let hits = files("notepad", 3);
-        eprintln!(
+        crate::warn!(
             "file hits: {:?}",
             hits.iter()
                 .map(|h| (&h.title, &h.target))

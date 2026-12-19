@@ -18,9 +18,14 @@ use windows::Win32::System::Registry::{
 /// The Run key, under the current user.
 const RUN_KEY: windows::core::PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 /// The value name. One bar per user, so one name.
-const VALUE: windows::core::PCWSTR = w!("Officiumsera");
+const VALUE: windows::core::PCWSTR = w!("Desktailor");
 /// The values older builds wrote, under the old names of the program.
-const OLD_VALUES: [windows::core::PCWSTR; 2] = [w!("Edgewright"), w!("PlasmaPanel")];
+const OLD_VALUES: [windows::core::PCWSTR; 4] = [
+    w!("Barscape"),
+    w!("Officiumsera"),
+    w!("Edgewright"),
+    w!("PlasmaPanel"),
+];
 
 /// Move the start with Windows setting of an older build to the name used now.
 /// Windows would otherwise start the old program file, next to this one.
@@ -113,7 +118,7 @@ pub fn set_enabled(on: bool) {
         let mut key = HKEY::default();
         let open = RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, 0, KEY_SET_VALUE, &mut key);
         if let Err(e) = open.ok() {
-            eprintln!("start with Windows: could not open the Run key: {e}");
+            crate::warn!("start with Windows: could not open the Run key: {e}");
             return;
         }
         if on {
@@ -122,16 +127,16 @@ pub fn set_enabled(on: bool) {
                     let data = crt_command(&exe.display().to_string());
                     let res = RegSetValueExW(key, VALUE, 0, REG_SZ, Some(&data));
                     if let Err(e) = res.ok() {
-                        eprintln!("start with Windows: could not save the value: {e}");
+                        crate::warn!("start with Windows: could not save the value: {e}");
                     }
                 }
-                Err(e) => eprintln!("start with Windows: could not find the program path: {e}"),
+                Err(e) => crate::warn!("start with Windows: could not find the program path: {e}"),
             }
         } else {
             let res = RegDeleteValueW(key, VALUE);
             // A value that is not there is already off.
             if res.is_err() && res != ERROR_FILE_NOT_FOUND {
-                eprintln!("start with Windows: could not remove the value: {res:?}");
+                crate::warn!("start with Windows: could not remove the value: {res:?}");
             }
         }
         let _ = RegCloseKey(key);

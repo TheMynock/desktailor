@@ -1,0 +1,51 @@
+# The BeOS Deskbar: a short gray bar at the top right, with a yellow
+# title tab on windows.
+[titlebar]
+enabled = true
+skin = "beos"
+
+[[bar]]
+
+[bar.panel]
+name = "Deskbar"
+edge = "top"
+mode = "dock"
+thickness = 36
+padding = 4
+spacing = 4
+background = "#DADADA"
+text_color = "#000000"
+font = "Segoe UI"
+hide_native_taskbar = "full"
+
+[[bar.layout.start]]
+module = "launcher"
+size = 40
+
+[[bar.layout.center]]
+module = "tasks"
+size = "fill"
+
+[[bar.layout.end]]
+module = "tray"
+size = 96
+
+[[bar.layout.end]]
+module = "volume"
+size = 46
+
+[[bar.layout.end]]
+module = "clock"
+size = 84
+
+[[bar.layout.end]]
+module = "system"
+size = 32
+
+[bar.tasks]
+text = "never"
+preview = "tooltip"
+
+[bar.clock]
+format = "12h"
+date = "off"

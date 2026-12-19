@@ -24,6 +24,10 @@ pub struct VolumeModule {
     /// The volume's version when this module last read it. Two bars that show
     /// the module do not fight: each one reads the same change, once.
     seen: Cell<u64>,
+    /// Where the module sits along its bar, in device pixels. The mixer opens
+    /// near it.
+    offset: Rc<Cell<i32>>,
+    length: Rc<Cell<i32>>,
     timer: Timer,
 }
 
@@ -35,6 +39,8 @@ impl VolumeModule {
                 muted: false,
             })),
             seen: Cell::new(0),
+            offset: Rc::new(Cell::new(0)),
+            length: Rc::new(Cell::new(0)),
             timer: Timer::default(),
         }
     }
@@ -55,6 +61,11 @@ impl Module for VolumeModule {
         volume::set_steps(cfg.volume.steps);
     }
 
+    fn set_slot(&mut self, offset: i32, length: i32) {
+        self.offset.set(offset);
+        self.length.set(length);
+    }
+
     fn start(&mut self, ui: &PanelWindow) {
         volume::add_user();
         let state = self.state.clone();
@@ -65,6 +76,12 @@ impl Module for VolumeModule {
             if let Some(ui) = weak.upgrade() {
                 read(&ui, &state);
             }
+        });
+        let offset = self.offset.clone();
+        let length = self.length.clone();
+        ui.global::<VolumeState>().on_mixer(move || {
+            let anchor = offset.get() + length.get() / 2;
+            crate::popup::open_mixer(anchor);
         });
         read(ui, &self.state);
         // The volume can change from another program: read it again each

@@ -1,0 +1,33 @@
+[package]
+name = "officiumsera_hook32"
+version = "0.4.0"
+edition = "2021"
+
+# 32-bit copy of the title bar hook DLL and its small helper program. The main
+# build compiles this package for i686-pc-windows-msvc, so 32-bit programs
+# (FreeOffice, older apps) can receive the hook too. It uses the same source
+# files as the 64-bit hook (see lib.rs).
+
+[lib]
+name = "officiumsera_hook"
+crate-type = ["cdylib"]
+path = "lib.rs"
+
+[[bin]]
+name = "officiumsera_titlebar32"
+path = "main.rs"
+
+[dependencies.windows]
+version = "0.58"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_Security",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+]

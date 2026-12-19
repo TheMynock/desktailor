@@ -394,7 +394,7 @@ impl TrayWindow {
             let hwnd = CreateWindowExW(
                 WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
                 w!("Shell_TrayWnd"),
-                w!("Officiumsera Panel tray"),
+                w!("Desktailor Panel tray"),
                 WS_POPUP,
                 -32000,
                 -32000,
@@ -430,26 +430,33 @@ impl Drop for TrayWindow {
     }
 }
 
+/// Send `TaskbarCreated` to one top-level window. Our own windows are skipped.
+unsafe extern "system" fn send_taskbar_created(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    if is_ours(hwnd) {
+        return TRUE;
+    }
+    let msg = *(lparam.0 as *const u32);
+    let _ = SendMessageTimeoutW(hwnd, msg, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 500, None);
+    TRUE
+}
+
 /// Ask every running program to register its tray icon again.
 ///
 /// Sent, not posted: a program only re-registers while it handles the message,
 /// and programs that answer late would otherwise find Explorer's tray instead of
-/// ours. Sending waits for every window in turn, so it runs on its own thread:
-/// the bar must never wait there.
+/// ours. Each top-level window is asked in turn: a broadcast stops at the first
+/// window that does not answer, so programs after it never hear the message.
+/// Sending waits for every window in turn, so it runs on its own thread: the
+/// bar must never wait there.
 fn ask_programs_to_register() {
     std::thread::spawn(|| unsafe {
         let msg = RegisterWindowMessageW(w!("TaskbarCreated"));
         if msg == 0 {
             return;
         }
-        let _ = SendMessageTimeoutW(
-            HWND_BROADCAST,
-            msg,
-            WPARAM(0),
-            LPARAM(0),
-            SMTO_ABORTIFHUNG,
-            1000,
-            None,
+        let _ = EnumWindows(
+            Some(send_taskbar_created),
+            LPARAM(&msg as *const u32 as isize),
         );
         crate::host::request_pump();
     });
@@ -670,7 +677,7 @@ fn save_state(st: &State) {
     if let Err(e) =
         crate::config::set_shared_lists(&path, "tray", &[("order", order), ("hidden", hidden)])
     {
-        eprintln!("could not save the tray icons: {e}");
+        crate::warn!("could not save the tray icons: {e}");
     }
 }
 
@@ -1043,7 +1050,7 @@ impl Module for TrayModule {
         self.ui = Some(ui.as_weak());
         self.px = (ICON * dpi / 96).clamp(ICON, 64);
         let Some(window) = TrayWindow::get() else {
-            eprintln!("tray: could not make the tray window");
+            crate::warn!("tray: could not make the tray window");
             return;
         };
         self.hwnd.set(window.0 as isize);
@@ -1389,7 +1396,7 @@ impl Module for TrayModule {
         // for a layout on every poll would loop forever and freeze the bar.
         if was != now {
             if let Some(line) = tray_log {
-                eprintln!("{line}");
+                crate::warn!("{line}");
             }
             crate::host::request_relayout();
         }

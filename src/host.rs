@@ -374,6 +374,7 @@ impl Host {
         self.ui.set_launcher_raised(cfg.launcher.raised);
         self.ui.set_launcher_orb(cfg.launcher.orb);
         self.ui.set_clock_date(cfg.clock.date.code());
+        self.ui.set_showdesktop_icon(cfg.showdesktop.icon.code());
         self.ui.set_corner_radius(cfg.panel.radius as f32);
         self.relayout();
         self.pump();
@@ -404,7 +405,7 @@ impl Host {
         }
         self.size.set((w, h));
         self.dpi.set(dpi);
-        eprintln!("bar {} window: {w}x{h} at {dpi} dpi", self.index);
+        crate::warn!("bar {} window: {w}x{h} at {dpi} dpi", self.index);
 
         let n = (w as usize) * (h as usize);
         // Nothing is painted yet: fully clear. Slint paints the bar, and its
@@ -512,7 +513,7 @@ impl Host {
                 .iter()
                 .map(|p| format!("{} {}..{}", p.name, p.offset, p.offset + p.length))
                 .collect();
-            eprintln!(
+            crate::warn!(
                 "bar {} layout: length {length}, {}",
                 self.index,
                 slots.join(", ")
@@ -682,7 +683,7 @@ impl Host {
                 ULW_ALPHA,
             ) {
                 if !ULW_LOGGED.swap(true, Ordering::SeqCst) {
-                    eprintln!("panel: could not show the frame: {e}");
+                    crate::warn!("panel: could not show the frame: {e}");
                 }
             }
             let _ = ReleaseDC(None, screen);

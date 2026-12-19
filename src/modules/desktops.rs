@@ -15,6 +15,7 @@ use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_BINARY};
 
 use super::Module;
+use crate::config::BarCfg;
 use crate::ui::{DesktopsState, PanelWindow};
 
 const KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VirtualDesktops");
@@ -22,6 +23,7 @@ const KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\
 pub struct DesktopsModule {
     timer: Timer,
     last: Rc<RefCell<String>>,
+    names: Rc<RefCell<Vec<String>>>,
 }
 
 impl DesktopsModule {
@@ -29,6 +31,7 @@ impl DesktopsModule {
         DesktopsModule {
             timer: Timer::default(),
             last: Rc::new(RefCell::new(String::from("x"))),
+            names: Rc::new(RefCell::new(Vec::new())),
         }
     }
 }
@@ -55,8 +58,9 @@ fn read_binary(name: &str) -> Option<Vec<u8>> {
     }
 }
 
-/// "2 / 4", or empty when Windows does not list the desktops.
-fn desktop_label() -> String {
+/// "2 / 4", or the desktop's name from the config; empty when Windows does
+/// not list the desktops.
+fn desktop_label(names: &[String]) -> String {
     let Some(ids) = read_binary("VirtualDesktopIDs") else {
         return String::new();
     };
@@ -70,14 +74,17 @@ fn desktop_label() -> String {
     }
     for i in 0..count {
         if ids[i * 16..i * 16 + 16] == current[..] {
+            if let Some(name) = names.get(i).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                return name.to_string();
+            }
             return format!("{} / {}", i + 1, count);
         }
     }
     String::new()
 }
 
-fn push(ui: &PanelWindow, last: &Rc<RefCell<String>>) {
-    let label = desktop_label();
+fn push(ui: &PanelWindow, last: &Rc<RefCell<String>>, names: &Rc<RefCell<Vec<String>>>) {
+    let label = desktop_label(&names.borrow());
     if *last.borrow() == label {
         return;
     }
@@ -90,18 +97,23 @@ impl Module for DesktopsModule {
         "desktops"
     }
 
+    fn configure(&mut self, cfg: &BarCfg) {
+        *self.names.borrow_mut() = cfg.desktops.names.clone();
+    }
+
     fn start(&mut self, ui: &PanelWindow) {
         ui.global::<DesktopsState>()
             .on_prev(|| crate::keys::switch_desktop(-1));
         ui.global::<DesktopsState>()
             .on_next(|| crate::keys::switch_desktop(1));
-        push(ui, &self.last);
+        push(ui, &self.last, &self.names);
         let weak = ui.as_weak();
         let last = self.last.clone();
+        let names = self.names.clone();
         self.timer
             .start(TimerMode::Repeated, Duration::from_millis(500), move || {
                 if let Some(ui) = weak.upgrade() {
-                    push(&ui, &last);
+                    push(&ui, &last, &names);
                 }
             });
     }

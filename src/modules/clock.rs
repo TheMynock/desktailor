@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -111,6 +111,7 @@ impl Module for ClockModule {
         // What the marks were read for: today's date and the reminders revision.
         let seen = Rc::new(Cell::new((0i32, 0u32, 0u32, u64::MAX)));
         let marks = Rc::new(Cell::new((false, false)));
+        let fired = Rc::new(RefCell::new(Vec::<String>::new()));
         refresh_marks(&seen, &marks);
         update(ui, format.get(), marks.get());
         let weak = ui.as_weak();
@@ -122,12 +123,47 @@ impl Module for ClockModule {
                     refresh_marks(&seen, &marks);
                     update(&ui, format.get(), marks.get());
                 }
+                check_alarms(&fired);
             });
     }
 
     fn set_slot(&mut self, offset: i32, length: i32) {
         self.offset.set(offset);
         self.length.set(length);
+    }
+}
+
+/// Ring any alarm whose time is now. Each alarm rings once a minute, and a
+/// one-time alarm is taken off the list when it rings.
+fn check_alarms(fired: &Rc<RefCell<Vec<String>>>) {
+    let t = unsafe { GetLocalTime() };
+    let hm = format!("{:02}:{:02}", t.wHour, t.wMinute);
+    let day = crate::calendar::date_key(t.wYear as i32, t.wMonth as u32, t.wDay as u32);
+    for alarm in crate::calendar::load_alarms() {
+        if alarm.time != hm {
+            continue;
+        }
+        let key = format!(
+            "{day} {hm} {} {}",
+            if alarm.daily { "daily" } else { "once" },
+            alarm.label
+        );
+        if fired.borrow().iter().any(|k| k == &key) {
+            continue;
+        }
+        {
+            let mut list = fired.borrow_mut();
+            list.push(key);
+            if list.len() > 32 {
+                list.remove(0);
+            }
+        }
+        if !alarm.daily {
+            crate::calendar::remove_one_time_alarm(&alarm.time, &alarm.label);
+            crate::popup::refresh_calendar_alarms();
+        }
+        let label = alarm.label;
+        crate::popup::notice("Desktailor alarm", &format!("Alarm: {label}"));
     }
 }
 

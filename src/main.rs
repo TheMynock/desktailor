@@ -2,10 +2,14 @@
 //! This file owns the window, appbar registration, config reloading and
 //! message routing. Drawing lives in host.rs, modules in modules/.
 
+// A release build starts without a console window.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod apps;
 mod autostart;
 mod calendar;
 mod config;
+mod cursor;
 mod host;
 mod import;
 mod jumplist;
@@ -22,8 +26,10 @@ mod popup;
 mod power;
 mod search;
 mod taskbar;
+mod titlebar;
 mod tooltip;
 mod ui;
+mod update;
 mod volume;
 mod weather;
 
@@ -82,6 +88,8 @@ static AUTOHIDE_IN_USE: AtomicBool = AtomicBool::new(false);
 
 static CONFIG: Mutex<Option<Config>> = Mutex::new(None);
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+/// True once Windows has ended the session and the cleanup has started.
+static SESSION_ENDING: AtomicBool = AtomicBool::new(false);
 
 /// One bar's window, with what the popups and the dock need to know about it.
 struct BarWindow {
@@ -296,7 +304,7 @@ pub fn bar_edge() -> Edge {
 pub fn current_config() -> Config {
     CONFIG
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .clone()
         .unwrap_or_else(Config::builtin)
 }
@@ -355,12 +363,14 @@ fn set_config(cfg: Config) {
     // A tap of the Windows key opens the launcher, unless the config keeps
     // Windows' own Start menu on that key.
     keys::apply(cfg.keys.windows_key);
+    // The title bar skin follows its own table, which belongs to the program.
+    titlebar::apply(&cfg.titlebar);
     let autohide = cfg.bars.iter().filter(|b| b.panel.autohide).count();
     if autohide != 0 && !AUTOHIDE_IN_USE.load(Ordering::SeqCst) {
-        eprintln!("auto-hide: {autohide} bar(s) use it");
+        crate::warn!("auto-hide: {autohide} bar(s) use it");
     }
     AUTOHIDE_IN_USE.store(autohide != 0, Ordering::SeqCst);
-    *CONFIG.lock().unwrap() = Some(cfg);
+    *CONFIG.lock().unwrap_or_else(|e| e.into_inner()) = Some(cfg);
 }
 
 fn panel_dpi(hwnd: HWND) -> i32 {
@@ -407,7 +417,19 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
 // -------------------------------------------------------------- cleanup ----
 
 /// Everything that must happen on any exit path. Safe to call repeatedly.
+/// Put Windows back as it was, then exit so the update helper can replace this
+/// program file and start the new version.
+pub fn quit_for_update() {
+    cleanup();
+    std::process::exit(0);
+}
+
 fn cleanup() {
+    // Save the playlist now, so a quick exit keeps the last list.
+    player::flush();
+    // Give every skinned window its own frame back, and put the system sizes
+    // back when the skin changed them.
+    titlebar::shutdown();
     MOUSE_HOOK.with(|slot| {
         if let Some(hook) = slot.take() {
             unsafe {
@@ -503,7 +525,7 @@ fn fullscreen_tick() {
     if let Some(covered) = mon {
         if !was || was_mon != mon {
             let what = found.as_ref().map(|(d, _)| d.as_str()).unwrap_or("?");
-            eprintln!("fullscreen app in front ({what}): bars on that screen hidden");
+            crate::warn!("fullscreen app in front ({what}): bars on that screen hidden");
         }
         // A bar that is already away stays away, and a bar that a display
         // change brought back goes away again.
@@ -513,7 +535,7 @@ fn fullscreen_tick() {
         if !was {
             return;
         }
-        eprintln!("fullscreen app gone: bars back");
+        crate::warn!("fullscreen app gone: bars back");
         // The repairs that waited for the app now have a free desktop.
         taskbar::recover_stale_state();
         taskbar::undo_stale_autohide();
@@ -579,7 +601,7 @@ fn autohide_tick() {
         let touch = near_edge && along_edge;
         let want = inside || touch;
         if want != shown {
-            eprintln!(
+            crate::warn!(
                 "auto-hide: bar {index} {}",
                 if want { "back" } else { "away" }
             );
@@ -696,6 +718,13 @@ pub fn monitor_names() -> Vec<String> {
             }
         })
         .collect()
+}
+
+/// The screen rectangle of one screen, in the order the settings window and the
+/// config file number them: 0 is the main screen. Used by the wallpaper module
+/// to match Windows' wallpaper monitors to these numbers.
+pub fn monitor_rect_at(index: usize) -> Option<RECT> {
+    monitors().get(index).map(|m| m.rc)
 }
 
 /// The part of a screen that no bar keeps. A window placed here stays clear of
@@ -837,7 +866,7 @@ fn rebuild_shell(cfg: &Config) {
             b.panel.autohide
         ));
     }
-    eprintln!("shell rebuilt:{bars}");
+    crate::warn!("shell rebuilt:{bars}");
 }
 
 /// How much of the screen the bars on one edge keep, in device pixels at `dpi`.
@@ -1133,7 +1162,9 @@ fn reload_config() {
                 .fold(TaskbarMode::Off, strictest);
             set_config(cfg.clone());
             taskbar::apply(mode);
-            popup::hide();
+            // The wallpaper belongs to the program, not to a bar, so it is
+            // applied even when no bar holds the wallpaper module.
+            crate::modules::wallpaper::configure(cfg.wallpaper.clone());
             unsafe {
                 // A bar that came or went needs a window made or dropped. The
                 // windows that stay are kept: the bars never all vanish, and
@@ -1142,6 +1173,11 @@ fn reload_config() {
                 for i in 0..cfg.bars.len() {
                     apply_bar(i, &cfg);
                 }
+            }
+            // Keep an open app list open across a config reload (reordering
+            // its pins saves the config), unless no bar has a launcher now.
+            if popup::is_open() && !cfg.bars.iter().any(|b| b.shows("launcher")) {
+                popup::hide();
             }
         }
         // Keep the previous good config running.
@@ -1223,7 +1259,7 @@ unsafe fn open_bar(index: usize) -> bool {
         // corners.
         WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED,
         w!("OfficiumseraPanelWindow"),
-        w!("Officiumsera Panel"),
+        w!("Desktailor Panel"),
         WS_POPUP,
         0,
         0,
@@ -1564,6 +1600,23 @@ unsafe fn handle_message(
             LRESULT(0)
         }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_QUERYENDSESSION => {
+            // Allow Windows to shut down or sign out. The clean-up runs in
+            // WM_ENDSESSION, when Windows will not cancel the shutdown.
+            LRESULT(1)
+        }
+        WM_ENDSESSION => {
+            if wparam.0 != 0 {
+                // Put the system title bar sizes and taskbar back before
+                // Windows kills this process. Other bar windows get the same
+                // message; do the work once.
+                if !SESSION_ENDING.swap(true, Ordering::SeqCst) {
+                    cleanup();
+                }
+                PostQuitMessage(0);
+            }
+            LRESULT(0)
+        }
         WM_DESTROY => {
             WINDOWS.with(|w| {
                 let mut w = w.borrow_mut();
@@ -1611,11 +1664,22 @@ fn main() -> windows::core::Result<()> {
         return Ok(());
     }
 
+    // `officiumsera --restore-titlebars`: put the system caption and border
+    // sizes back after a bad exit, then exit.
+    if std::env::args().any(|a| a == "--restore-titlebars") {
+        if titlebar::restore_metrics() {
+            println!("Restored the window title bar sizes.");
+        } else {
+            println!("There was nothing to restore.");
+        }
+        return Ok(());
+    }
+
     // Single instance: a second copy would mistake our state file for a crash.
     let _single =
         unsafe { CreateMutexW(None, false, w!("Local\\OfficiumseraPanelSingleInstance"))? };
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-        eprintln!("Officiumsera Panel is already running.");
+        crate::warn!("Desktailor Panel is already running.");
         return Ok(());
     }
 
@@ -1641,14 +1705,19 @@ fn main() -> windows::core::Result<()> {
     FULLSCREEN.with(|f| f.set(behind_game.is_some()));
     FULLSCREEN_MON.with(|m| m.set(behind_game.as_ref().map(|(_, r)| *r)));
     if let Some((what, _)) = &behind_game {
-        eprintln!("a fullscreen app is in front ({what}): the bars and the taskbar wait");
+        crate::warn!("a fullscreen app is in front ({what}): the bars and the taskbar wait");
     } else {
         // A previous run may have died with the taskbar hidden.
         if taskbar::recover_stale_state() {
-            eprintln!("Recovered taskbar from a previous crash.");
+            crate::warn!("Recovered taskbar from a previous crash.");
         }
         // A run that was killed had no chance to undo its auto-hide change.
         taskbar::undo_stale_autohide();
+    }
+    // A previous run that died in the system-sizes layout left thin captions
+    // on every window: put the saved sizes back before the bars start.
+    if titlebar::restore_metrics() {
+        crate::warn!("title bar skins: put the system window sizes back after a previous exit");
     }
 
     // Config: create defaults if missing; fall back to built-in if broken.
@@ -1713,7 +1782,8 @@ fn main() -> windows::core::Result<()> {
         }
 
         let _watcher = start_watcher(path.clone());
-        eprintln!("Config: {}", path.display());
+        crate::warn!("Config: {}", path.display());
+        update::check_at_startup();
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {

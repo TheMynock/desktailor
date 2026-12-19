@@ -1,0 +1,75 @@
+# Windows XP: the blue Luna taskbar with a green Start button.
+[titlebar]
+enabled = true
+skin = "winxp"
+
+[[bar]]
+
+[bar.panel]
+name = "Taskbar"
+edge = "bottom"
+monitor = 1
+mode = "full"
+thickness = 40
+padding = 2
+spacing = 3
+background = "#245EDB"
+text_color = "#FFFFFF"
+font = "Tahoma"
+hide_native_taskbar = "full"
+
+[[bar.layout.start]]
+module = "launcher"
+size = 92
+
+# Show Desktop: the Classic button right after Start.
+[[bar.layout.start]]
+module = "showdesktop"
+size = 40
+
+[[bar.layout.center]]
+module = "tasks"
+size = "fill"
+
+[[bar.layout.end]]
+module = "tray"
+size = 130
+
+[[bar.layout.end]]
+module = "volume"
+size = 46
+
+[[bar.layout.end]]
+module = "clock"
+size = 80
+
+[[bar.layout.end]]
+module = "system"
+size = 34
+
+[bar.tasks]
+style = "raised"
+quick_launch = true
+preview = "tooltip"
+
+[bar.launcher]
+label = "start"
+icon = "flag"
+raised = true
+background = "#3C9F3C"
+
+[bar.tray]
+background = "#2E8BE0"
+
+[bar.volume]
+background = "#2E8BE0"
+
+[bar.system]
+background = "#2E8BE0"
+
+[bar.clock]
+date = "off"
+background = "#2E8BE0"
+
+[bar.showdesktop]
+icon = "classic"

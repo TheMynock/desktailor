@@ -1,0 +1,83 @@
+# Mac OS 8 and 9: the Platinum menu bar at the top with the rainbow apple,
+# and a gray dock at the bottom with the open windows.
+[titlebar]
+enabled = true
+skin = "platinum"
+
+[[bar]]
+
+[bar.panel]
+name = "Menu bar"
+edge = "top"
+mode = "full"
+thickness = 24
+padding = 8
+spacing = 8
+background = "#DDDDDD"
+text_color = "#000000"
+font = "Arial"
+hide_native_taskbar = "full"
+
+[[bar.layout.start]]
+module = "launcher"
+size = 40
+
+[[bar.layout.center]]
+module = "title"
+size = "fill"
+
+[[bar.layout.end]]
+module = "tray"
+size = 100
+
+[[bar.layout.end]]
+module = "volume"
+size = 46
+
+[[bar.layout.end]]
+module = "clock"
+size = 150
+
+[[bar.layout.end]]
+module = "system"
+size = 28
+
+[bar.launcher]
+icon = "apple"
+
+[bar.clock]
+format = "12h"
+date = "beside"
+
+[bar.tray]
+style = "flat"
+
+[bar.volume]
+style = "flat"
+
+[bar.system]
+style = "flat"
+
+[[bar]]
+
+[bar.panel]
+name = "Dock"
+edge = "bottom"
+mode = "dock"
+thickness = 44
+dock_margin = 8
+padding = 6
+spacing = 4
+background = "#DDDDDD"
+text_color = "#000000"
+font = "Arial"
+classic = true
+hide_native_taskbar = "full"
+
+[[bar.layout.center]]
+module = "tasks"
+size = "fill"
+
+[bar.tasks]
+text = "never"
+preview = "tooltip"

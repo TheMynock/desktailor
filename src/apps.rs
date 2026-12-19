@@ -357,14 +357,11 @@ pub fn same(a: &Path, b: &Path) -> bool {
     if a.as_os_str().eq_ignore_ascii_case(b.as_os_str()) {
         return true;
     }
+    // Only the same full program path counts. Two programs can share a file
+    // name (Firefox and Firefox Nightly are both firefox.exe), and comparing
+    // names alone made them one button.
     let (a, b) = (program(a), program(b));
-    if a.as_os_str().eq_ignore_ascii_case(b.as_os_str()) {
-        return true;
-    }
-    match (a.file_name(), b.file_name()) {
-        (Some(x), Some(y)) => x.eq_ignore_ascii_case(y),
-        _ => false,
-    }
+    a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
 }
 
 /// Does this config entry point at `path`? An entry is "Name|command" or a

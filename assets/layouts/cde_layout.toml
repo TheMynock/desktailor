@@ -1,0 +1,61 @@
+# The CDE panel: a chunky gray bottom bar with workspaces, a launcher
+# and a bold title bar on windows.
+[titlebar]
+enabled = true
+skin = "cde"
+
+[[bar]]
+
+[bar.panel]
+name = "CDE Panel"
+edge = "bottom"
+mode = "full"
+thickness = 42
+padding = 4
+spacing = 4
+background = "#A8A8A8"
+text_color = "#000000"
+font = "Arial"
+classic = true
+hide_native_taskbar = "full"
+
+[[bar.layout.start]]
+module = "launcher"
+size = 44
+
+[[bar.layout.start]]
+module = "desktops"
+size = 88
+
+[[bar.layout.center]]
+module = "tasks"
+size = "fill"
+
+[[bar.layout.end]]
+module = "tray"
+size = 120
+
+[[bar.layout.end]]
+module = "volume"
+size = 46
+
+[[bar.layout.end]]
+module = "clock"
+size = 100
+
+[[bar.layout.end]]
+module = "system"
+size = 36
+
+[bar.tasks]
+style = "raised"
+preview = "tooltip"
+
+[bar.tray]
+style = "raised"
+
+[bar.volume]
+style = "raised"
+
+[bar.system]
+style = "raised"

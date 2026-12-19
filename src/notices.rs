@@ -196,7 +196,7 @@ pub fn start() {
                 }
             });
         if spawned.is_err() {
-            eprintln!("notifications: could not start the watcher");
+            crate::warn!("notifications: could not start the watcher");
         }
     });
 }

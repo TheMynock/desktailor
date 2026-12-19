@@ -1,7 +1,7 @@
 //! Config model. Pure data + parsing; no Windows types.
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use serde::Deserialize;
 
@@ -27,9 +27,9 @@ pub enum Transparency {
     Off,
     /// See-through, showing the desktop as it is.
     Clear,
-    /// See-through, keeping most of the bar's colour: the glass look.
+    /// See-through, keeping most of the bar's color: the glass look.
     Glass,
-    /// See-through, keeping little of the bar's colour: almost clear.
+    /// See-through, keeping little of the bar's color: almost clear.
     Frosted,
 }
 
@@ -55,212 +55,7 @@ impl Transparency {
     }
 }
 
-pub const DEFAULT_CONFIG: &str = r##"# Officiumsera Panel configuration. Saved changes apply live.
-#
-# Each bar is one [[bar]] table: its own options in [bar.panel], its own
-# modules and the settings of those modules. Each screen has its own four
-# edges, so a screen can hold one top bar and one bottom bar, and the next
-# screen can as well.
-
-# The launcher's own list belongs to the program, not to one bar: every
-# launcher, on every bar, shows the same pins.
-[launcher]
-# Paths to programs or shortcuts, or program names that are in PATH.
-# "Friendly name|command" shows your own name under the icon.
-# Example: pinned = ["File Explorer|C:\\Windows\\explorer.exe", "notepad"]
-pinned = []
-
-# Programs pinned to the task list, shared by every bar's task list. A pinned
-# app shows at the front even when it is not running; clicking it starts it.
-# "Friendly name|command" works as in [launcher].
-[task_pins]
-pinned = []
-# The order of the task buttons, shared in the same way: dragging a button on
-# one bar moves it on every bar. Written by the program.
-order = []
-
-# The system tray. There is one tray for the whole program, so these lists are
-# shared too: they follow the tray to another bar. `order` and `hidden` are
-# written when you drag icons and are best left alone. Icons that are not in
-# `order` keep their place at the end; icons in `hidden` live in the popup
-# behind the chevron.
-[tray]
-order = []
-hidden = []
-
-# The weather belongs to the whole program: every weather module, on every bar,
-# shows the same place with the same units, and they read the weather together.
-# A bar's own `[bar.weather]` table sets only its frame and colour. Loading
-# another layout keeps this table, so the place and the saved places stay.
-[weather]
-# A city name, or a zip code in the United States.
-city = "New York"
-# "imperial" is Fahrenheit and mph; "metric" is Celsius and km/h.
-units = "imperial"
-# Minutes between two reads of the weather.
-refresh = 30
-# Places saved in the settings window. The module's right-click menu lists
-# them, so one click changes the place on every bar.
-locations = []
-
-# Keys. Ctrl+Alt+Space opens the launcher and Ctrl+Alt+S opens the settings
-# window. A tap of the Windows key opens the launcher too, as that key opens
-# the Start menu in Windows. Set windows_key = false to keep Windows' own
-# Start menu on that key; a right click on the launcher button always opens it.
-[keys]
-windows_key = true
-
-[[bar]]
-
-[bar.panel]
-name = "Bar 1"              # the name the settings window shows for this bar
-edge = "bottom"            # "top" | "bottom" | "left" | "right"
-monitor = 1                # the screen the bar sits on: 1 is the main screen,
-                           # 2 the next one, left to right
-mode = "full"              # "full" (whole edge) | "dock" (shorter, floating)
-autohide = false           # true = the bar leaves its edge, and comes back when
-                           # the mouse touches that edge
-thickness = 48             # how thick the bar is, logical pixels (32 ... 120)
-dock_max_length = 0        # longest dock, logical pixels. A dock is as long as its
-                           # modules need, up to this. 0 = one third of the edge;
-                           # there the task list hides its extra buttons.
-dock_margin = 8            # gap between dock and screen edge (dock mode)
-padding = 8                # empty space at both ends of the bar
-spacing = 6                # gap between items
-background = "#252A30"
-text_color = "#FFFFFF"     # colour of the clock and the window titles
-font = "Segoe UI"          # font of the text on the bar
-radius = 0                 # round the bar's corners, 0 ... 40 pixels
-opacity = 100              # how solid the bar is, percent
-                           # "off" | "clear" | "glass" | "frosted": what the
-                           # desktop behind the bar does. "off" is solid;
-                           # "clear" shows it as it is; "glass" keeps more of
-                           # the bar's colour, "frosted" keeps less.
-transparency = "off"
-
-# What to do with the native Windows taskbar:
-#   "off"      - leave it alone
-#   "autohide" - auto-hide it (it still appears when the mouse hits the edge)
-#   "full"     - auto-hide AND hide its windows so it never appears
-hide_native_taskbar = "full"
-
-# Modules are placed in three regions. size is logical pixels or "fill".
-# A "fill" item in the center region takes all space between start and end.
-# "spacer" is an empty module: it only takes its size.
-
-[[bar.layout.start]]
-module = "launcher"
-size = 48
-
-[[bar.layout.center]]
-module = "tasks"
-size = "fill"
-
-[[bar.layout.end]]
-module = "tray"
-size = 120
-
-[[bar.layout.end]]
-module = "volume"
-size = 46
-
-[[bar.layout.end]]
-module = "clock"
-size = 90
-
-[[bar.layout.end]]
-module = "system"
-size = 36
-
-# The task list. Its pinned apps and its button order are in [task_pins] at the
-# top of this file, and every bar's task list shows them.
-[bar.tasks]
-# "running" shows the title of an open window beside its icon. "never"
-# shows icons only.
-text = "running"
-# What a hover shows: "tooltip" shows the title, "live" shows a live preview
-# of the window. A pinned app that is not running always shows a tooltip.
-preview = "live"
-# Quick Launch: pins stay in their own section, and every open window shows in
-# a second section, even when its app is pinned.
-quick_launch = false
-# Width of the Quick Launch section, logical pixels, from the start of the
-# task list to its divider. 0 fits every pinned app. Drag the divider on the
-# bar to set it; the pins that do not fit move behind the chevron.
-quick_launch_width = 0
-# Space between two task buttons, in pixels.
-spacing = 4
-# true: the task buttons stay centred on the bar when windows open and close.
-centered = false
-
-# The system tray. Its `order` and `hidden` lists are in [tray] at the top of
-# this file.
-
-# The launcher shows a grid button (the app list) and then one icon per pinned
-# app. It sizes itself, so the size in the layout is only a fallback. Its pins
-# are in [launcher] at the top of this file.
-[bar.launcher]
-# How many app rows the open list shows before it scrolls.
-max_rows = 14
-
-# Clock face: "12h" (with am/pm) or "24h". The date goes "below" the time,
-# "beside" it on one line, or not at all ("off").
-[bar.clock]
-format = "12h"
-date = "below"
-
-# A module that runs a command and shows the first line it prints. Add the
-# module to a layout first (the settings window offers it), then fill in this
-# table. `interval` runs it again after that many seconds; 0 runs it only when
-# you click it.
-# [bar.command]
-# command = "ipconfig | findstr IPv4"
-# interval = 0
-# label = ""
-
-# The volume module: a speaker and the volume as a number. Add it to a layout
-# in the settings window. `steps` is how many percent one notch of the mouse
-# wheel changes; a wheel notch over any bar changes the volume.
-# `style` is "flat", "raised" or "sunken", and `background` is the colour of
-# the cell.
-# [bar.volume]
-# steps = 1
-# style = "flat"
-
-# The media module: previous, play/pause, next and the current song. A click
-# on the song opens the playlist window, where you add files, a folder, or an
-# .m3u, .m3u8 or .pls playlist. `style` is "flat", "raised" or "sunken", and
-# `background` is the colour of the cell.
-# [bar.media]
-# style = "flat"
-
-# The weather module: the conditions and the temperature. A click opens the
-# details and the week ahead; a right click reads it again, offers your saved
-# places, or opens this page. The place, the units and the refresh rate are in
-# the shared [weather] table at the top of this file, so every weather module
-# shows the same. `style` is "flat", "raised" or "sunken", and `background`
-# is the colour of the cell.
-# [bar.weather]
-# style = "flat"
-# style = "flat"
-
-# The system monitor: CPU, memory, disk, network, GPU and battery. Each part
-# shows on the bar when true. Battery shows only on a laptop. A click opens
-# the detail panel. The GPU part needs Windows' GPU performance counters; it
-# shows "GPU --" when Windows reports none.
-# [bar.monitor]
-# cpu = true
-# memory = true
-# disk = false
-# network = false
-# gpu = false
-# battery = true
-
-# Every module can have a colour of its own. An empty word means the bar's
-# colour: background = "#2E8BE0". The launcher, tasks, tray, clock, system
-# and title tables all take this key.
-#
-"##;
+pub const DEFAULT_CONFIG: &str = include_str!("../assets/default.toml");
 
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -367,7 +162,7 @@ pub struct PanelCfg {
     pub padding: i32,
     pub spacing: i32,
     pub background: String,
-    /// Colour of the text on the bar: the clock and the window titles.
+    /// Color of the text on the bar: the clock and the window titles.
     pub text_color: String,
     /// Font of the text on the bar, as Windows names it.
     pub font: String,
@@ -433,7 +228,7 @@ impl ItemCfg {
             Some(SizeSpec::Px(v)) => Size::Fixed((*v).clamp(0, 4000)),
             Some(SizeSpec::Keyword(k)) if k.eq_ignore_ascii_case("fill") => Size::Fill,
             Some(SizeSpec::Keyword(k)) => {
-                eprintln!(
+                crate::warn!(
                     "unknown size \"{k}\" for module \"{}\"; using 48",
                     self.module
                 );
@@ -516,7 +311,7 @@ impl TaskPreview {
     }
 }
 
-/// How a task button looks: a flat shape in the bar, or the raised grey box
+/// How a task button looks: a flat shape in the bar, or the raised gray box
 /// of the Windows 95 look.
 #[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -560,7 +355,7 @@ pub struct TasksCfg {
     /// Keep the task buttons centred on the bar: the module takes only the
     /// room its buttons need, so the layout can centre it.
     pub centered: bool,
-    /// Colour behind the buttons, empty for the bar's own colour.
+    /// Color behind the buttons, empty for the bar's own color.
     pub background: String,
 }
 
@@ -590,8 +385,17 @@ pub struct TrayCfg {
     pub hidden: Vec<String>,
     /// The frame under the tray icons.
     pub style: FrameStyle,
-    /// Colour of the tray cell, empty for the bar's own colour.
+    /// Color of the tray cell, empty for the bar's own color.
     pub background: String,
+}
+
+/// The virtual desktops module.
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct DesktopsCfg {
+    /// Names for the desktops, in Windows' order. An empty name shows the
+    /// number instead.
+    pub names: Vec<String>,
 }
 
 /// The gear button that opens the system panel.
@@ -600,7 +404,83 @@ pub struct TrayCfg {
 pub struct SystemCfg {
     /// The frame under the gear.
     pub style: FrameStyle,
-    /// Colour of the gear cell, empty for the bar's own colour.
+    /// Color of the gear cell, empty for the bar's own color.
+    pub background: String,
+}
+
+/// The picture the Show Desktop button draws: a transparent clickable area, or
+/// a visible button. The names describe the picture, not a Windows version:
+/// Windows 7 and later used a thin strip at the end of the taskbar, and older
+/// Windows used an icon beside the Start button.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ShowDesktopIcon {
+    /// No picture: the whole cell is a transparent click target.
+    None,
+    /// An outlined window with a title strip.
+    #[default]
+    #[serde(alias = "win7")]
+    Window,
+    /// A monitor and its stand.
+    #[serde(alias = "win10")]
+    Monitor,
+    /// Two overlapping windows.
+    #[serde(alias = "win11")]
+    Overlap,
+    /// A window with a blue desktop screen.
+    #[serde(alias = "winxp")]
+    Desktop,
+    /// A small beveled gray button with a blue screen.
+    Classic,
+}
+
+impl ShowDesktopIcon {
+    /// The word the config file uses.
+    pub fn word(self) -> &'static str {
+        match self {
+            ShowDesktopIcon::None => "none",
+            ShowDesktopIcon::Window => "window",
+            ShowDesktopIcon::Monitor => "monitor",
+            ShowDesktopIcon::Overlap => "overlap",
+            ShowDesktopIcon::Desktop => "desktop",
+            ShowDesktopIcon::Classic => "classic",
+        }
+    }
+
+    /// The number ui/panel.slint draws. It is also the place of the picture
+    /// in the settings list, so the two must stay in the same order.
+    pub fn code(self) -> i32 {
+        match self {
+            ShowDesktopIcon::None => 0,
+            ShowDesktopIcon::Window => 1,
+            ShowDesktopIcon::Monitor => 2,
+            ShowDesktopIcon::Overlap => 3,
+            ShowDesktopIcon::Desktop => 4,
+            ShowDesktopIcon::Classic => 5,
+        }
+    }
+
+    /// The choice at that place in the settings list.
+    pub fn from_choice(value: i32) -> Self {
+        match value {
+            1 => ShowDesktopIcon::Window,
+            2 => ShowDesktopIcon::Monitor,
+            3 => ShowDesktopIcon::Overlap,
+            4 => ShowDesktopIcon::Desktop,
+            5 => ShowDesktopIcon::Classic,
+            _ => ShowDesktopIcon::None,
+        }
+    }
+}
+
+/// The Show Desktop button: a click minimizes every window, and a second click
+/// brings them back, like the corner of the Windows taskbar.
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct ShowDesktopCfg {
+    /// What the button draws.
+    pub icon: ShowDesktopIcon,
+    /// Color of the cell, empty for the bar's own color.
     pub background: String,
 }
 
@@ -663,10 +543,12 @@ pub struct LauncherCfg {
     pub raised: bool,
     /// A circle behind the picture, so a flag becomes an orb.
     pub orb: bool,
-    /// Colour of the button, empty for the bar's own colour.
+    /// Color of the button, empty for the bar's own color.
     pub background: String,
     /// Rows in the open app list before it scrolls.
     pub max_rows: i32,
+    /// Show recent apps and documents in the open list.
+    pub recent: bool,
 }
 
 impl Default for LauncherCfg {
@@ -679,6 +561,7 @@ impl Default for LauncherCfg {
             orb: false,
             background: String::new(),
             max_rows: 14,
+            recent: false,
         }
     }
 }
@@ -742,7 +625,7 @@ pub struct ClockCfg {
     pub sunken: bool,
     /// Where the date goes, if it shows at all.
     pub date: DateMode,
-    /// Colour of the clock cell, empty for the bar's own colour.
+    /// Color of the clock cell, empty for the bar's own color.
     pub background: String,
 }
 
@@ -750,7 +633,7 @@ pub struct ClockCfg {
 #[derive(Deserialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct TitleCfg {
-    /// Colour of the title cell, empty for the bar's own colour.
+    /// Color of the title cell, empty for the bar's own color.
     pub background: String,
 }
 
@@ -766,7 +649,7 @@ pub struct CommandCfg {
     pub label: String,
     /// The frame under the module.
     pub style: FrameStyle,
-    /// Colour of the cell, empty for the bar's own colour.
+    /// Color of the cell, empty for the bar's own color.
     pub background: String,
 }
 
@@ -776,7 +659,7 @@ pub struct CommandCfg {
 pub struct MediaCfg {
     /// The frame under the module.
     pub style: FrameStyle,
-    /// Colour of the cell, empty for the bar's own colour.
+    /// Color of the cell, empty for the bar's own color.
     pub background: String,
 }
 
@@ -797,7 +680,7 @@ pub struct VolumeCfg {
     pub steps: i32,
     /// The frame under the module.
     pub style: FrameStyle,
-    /// Colour of the cell, empty for the bar's own colour.
+    /// Color of the cell, empty for the bar's own color.
     pub background: String,
 }
 
@@ -849,7 +732,7 @@ pub struct WeatherCfg {
     pub locations: Vec<String>,
     /// The frame under the module.
     pub style: FrameStyle,
-    /// Colour of the cell, empty for the bar's own colour.
+    /// Color of the cell, empty for the bar's own color.
     pub background: String,
 }
 
@@ -866,10 +749,176 @@ impl Default for WeatherCfg {
     }
 }
 
+/// How the wallpaper fills each screen.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum WallpaperStyle {
+    Center,
+    Tile,
+    Stretch,
+    Fit,
+    #[default]
+    Fill,
+    Span,
+}
+
+impl WallpaperStyle {
+    pub fn word(self) -> &'static str {
+        match self {
+            WallpaperStyle::Center => "center",
+            WallpaperStyle::Tile => "tile",
+            WallpaperStyle::Stretch => "stretch",
+            WallpaperStyle::Fit => "fit",
+            WallpaperStyle::Fill => "fill",
+            WallpaperStyle::Span => "span",
+        }
+    }
+
+    /// The order the settings choices show: Fill, Fit, Stretch, Tile, Center,
+    /// Span.
+    pub fn from_choice(value: i32) -> WallpaperStyle {
+        match value {
+            1 => WallpaperStyle::Fit,
+            2 => WallpaperStyle::Stretch,
+            3 => WallpaperStyle::Tile,
+            4 => WallpaperStyle::Center,
+            5 => WallpaperStyle::Span,
+            _ => WallpaperStyle::Fill,
+        }
+    }
+
+    pub fn choice(self) -> i32 {
+        match self {
+            WallpaperStyle::Fill => 0,
+            WallpaperStyle::Fit => 1,
+            WallpaperStyle::Stretch => 2,
+            WallpaperStyle::Tile => 3,
+            WallpaperStyle::Center => 4,
+            WallpaperStyle::Span => 5,
+        }
+    }
+}
+
+/// A picture, a solid color or a folder slideshow.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum WallpaperMode {
+    #[default]
+    Picture,
+    Solid,
+    Slideshow,
+}
+
+impl WallpaperMode {
+    pub fn word(self) -> &'static str {
+        match self {
+            WallpaperMode::Picture => "picture",
+            WallpaperMode::Solid => "solid",
+            WallpaperMode::Slideshow => "slideshow",
+        }
+    }
+
+    /// The order the settings choices show: Picture, Solid color, Slideshow.
+    pub fn from_choice(value: i32) -> WallpaperMode {
+        match value {
+            1 => WallpaperMode::Solid,
+            2 => WallpaperMode::Slideshow,
+            _ => WallpaperMode::Picture,
+        }
+    }
+
+    pub fn choice(self) -> i32 {
+        match self {
+            WallpaperMode::Picture => 0,
+            WallpaperMode::Solid => 1,
+            WallpaperMode::Slideshow => 2,
+        }
+    }
+}
+
+/// One screen's own wallpaper, in the shared `[wallpaper]` table.
+#[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub struct WallpaperMonitorCfg {
+    /// The screen number: 1 is the main screen.
+    pub monitor: i32,
+    pub mode: WallpaperMode,
+    pub picture: String,
+    /// The name of a built-in wallpaper, empty when a picture is used.
+    pub preset: String,
+    pub color: String,
+    /// This screen's own style. Span belongs to all screens, so it is not
+    /// used here.
+    pub style: WallpaperStyle,
+}
+
+impl Default for WallpaperMonitorCfg {
+    fn default() -> Self {
+        WallpaperMonitorCfg {
+            monitor: 1,
+            mode: WallpaperMode::Picture,
+            picture: String::new(),
+            preset: String::new(),
+            color: "#2B4C7E".to_string(),
+            style: WallpaperStyle::Fill,
+        }
+    }
+}
+
+/// The desktop wallpaper, from the top-level `[wallpaper]` table. Saved
+/// layouts keep their own copy; a built-in layout brings its own preset.
+/// A slideshow folder drives the shared screens in Slideshow mode; a screen
+/// with its own entry in `monitors` keeps its own picture, preset or color.
+#[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub struct WallpaperCfg {
+    pub mode: WallpaperMode,
+    pub picture: String,
+    /// The folder whose thumbnails the Picture mode shows.
+    pub picture_folder: String,
+    /// The name of a built-in wallpaper, empty when a picture is used.
+    pub preset: String,
+    pub color: String,
+    pub style: WallpaperStyle,
+    pub folder: String,
+    /// Slideshow mode also plays the built-in wallpapers.
+    pub include_presets: bool,
+    /// Minutes between slideshow pictures.
+    pub interval: i32,
+    pub random: bool,
+    pub monitors: Vec<WallpaperMonitorCfg>,
+}
+
+impl Default for WallpaperCfg {
+    fn default() -> Self {
+        WallpaperCfg {
+            mode: WallpaperMode::Picture,
+            picture: String::new(),
+            picture_folder: String::new(),
+            preset: String::new(),
+            color: "#2B4C7E".to_string(),
+            style: WallpaperStyle::Fill,
+            folder: String::new(),
+            include_presets: false,
+            interval: 30,
+            random: false,
+            monitors: Vec::new(),
+        }
+    }
+}
+
+/// The mouse pointer set, from the top-level `[cursors]` table. Each layout
+/// saves its own choice; an empty name means the Windows default cursors.
+#[derive(Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct CursorCfg {
+    pub scheme: String,
+}
+
 /// The weather belongs to the whole program: every weather module, on every
 /// bar, shows the same place with the same units, and they read the weather
 /// together. This is the top-level `[weather]` table. Each bar's own
-/// `[bar.weather]` table sets only its frame and its colour.
+/// `[bar.weather]` table sets only its frame and its color.
 #[derive(Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct WeatherSharedCfg {
@@ -910,6 +959,185 @@ impl Default for KeysCfg {
     }
 }
 
+/// The picture a skinned title bar draws. The numbers match skins::list().
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum TitleBarSkin {
+    #[default]
+    #[serde(rename = "win9x", alias = "win95")]
+    Win9x,
+    #[serde(rename = "system7")]
+    System7,
+    #[serde(rename = "winxp")]
+    WinXp,
+    #[serde(rename = "win7")]
+    Win7,
+    #[serde(rename = "win10", alias = "win10_light")]
+    Win10,
+    #[serde(rename = "win10_dark")]
+    Win10Dark,
+    #[serde(rename = "aqua")]
+    Aqua,
+    #[serde(rename = "elementary")]
+    Elementary,
+    #[serde(rename = "gnome")]
+    Gnome,
+    #[serde(rename = "slate")]
+    Slate,
+    #[serde(rename = "beos")]
+    BeOS,
+    #[serde(rename = "nextstep")]
+    NextStep,
+    #[serde(rename = "win31")]
+    Win31,
+    #[serde(rename = "cde")]
+    Cde,
+    #[serde(rename = "amiga")]
+    Amiga,
+    #[serde(rename = "kde1")]
+    Kde1,
+    #[serde(rename = "platinum")]
+    Platinum,
+    #[serde(rename = "vista")]
+    Vista,
+}
+
+impl TitleBarSkin {
+    /// Every skin, in the same order as the settings choices and skins::list().
+    pub const ALL: [TitleBarSkin; 18] = [
+        TitleBarSkin::Win9x,
+        TitleBarSkin::System7,
+        TitleBarSkin::WinXp,
+        TitleBarSkin::Win7,
+        TitleBarSkin::Win10,
+        TitleBarSkin::Win10Dark,
+        TitleBarSkin::Aqua,
+        TitleBarSkin::Elementary,
+        TitleBarSkin::Gnome,
+        TitleBarSkin::Slate,
+        TitleBarSkin::BeOS,
+        TitleBarSkin::NextStep,
+        TitleBarSkin::Win31,
+        TitleBarSkin::Cde,
+        TitleBarSkin::Amiga,
+        TitleBarSkin::Kde1,
+        TitleBarSkin::Platinum,
+        TitleBarSkin::Vista,
+    ];
+
+    /// The name the settings window shows for this skin.
+    pub fn label(self) -> &'static str {
+        match self {
+            TitleBarSkin::Win9x => "Windows 9X",
+            TitleBarSkin::System7 => "System 7",
+            TitleBarSkin::WinXp => "Windows XP",
+            TitleBarSkin::Win7 => "Windows 7",
+            TitleBarSkin::Win10 => "Windows 10 Light",
+            TitleBarSkin::Win10Dark => "Windows 10 Dark",
+            TitleBarSkin::Aqua => "Mac OS X",
+            TitleBarSkin::Elementary => "elementary",
+            TitleBarSkin::Gnome => "GNOME",
+            TitleBarSkin::Slate => "Slate Line",
+            TitleBarSkin::BeOS => "BeOS",
+            TitleBarSkin::NextStep => "NeXTSTEP",
+            TitleBarSkin::Win31 => "Windows 3.1",
+            TitleBarSkin::Cde => "CDE",
+            TitleBarSkin::Amiga => "Amiga Workbench",
+            TitleBarSkin::Kde1 => "KDE 1 / 2",
+            TitleBarSkin::Platinum => "Mac OS 8 / 9",
+            TitleBarSkin::Vista => "Windows Vista Aero",
+        }
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            TitleBarSkin::Win9x => "win9x",
+            TitleBarSkin::System7 => "system7",
+            TitleBarSkin::WinXp => "winxp",
+            TitleBarSkin::Win7 => "win7",
+            TitleBarSkin::Win10 => "win10",
+            TitleBarSkin::Win10Dark => "win10_dark",
+            TitleBarSkin::Aqua => "aqua",
+            TitleBarSkin::Elementary => "elementary",
+            TitleBarSkin::Gnome => "gnome",
+            TitleBarSkin::Slate => "slate",
+            TitleBarSkin::BeOS => "beos",
+            TitleBarSkin::NextStep => "nextstep",
+            TitleBarSkin::Win31 => "win31",
+            TitleBarSkin::Cde => "cde",
+            TitleBarSkin::Amiga => "amiga",
+            TitleBarSkin::Kde1 => "kde1",
+            TitleBarSkin::Platinum => "platinum",
+            TitleBarSkin::Vista => "vista",
+        }
+    }
+
+    /// Index in the hook's skin list.
+    pub fn code(self) -> i32 {
+        match self {
+            TitleBarSkin::Win9x => 0,
+            TitleBarSkin::System7 => 1,
+            TitleBarSkin::WinXp => 2,
+            TitleBarSkin::Win7 => 3,
+            TitleBarSkin::Win10 => 4,
+            TitleBarSkin::Win10Dark => 5,
+            TitleBarSkin::Aqua => 6,
+            TitleBarSkin::Elementary => 7,
+            TitleBarSkin::Gnome => 8,
+            TitleBarSkin::Slate => 9,
+            TitleBarSkin::BeOS => 10,
+            TitleBarSkin::NextStep => 11,
+            TitleBarSkin::Win31 => 12,
+            TitleBarSkin::Cde => 13,
+            TitleBarSkin::Amiga => 14,
+            TitleBarSkin::Kde1 => 15,
+            TitleBarSkin::Platinum => 16,
+            TitleBarSkin::Vista => 17,
+        }
+    }
+
+    /// The skin at a settings choice number.
+    pub fn from_choice(value: i32) -> TitleBarSkin {
+        if value < 0 {
+            return TitleBarSkin::default();
+        }
+        Self::ALL.get(value as usize).copied().unwrap_or_default()
+    }
+}
+
+/// The title bar skin: another look for the frames of other windows, from the
+/// top-level `[titlebar]` table. The on/off switch and the skin are saved with
+/// each layout. The blacklist is shared: it applies on every layout while a
+/// skin is on.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct TitleBarCfg {
+    pub enabled: bool,
+    pub skin: TitleBarSkin,
+    /// Programs to leave as they are, by their .exe name. Shared by layouts.
+    pub blacklist: Vec<String>,
+}
+
+impl Default for TitleBarCfg {
+    fn default() -> Self {
+        TitleBarCfg {
+            enabled: false,
+            skin: TitleBarSkin::Win9x,
+            blacklist: Vec::new(),
+        }
+    }
+}
+
+/// A program name in the title bar blacklist: lower case, with `.exe`.
+pub fn clean_exe_name(name: &str) -> String {
+    let name = name.trim().to_lowercase();
+    if name.is_empty() || name.ends_with(".exe") {
+        name
+    } else {
+        format!("{name}.exe")
+    }
+}
+
 /// One bar: its options, its own modules, and the settings of those modules.
 #[derive(Deserialize, Clone, Debug, Default)]
 #[serde(default)]
@@ -927,6 +1155,8 @@ pub struct BarCfg {
     pub volume: VolumeCfg,
     pub weather: WeatherCfg,
     pub monitor: crate::monitor::Parts,
+    pub desktops: DesktopsCfg,
+    pub showdesktop: ShowDesktopCfg,
 }
 
 impl BarCfg {
@@ -956,8 +1186,8 @@ impl BarCfg {
         }
     }
 
-    /// The colour behind a module, when the module's own setting gives one.
-    /// An empty setting means the bar's colour shows through.
+    /// The color behind a module, when the module's own setting gives one.
+    /// An empty setting means the bar's color shows through.
     pub fn tint(&self, kind: &str) -> Option<(u8, u8, u8)> {
         let text = match kind {
             "launcher" => &self.launcher.background,
@@ -970,6 +1200,7 @@ impl BarCfg {
             "media" => &self.media.background,
             "volume" => &self.volume.background,
             "weather" => &self.weather.background,
+            "showdesktop" => &self.showdesktop.background,
             _ => return None,
         };
         if text.trim().is_empty() {
@@ -980,8 +1211,8 @@ impl BarCfg {
     }
 
     /// The alpha of the bar itself: 255 when the desktop must not show through,
-    /// 0 for a clear bar, which uses no colour at all. A glass bar keeps most of
-    /// its colour, so the desktop shows softly through it; a frosted bar keeps
+    /// 0 for a clear bar, which uses no color at all. A glass bar keeps most of
+    /// its color, so the desktop shows softly through it; a frosted bar keeps
     /// less, so it looks almost clear.
     pub fn alpha(&self) -> u8 {
         let solid = self.panel.opacity.clamp(0, 100) as u32;
@@ -1021,7 +1252,7 @@ impl BarCfg {
         // A read every few seconds would only cost network and power.
         self.weather.refresh = self.weather.refresh.clamp(5, 1440);
         if parse_color(&p.background).is_none() {
-            eprintln!("bad background color \"{}\"; using default", p.background);
+            crate::warn!("bad background color \"{}\"; using default", p.background);
             p.background = PanelCfg::default().background;
         }
         if parse_color(&p.text_color).is_none() {
@@ -1095,9 +1326,17 @@ pub struct Config {
     /// top-level `[weather]` table. The weather belongs to the whole program,
     /// so every weather module shows the same place.
     pub weather: WeatherSharedCfg,
+    /// The wallpaper, from the top-level `[wallpaper]` table. It belongs to the
+    /// whole program, not to one bar.
+    pub wallpaper: WallpaperCfg,
     /// The keys that open the launcher and the settings window, from the
     /// top-level `[keys]` table.
     pub keys: KeysCfg,
+    /// The mouse pointer set, from the top-level `[cursors]` table. It is
+    /// saved with each layout.
+    pub cursors: CursorCfg,
+    /// The window title bar skin, from the top-level `[titlebar]` table.
+    pub titlebar: TitleBarCfg,
 }
 
 impl Config {
@@ -1187,7 +1426,7 @@ impl Config {
         cfg.validate();
         if fixed != text {
             if let Err(e) = std::fs::write(path, &fixed) {
-                eprintln!("could not save {}: {e}", path.display());
+                crate::warn!("could not save {}: {e}", path.display());
             }
         }
         // A bar that had to move to another edge is written down too, so the
@@ -1196,7 +1435,7 @@ impl Config {
             if before.get(i) != Some(&bar.panel.edge) {
                 let value = toml_string(bar.panel.edge.word());
                 if let Err(e) = set_bar_key(path, i, "panel", "edge", &value) {
-                    eprintln!("could not save the edge of bar {i}: {e}");
+                    crate::warn!("could not save the edge of bar {i}: {e}");
                 }
             }
         }
@@ -1269,6 +1508,47 @@ impl Config {
         }
         places.truncate(WEATHER_LOCATIONS_MAX);
         self.weather.locations = places;
+        // The wallpaper: make each field clean, and keep the screen list
+        // short.
+        self.wallpaper.picture = self.wallpaper.picture.trim().to_string();
+        self.wallpaper.picture_folder = self.wallpaper.picture_folder.trim().to_string();
+        self.wallpaper.preset = self.wallpaper.preset.trim().to_string();
+        self.wallpaper.folder = self.wallpaper.folder.trim().to_string();
+        self.wallpaper.interval = self.wallpaper.interval.clamp(1, 1440);
+        if parse_color(&self.wallpaper.color).is_none() {
+            self.wallpaper.color = WallpaperCfg::default().color;
+        }
+        self.cursors.scheme = self.cursors.scheme.trim().to_string();
+        let mut monitors: Vec<WallpaperMonitorCfg> = Vec::new();
+        for entry in &self.wallpaper.monitors {
+            if entry.monitor < 1 {
+                continue;
+            }
+            let mut entry = entry.clone();
+            entry.picture = entry.picture.trim().to_string();
+            entry.preset = entry.preset.trim().to_string();
+            if parse_color(&entry.color).is_none() {
+                entry.color = WallpaperCfg::default().color;
+            }
+            if let Some(old) = monitors.iter_mut().find(|m| m.monitor == entry.monitor) {
+                *old = entry;
+            } else {
+                monitors.push(entry);
+            }
+        }
+        monitors.sort_by_key(|m| m.monitor);
+        monitors.truncate(16);
+        self.wallpaper.monitors = monitors;
+        // The title bar blacklist: lower-case program names, no repeats.
+        let mut blocked: Vec<String> = Vec::new();
+        for name in &self.titlebar.blacklist {
+            let name = clean_exe_name(name);
+            if !name.is_empty() && !blocked.contains(&name) {
+                blocked.push(name);
+            }
+        }
+        blocked.truncate(200);
+        self.titlebar.blacklist = blocked;
         // One set of lists for the whole program: every bar's launcher gets the
         // shared pins, and every task list gets the same pins. The bar keeps
         // its own `max_rows`, which is only how tall the app list is.
@@ -1474,6 +1754,7 @@ fn set_bar_key_in(
 /// put the old text back and report the error: the bar must never read a file
 /// that its own settings window broke.
 fn write_config(path: &Path, old: &str, new: String) -> Result<(), String> {
+    invalidate_config_cache();
     match Config::parse(&new) {
         Ok(_) => std::fs::write(path, new).map_err(|e| e.to_string()),
         Err(e) => {
@@ -1495,11 +1776,60 @@ pub fn set_value(
     set_bar_key(path, bar, section, key, value)
 }
 
+/// One parsed config, with the file stamp it was read at.
+struct ConfigCacheEntry {
+    path: PathBuf,
+    len: u64,
+    modified: u128,
+    cfg: Config,
+}
+
+static CONFIG_CACHE: Mutex<Option<ConfigCacheEntry>> = Mutex::new(None);
+
+fn file_stamp(path: &Path) -> Option<(u64, u128)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    Some((meta.len(), modified))
+}
+
+fn invalidate_config_cache() {
+    *CONFIG_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// Read the config, reusing the last parse when the file has not changed.
+/// Most settings changes ask for the same file several times in a row.
+pub fn load_cached(path: &Path) -> Result<Config, String> {
+    let stamp = file_stamp(path);
+    if let Some((len, modified)) = stamp {
+        let cache = CONFIG_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = cache.as_ref() {
+            if entry.path == path && entry.len == len && entry.modified == modified {
+                return Ok(entry.cfg.clone());
+            }
+        }
+    }
+    let cfg = Config::load(path)?;
+    if let Some((len, modified)) = stamp {
+        *CONFIG_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(ConfigCacheEntry {
+            path: path.to_path_buf(),
+            len,
+            modified,
+            cfg: cfg.clone(),
+        });
+    }
+    Ok(cfg)
+}
+
 /// The config as the file holds it now. A quick series of changes builds on
 /// the file, not on the copy the bar loaded: the watcher can reload the bars
 /// between two of them.
 pub fn file_config() -> Config {
-    Config::load(&config_path()).unwrap_or_else(|_| crate::current_config())
+    load_cached(&config_path()).unwrap_or_else(|_| crate::current_config())
 }
 
 /// Replace the pinned apps of the task list in the top-level `[task_pins]`
@@ -1567,10 +1897,79 @@ pub fn set_weather_value(path: &Path, key: &str, value: &str) -> Result<(), Stri
     write_config(path, &old, new)
 }
 
+/// Replace a list in one bar's `[bar.<section>]` table, keeping the rest of
+/// the file. The desktops names are saved this way.
+pub fn set_bar_list(
+    path: &Path,
+    bar: usize,
+    section: &str,
+    key: &str,
+    entries: &[String],
+) -> Result<(), String> {
+    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let new = set_bar_key_in(&old, bar, section, key, &list_literal(entries))?;
+    write_config(path, &old, new)
+}
+
 /// Replace the saved places in the shared `[weather]` table.
 pub fn set_weather_places(path: &Path, places: &[String]) -> Result<(), String> {
     let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let new = set_table_key(&old, "weather", "locations", &list_literal(places))?;
+    write_config(path, &old, new)
+}
+
+/// One screen's wallpaper as the shared `monitors` list writes it.
+fn wallpaper_monitor_literal(monitor: &WallpaperMonitorCfg) -> String {
+    format!(
+        "{{ monitor = {}, mode = {}, picture = {}, preset = {}, color = {}, style = {} }}",
+        monitor.monitor,
+        toml_string(monitor.mode.word()),
+        toml_string(&monitor.picture),
+        toml_string(&monitor.preset),
+        toml_string(&monitor.color),
+        toml_string(monitor.style.word())
+    )
+}
+
+/// Replace the whole shared `[wallpaper]` table in one write. Every change
+/// goes through here, so a quick series of changes cannot lose one when the
+/// config watcher reloads the file.
+pub fn set_wallpaper(path: &Path, cfg: &WallpaperCfg) -> Result<(), String> {
+    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let monitors = format!(
+        "[{}]",
+        cfg.monitors
+            .iter()
+            .map(wallpaper_monitor_literal)
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let pairs: [(&str, String); 11] = [
+        ("mode", toml_string(cfg.mode.word())),
+        ("picture", toml_string(&cfg.picture)),
+        ("picture_folder", toml_string(&cfg.picture_folder)),
+        ("preset", toml_string(&cfg.preset)),
+        ("color", toml_string(&cfg.color)),
+        ("style", toml_string(cfg.style.word())),
+        ("folder", toml_string(&cfg.folder)),
+        ("include_presets", cfg.include_presets.to_string()),
+        ("interval", cfg.interval.to_string()),
+        ("random", cfg.random.to_string()),
+        ("monitors", monitors),
+    ];
+    let mut new = old.clone();
+    for (key, value) in pairs {
+        new = set_table_key(&new, "wallpaper", key, &value)?;
+    }
+    write_config(path, &old, new)
+}
+
+/// Write the mouse pointer set name into the top-level `[cursors]` table.
+/// The cursor page calls it when a scheme is applied, so a saved layout keeps
+/// the pointer set that was in use.
+pub fn set_cursors_value(path: &Path, scheme: &str) -> Result<(), String> {
+    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let new = set_table_key(&old, "cursors", "scheme", &toml_string(scheme.trim()))?;
     write_config(path, &old, new)
 }
 
@@ -1606,6 +2005,30 @@ pub fn set_keys_value(path: &Path, key: &str, value: &str) -> Result<(), String>
 fn keep_keys(path: &Path, old: &KeysCfg) -> Result<(), String> {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let new = set_table_key(&text, "keys", "windows_key", &old.windows_key.to_string())?;
+    write_config(path, &text, new)
+}
+
+/// Set one key in the shared top-level `[titlebar]` table. The settings window
+/// writes the switch, the skin and the blacklist here.
+pub fn set_titlebar_value(path: &Path, key: &str, value: &str) -> Result<(), String> {
+    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let new = set_table_key(&old, "titlebar", key, value)?;
+    write_config(path, &old, new)
+}
+
+/// Replace the programs in the shared title bar blacklist.
+pub fn set_titlebar_blacklist(path: &Path, names: &[String]) -> Result<(), String> {
+    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let new = set_table_key(&old, "titlebar", "blacklist", &list_literal(names))?;
+    write_config(path, &old, new)
+}
+
+/// Keep the shared title bar blacklist when another layout becomes the config.
+/// The on/off switch and the skin belong to the layout, but the list of
+/// programs to leave alone applies on every layout while a skin is on.
+fn keep_titlebar_blacklist(path: &Path, old: &[String]) -> Result<(), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let new = set_table_key(&text, "titlebar", "blacklist", &list_literal(old))?;
     write_config(path, &text, new)
 }
 
@@ -1852,7 +2275,7 @@ fn set_bar_layout_in(
 
 /// Copy bar `from` onto bar `to`: its modules and where they sit, and every
 /// setting that makes it look the way it does (mode, thickness, dock margin and
-/// limit, padding, spacing, colours, font, the taskbar mode). The edge stays:
+/// limit, padding, spacing, colors, font, the taskbar mode). The edge stays:
 /// that is where the bar is, and no two bars may share it. The name stays too,
 /// so the sidebar can tell the bars apart. The tray works on one bar only, so it
 /// is left out of the copy: `true` says that happened.
@@ -2336,7 +2759,11 @@ fn upgrade_clock_format(text: &str) -> Option<String> {
         return None;
     }
     let face = if old_24h { "24h" } else { "12h" };
-    let line = format!("# Clock face: \"12h\" (with am/pm) or \"24h\".\nformat = \"{face}\"");
+    // Keep the file's own line ending, so a repair does not mix line endings
+    // and make the file differ from its saved baseline.
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let line =
+        format!("# Clock face: \"12h\" (with am/pm) or \"24h\".{newline}format = \"{face}\"");
     if has_table {
         // The table is there and only the key is missing.
         let header = if has_bar_table {
@@ -2348,7 +2775,7 @@ fn upgrade_clock_format(text: &str) -> Option<String> {
         let end = at + header.len();
         let mut out = String::with_capacity(text.len() + line.len() + 2);
         out.push_str(&text[..end]);
-        out.push('\n');
+        out.push_str(newline);
         out.push_str(&line);
         out.push_str(&text[end..]);
         return Some(out);
@@ -2358,13 +2785,13 @@ fn upgrade_clock_format(text: &str) -> Option<String> {
         let end = at + "[[bar]]".len();
         let mut out = String::with_capacity(text.len() + line.len() + 16);
         out.push_str(&text[..end]);
-        out.push_str("\n\n[bar.clock]\n");
+        out.push_str(&format!("{newline}{newline}[bar.clock]{newline}"));
         out.push_str(&line);
         out.push_str(&text[end..]);
         return Some(out);
     }
     // An old single-bar file: the upgrade to bars renames this header.
-    Some(format!("{text}\n[clock]\n{line}\n"))
+    Some(format!("{text}{newline}[clock]{newline}{line}{newline}"))
 }
 
 /// "#RRGGBB" -> (r, g, b)
@@ -2378,7 +2805,7 @@ pub fn parse_color(s: &str) -> Option<(u8, u8, u8)> {
 }
 
 /// Gold for holidays and reminders that stays readable on a bar or popup of
-/// this background colour: dark amber on a light background, bright gold on a
+/// this background color: dark amber on a light background, bright gold on a
 /// dark one.
 pub fn holiday_color(r: u8, g: u8, b: u8) -> (u8, u8, u8) {
     let luma = (r as u32 * 299 + g as u32 * 587 + b as u32 * 114) / 1000;
@@ -2392,27 +2819,38 @@ pub fn holiday_color(r: u8, g: u8, b: u8) -> (u8, u8, u8) {
 /// The folders of older builds, newest first, under the old names of the
 /// program. Their files are taken over once, so the bars and their settings are
 /// not lost.
-const OLD_DIRS: [&str; 2] = ["edgewright", "plasma-panel"];
+const OLD_DIRS: [&str; 4] = ["barscape", "officiumsera", "edgewright", "plasma-panel"];
+
+/// Copy a folder tree into `to`, without overwriting files that are there.
+fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(from) else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(to);
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let dst = to.join(entry.file_name());
+        if path.is_dir() {
+            if !dst.exists() {
+                copy_tree(&path, &dst);
+            }
+        } else if !dst.exists() {
+            let _ = std::fs::copy(&path, &dst);
+        }
+    }
+}
 
 pub fn config_dir() -> PathBuf {
     match std::env::var_os("APPDATA") {
         Some(appdata) => {
-            let dir = PathBuf::from(&appdata).join("officiumsera");
+            let dir = PathBuf::from(&appdata).join("desktailor");
             if !dir.exists() {
                 let old = OLD_DIRS
                     .into_iter()
                     .map(|name| PathBuf::from(&appdata).join(name))
                     .find(|p| p.is_dir());
                 if let Some(old) = old {
-                    let _ = std::fs::create_dir_all(&dir);
-                    if let Ok(entries) = std::fs::read_dir(&old) {
-                        for entry in entries.flatten() {
-                            let to = dir.join(entry.file_name());
-                            if !to.exists() {
-                                let _ = std::fs::copy(entry.path(), to);
-                            }
-                        }
-                    }
+                    copy_tree(&old, &dir);
                 }
             }
             dir
@@ -2435,9 +2873,12 @@ pub fn ensure_default_config(path: &Path) -> bool {
         let _ = std::fs::create_dir_all(dir);
     }
     match std::fs::write(path, DEFAULT_CONFIG) {
-        Ok(()) => true,
+        Ok(()) => {
+            invalidate_config_cache();
+            true
+        }
         Err(e) => {
-            eprintln!("could not write default config to {}: {e}", path.display());
+            crate::warn!("could not write default config to {}: {e}", path.display());
             false
         }
     }
@@ -2449,6 +2890,12 @@ pub fn ensure_default_config(path: &Path) -> bool {
 pub fn layouts_dir() -> PathBuf {
     config_dir().join("layouts")
 }
+
+/// Marks in the layouts folder for the built-in layout in use and the clean
+/// copy of the config. Neither has a `.toml` ending, so `layout_names` skips
+/// them.
+const BUILTIN_MARKER: &str = "current-builtin";
+const BASELINE_FILE: &str = "baseline";
 
 /// The saved layouts, by name, in the order the folder lists them.
 pub fn layout_names() -> Vec<String> {
@@ -2493,19 +2940,43 @@ pub fn load_layout(name: &str) -> Result<String, String> {
     let text =
         std::fs::read_to_string(&file).map_err(|e| format!("could not read {clean}: {e}"))?;
     Config::parse(&text).map_err(|e| format!("{clean} does not read: {e}"))?;
-    // The weather is the same on every layout, so it stays as it is now.
+    // The weather is the same on every layout, so it stays as it is now. The
+    // title bar switch and skin come from the layout; only its blacklist is
+    // shared with the other layouts. The wallpaper and the mouse pointer set
+    // belong to the layout too, so they come from the saved file.
     let old = Config::load(&config_path()).ok();
+    invalidate_config_cache();
     std::fs::write(config_path(), text).map_err(|e| e.to_string())?;
     if let Some(old) = old {
+        if let Err(e) = keep_shared_lists(&config_path(), &old) {
+            crate::warn!("could not keep the pins and tray lists: {e}");
+        }
         if let Err(e) = keep_weather(&config_path(), &old.weather) {
-            eprintln!("could not keep the weather: {e}");
+            crate::warn!("could not keep the weather: {e}");
         }
         if let Err(e) = keep_keys(&config_path(), &old.keys) {
-            eprintln!("could not keep the keys: {e}");
+            crate::warn!("could not keep the keys: {e}");
+        }
+        if let Err(e) = keep_titlebar_blacklist(&config_path(), &old.titlebar.blacklist) {
+            crate::warn!("could not keep the title bar blacklist: {e}");
         }
     }
     set_current_layout(Some(&clean));
     Ok(clean)
+}
+
+/// Keep the user's pins, task order and tray lists when another layout becomes
+/// the config. These lists belong to the program, not to one look: loading a
+/// saved layout must not put older pins or an older task order back.
+fn keep_shared_lists(path: &Path, old: &Config) -> Result<(), String> {
+    set_task_pins(path, &old.task_pins.pinned)?;
+    set_task_order(path, &old.task_pins.order)?;
+    set_launcher_list(path, "pinned", &old.launcher.pinned)?;
+    let lists: [(&str, Vec<String>); 2] = [
+        ("order", old.tray.order.clone()),
+        ("hidden", old.tray.hidden.clone()),
+    ];
+    set_shared_lists(path, "tray", &lists)
 }
 
 pub fn remove_layout(name: &str) -> Result<String, String> {
@@ -2533,15 +3004,98 @@ pub fn current_layout() -> Option<String> {
 /// Remember which saved layout the config came from. A built-in layout and a
 /// hand-written config belong to no saved layout, so the name is cleared.
 fn set_current_layout(name: Option<&str>) {
-    let path = layouts_dir().join("current");
+    let dir = layouts_dir();
+    let path = dir.join("current");
     match name {
         Some(name) => {
-            let _ = std::fs::create_dir_all(layouts_dir());
-            let _ = std::fs::write(path, name);
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(&path, name);
+            let _ = std::fs::remove_file(dir.join(BUILTIN_MARKER));
+            write_baseline();
         }
         None => {
-            let _ = std::fs::remove_file(path);
+            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_file(dir.join(BUILTIN_MARKER));
+            let _ = std::fs::remove_file(dir.join(BASELINE_FILE));
         }
+    }
+}
+
+/// The name of the built-in layout in use, if there is one.
+fn current_builtin() -> Option<String> {
+    let name = std::fs::read_to_string(layouts_dir().join(BUILTIN_MARKER)).ok()?;
+    let name = name.trim();
+    if name.is_empty() || !BUILTIN_LAYOUTS.iter().any(|(n, _)| *n == name) {
+        return None;
+    }
+    Some(name.to_string())
+}
+
+/// Remember the built-in layout in use. It is not a saved layout, so the saved
+/// marker is cleared.
+fn set_current_builtin(name: &str) {
+    let dir = layouts_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::remove_file(dir.join("current"));
+    let _ = std::fs::write(dir.join(BUILTIN_MARKER), name);
+    write_baseline();
+}
+
+/// Keep a copy of the config as it was when the layout in use was loaded or
+/// saved. Any change to `config.toml` then shows as unsaved.
+fn write_baseline() {
+    let path = config_path();
+    // Let the upgrades settle in the file first. The watcher reloads the
+    // config and writes its repairs; a repair that lands after this copy would
+    // show the fresh layout as unsaved.
+    let _ = Config::load(&path);
+    invalidate_config_cache();
+    let dir = layouts_dir();
+    match std::fs::read(&path) {
+        Ok(text) => {
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(dir.join(BASELINE_FILE), text);
+        }
+        Err(_) => {
+            let _ = std::fs::remove_file(dir.join(BASELINE_FILE));
+        }
+    }
+}
+
+/// True when the config has changed since the layout in use was loaded or
+/// saved. A missing copy is written once from the current config.
+fn layout_changed() -> bool {
+    let Ok(current) = std::fs::read(config_path()) else {
+        return false;
+    };
+    let path = layouts_dir().join(BASELINE_FILE);
+    match std::fs::read(&path) {
+        Ok(base) => base != current,
+        Err(_) => {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(&path, &current);
+            false
+        }
+    }
+}
+
+/// The layout in use as the Layouts page shows it: the saved layout's name,
+/// the built-in layout's name, or "Custom". " [Unsaved]" follows it when the
+/// setup has changes.
+pub fn current_layout_label() -> String {
+    let saved = current_layout();
+    let builtin = current_builtin();
+    layout_label(saved.as_deref(), builtin.as_deref(), layout_changed())
+}
+
+fn layout_label(saved: Option<&str>, builtin: Option<&str>, changed: bool) -> String {
+    let base = saved.or(builtin).unwrap_or("Custom");
+    if changed {
+        format!("{base} [Unsaved]")
+    } else {
+        base.to_string()
     }
 }
 
@@ -2553,24 +3107,182 @@ pub fn load_builtin(index: usize) -> Result<String, String> {
     };
     Config::parse(text).map_err(|e| format!("{name} does not read: {e}"))?;
     let old = Config::load(&config_path()).ok();
+    invalidate_config_cache();
     std::fs::write(config_path(), *text).map_err(|e| e.to_string())?;
     // A built-in is a starting point, not a saved layout.
-    set_current_layout(None);
     if let Some(old) = old {
         let path = config_path();
-        let _ = set_task_pins(&path, &old.task_pins.pinned);
-        let _ = set_task_order(&path, &old.task_pins.order);
-        let _ = set_launcher_list(&path, "pinned", &old.launcher.pinned);
-        let lists: [(&str, Vec<String>); 2] = [
-            ("order", old.tray.order.clone()),
-            ("hidden", old.tray.hidden.clone()),
-        ];
-        let _ = set_shared_lists(&path, "tray", &lists);
-        // The weather and the keys belong to the whole program too.
+        let _ = keep_shared_lists(&path, &old);
+        // The weather and the keys belong to the whole program too. The
+        // layout brings its own title bar switch and skin; only the blacklist
+        // is shared.
         let _ = keep_weather(&path, &old.weather);
         let _ = keep_keys(&path, &old.keys);
+        let _ = keep_titlebar_blacklist(&path, &old.titlebar.blacklist);
     }
+    // A built-in layout brings a matching built-in wallpaper and mouse
+    // pointer set. Layouts without a matching pointer set use the Windows
+    // default.
+    let (preset, cursor) = builtin_style(name);
+    let wallpaper = WallpaperCfg {
+        preset: preset.to_string(),
+        ..WallpaperCfg::default()
+    };
+    if let Err(e) = set_wallpaper(&config_path(), &wallpaper) {
+        crate::warn!("could not set the built-in wallpaper: {e}");
+    }
+    if let Err(e) = set_cursors_value(&config_path(), cursor) {
+        crate::warn!("could not set the built-in cursor set: {e}");
+    }
+    // A built-in is not a saved layout: the Layouts page shows its name, and
+    // any later change shows as unsaved.
+    set_current_builtin(name);
     Ok((*name).to_string())
+}
+
+/// Copy the main screen's bars onto every screen that has no bar yet. The
+/// copies keep the layout's modules and looks, except the tray, which can be on
+/// one bar only. Returns how many bars were added. The layout baseline is
+/// written again, so the copies do not show as unsaved changes.
+pub fn spread_bars_to_screens(screens: i32) -> Result<usize, String> {
+    let screens = screens.max(1);
+    let path = config_path();
+    // Bring the file to the current shape first: an old layout can hold one bar
+    // under `[panel]`.
+    let _ = Config::load(&path);
+    let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let cfg = Config::parse(&text)?;
+    if screens <= 1 {
+        write_baseline();
+        return Ok(0);
+    }
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let lines: Vec<String> = text.lines().map(|l| l.to_string()).collect();
+    // The bars of the main screen are the pattern. A layout with no bar on the
+    // main screen uses its first bar.
+    let mut template: Vec<usize> = cfg
+        .bars
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b.panel.monitor.max(1) == 1)
+        .map(|(i, _)| i)
+        .collect();
+    if template.is_empty() {
+        template.push(0);
+    }
+    let mut blocks: Vec<(String, Vec<String>)> = Vec::new();
+    for &i in &template {
+        let Some((start, end)) = bar_block(&lines, i) else {
+            continue;
+        };
+        blocks.push((cfg.bars[i].panel.name.clone(), lines[start..end].to_vec()));
+    }
+    let mut out_lines: Vec<String> = lines.clone();
+    while out_lines.last().is_some_and(|l| l.trim().is_empty()) {
+        out_lines.pop();
+    }
+    let mut added = 0usize;
+    for monitor in 1..=screens {
+        if cfg.bars.iter().any(|b| b.panel.monitor.max(1) == monitor) {
+            continue;
+        }
+        for (template_name, block) in &blocks {
+            let copy_name = if template_name.trim().is_empty() {
+                format!("Bar (screen {monitor})")
+            } else {
+                format!("{} (screen {monitor})", template_name.trim())
+            };
+            let copy = copy_bar_block(block, &copy_name, monitor)?;
+            out_lines.push(String::new());
+            out_lines.extend(copy);
+            added += 1;
+        }
+    }
+    if added == 0 {
+        write_baseline();
+        return Ok(0);
+    }
+    let out = join_lines(&out_lines, newline);
+    Config::parse(&out).map_err(|e| format!("the layout copy does not read: {e}"))?;
+    invalidate_config_cache();
+    std::fs::write(&path, &out).map_err(|e| e.to_string())?;
+    write_baseline();
+    Ok(added)
+}
+
+/// One bar's text block as a copy on `monitor`: its name changes, and the tray
+/// module is left out, because the tray works on one bar only.
+fn copy_bar_block(block: &[String], name: &str, monitor: i32) -> Result<Vec<String>, String> {
+    // Drop every `[[bar.layout.*]]` table that holds the tray module.
+    let mut lines: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < block.len() {
+        if block[i].trim().starts_with("[[bar.layout.") {
+            let mut end = i + 1;
+            while end < block.len() && !block[end].trim_start().starts_with('[') {
+                end += 1;
+            }
+            let is_tray = block[i..end].iter().any(|l| {
+                let t = l.trim();
+                t.starts_with("module")
+                    && t.split_once('=')
+                        .is_some_and(|(_, v)| v.trim().trim_matches('"') == "tray")
+            });
+            if is_tray {
+                while lines.last().is_some_and(|l| l.trim().is_empty()) {
+                    lines.pop();
+                }
+            } else {
+                lines.extend_from_slice(&block[i..end]);
+            }
+            i = end;
+        } else {
+            lines.push(block[i].clone());
+            i += 1;
+        }
+    }
+    // Set the name and the screen in `[bar.panel]`.
+    let header = lines
+        .iter()
+        .position(|l| l.trim() == "[bar.panel]")
+        .ok_or_else(|| "the bar has no panel table".to_string())?;
+    let mut end = header + 1;
+    while end < lines.len() && !lines[end].trim_start().starts_with('[') {
+        end += 1;
+    }
+    let mut has_name = false;
+    let mut has_monitor = false;
+    for line in &mut lines[header + 1..end] {
+        let t = line.trim_start();
+        if t.starts_with("name") && t["name".len()..].trim_start().starts_with('=') {
+            *line = format!("name = {}", toml_string(name));
+            has_name = true;
+        } else if t.starts_with("monitor") && t["monitor".len()..].trim_start().starts_with('=') {
+            *line = format!("monitor = {monitor}");
+            has_monitor = true;
+        }
+    }
+    let mut insert = Vec::new();
+    if !has_name {
+        insert.push(format!("name = {}", toml_string(name)));
+    }
+    if !has_monitor {
+        insert.push(format!("monitor = {monitor}"));
+    }
+    for (offset, line) in insert.into_iter().enumerate() {
+        lines.insert(header + 1 + offset, line);
+    }
+    Ok(lines)
+}
+
+/// The built-in wallpaper preset and mouse pointer set for a built-in layout.
+/// An empty pointer name means the Windows default cursors.
+fn builtin_style(name: &str) -> (&'static str, &'static str) {
+    BUILTIN_STYLES
+        .iter()
+        .find(|(layout, _, _)| *layout == name)
+        .map(|(_, preset, cursor)| (*preset, *cursor))
+        .unwrap_or(("slate", ""))
 }
 
 /// The name as a file name: the characters Windows does not allow are left
@@ -2592,753 +3304,130 @@ pub const BUILTIN_LAYOUTS: &[(&str, &str)] = &[
     ("Apple System 7", SYS7_LAYOUT),
     ("macOS", MACOS_LAYOUT),
     ("Windows 9X", WIN9X_LAYOUT),
+    ("Windows 3.1", WIN31_LAYOUT),
     ("Windows XP", WINXP_LAYOUT),
     ("Windows 7", WIN7_LAYOUT),
     ("Windows 10 (dark)", WIN10_LAYOUT),
     ("Windows 10 (light)", WIN10_LIGHT_LAYOUT),
     ("Windows 11 (dark)", WIN11_LAYOUT),
     ("Windows 11 (light)", WIN11_LIGHT_LAYOUT),
+    ("Windows Vista", VISTA_LAYOUT),
     ("GNOME", GNOME_LAYOUT),
+    ("MATE", MATE_LAYOUT),
     ("elementary", ELEMENTARY_LAYOUT),
+    ("BeOS Deskbar", BEOS_LAYOUT),
+    ("NeXTSTEP", NEXTSTEP_LAYOUT),
+    ("CDE Panel", CDE_LAYOUT),
+    ("Amiga Workbench", AMIGA_LAYOUT),
+    ("KDE 1 / 2", KDE1_LAYOUT),
+    ("Mac OS 8 / 9", PLATINUM_LAYOUT),
+    ("Side Dock", SIDE_DOCK_LAYOUT),
+    ("Minimal", MINIMAL_LAYOUT),
+    ("Console", CONSOLE_LAYOUT),
+    ("Work Mode", WORK_LAYOUT),
 ];
 
-const WIN9X_LAYOUT: &str = r##"# The Windows 95 and 98 taskbar: grey, small, square, with a raised edge
-# around every module, and Quick Launch beside the running windows. Change it
-# like any other bar.
-[[bar]]
+/// Each built-in layout's built-in wallpaper preset, then its mouse pointer
+/// set. An empty pointer name means the Windows default cursors.
+const BUILTIN_STYLES: &[(&str, &str, &str)] = &[
+    ("Default", "slate", ""),
+    ("Apple System 7", "sys7", "System 7 style"),
+    ("macOS", "macos", "Aqua style"),
+    ("Windows 9X", "win95", ""),
+    ("Windows 3.1", "win31", "Windows 3.1 style"),
+    ("Windows XP", "winxp", "Windows XP style"),
+    ("Windows 7", "win7", ""),
+    ("Windows 10 (dark)", "win10dark", ""),
+    ("Windows 10 (light)", "win10light", ""),
+    ("Windows 11 (dark)", "win11dark", ""),
+    ("Windows 11 (light)", "win11light", ""),
+    ("Windows Vista", "vista", ""),
+    ("GNOME", "gnome", "GNOME style"),
+    ("MATE", "mate", "GNOME style"),
+    ("elementary", "elementary", "GNOME style"),
+    ("BeOS Deskbar", "beos", "BeOS style"),
+    ("NeXTSTEP", "nextstep", ""),
+    ("CDE Panel", "cde", ""),
+    ("Amiga Workbench", "amiga", ""),
+    ("KDE 1 / 2", "kde1", ""),
+    ("Mac OS 8 / 9", "macos9", "System 7 style"),
+    ("Side Dock", "side", ""),
+    ("Minimal", "minimal", ""),
+    ("Console", "console", ""),
+    ("Work Mode", "work", ""),
+];
 
-[bar.panel]
-name = "Taskbar"
-edge = "bottom"
-monitor = 1
-mode = "full"
-thickness = 34
-padding = 2
-spacing = 2
-background = "#C0C0C0"
-text_color = "#000000"
-font = "Tahoma"
-classic = true
-hide_native_taskbar = "full"
-
-[[bar.layout.start]]
-module = "launcher"
-size = 80
-
-[[bar.layout.center]]
-module = "tasks"
-size = "fill"
-
-[[bar.layout.end]]
-module = "tray"
-size = 130
-
-[[bar.layout.end]]
-module = "volume"
-size = 46
-
-[[bar.layout.end]]
-module = "clock"
-size = 80
-
-[[bar.layout.end]]
-module = "system"
-size = 36
-
-[bar.tasks]
-style = "raised"
-quick_launch = true
-preview = "tooltip"
-
-[bar.launcher]
-label = "Start"
-icon = "flag"
-raised = true
-
-[bar.tray]
-style = "sunken"
-
-# The speaker sits in the same pressed-in box as the tray icons.
-[bar.volume]
-style = "sunken"
-
-[bar.system]
-style = "raised"
-
-[bar.clock]
-sunken = true
-"##;
+const WIN9X_LAYOUT: &str = include_str!("../assets/layouts/win9x_layout.toml");
 
 /// Apple System 7: a light menu bar at the top with the rainbow apple, and a
 /// dock at the bottom that shows the open windows as icons.
-const SYS7_LAYOUT: &str = r##"# Apple System 7: a light menu bar at the top, and a dock at the bottom
-# where the open windows show as icons. Two bars, as the file shows.
-[[bar]]
-
-[bar.panel]
-name = "Menu bar"
-edge = "top"
-monitor = 1
-mode = "full"
-thickness = 32
-padding = 6
-spacing = 8
-background = "#F2F2F2"
-text_color = "#000000"
-font = "Arial"
-hide_native_taskbar = "full"
-
-[[bar.layout.start]]
-module = "launcher"
-size = 40
-
-[[bar.layout.center]]
-module = "title"
-size = "fill"
-
-[[bar.layout.end]]
-module = "tray"
-size = 100
-
-[[bar.layout.end]]
-module = "volume"
-size = 46
-
-[[bar.layout.end]]
-module = "clock"
-size = 136
-
-[[bar.layout.end]]
-module = "system"
-size = 28
-
-[bar.launcher]
-icon = "apple"
-
-# The date sits beside the time on one line, as the System 7 menu bar shows it.
-[bar.clock]
-date = "beside"
-
-[[bar]]
-
-[bar.panel]
-name = "Dock"
-edge = "bottom"
-monitor = 1
-mode = "dock"
-thickness = 34
-dock_margin = 4
-padding = 6
-spacing = 4
-background = "#F2F2F2"
-text_color = "#000000"
-font = "Arial"
-hide_native_taskbar = "full"
-
-[[bar.layout.center]]
-module = "tasks"
-size = "fill"
-
-[bar.tasks]
-text = "never"
-preview = "tooltip"
-"##;
+const SYS7_LAYOUT: &str = include_str!("../assets/layouts/sys7_layout.toml");
 
 /// macOS: a light menu bar at the top with the window title, and a rounded,
 /// frosted dock at the bottom with large app icons.
-const MACOS_LAYOUT: &str = r##"# macOS: a light menu bar at the top, and a rounded frosted dock below.
-[[bar]]
-
-[bar.panel]
-name = "Menu bar"
-edge = "top"
-monitor = 1
-mode = "full"
-thickness = 32
-padding = 8
-spacing = 10
-background = "#F2F2F2"
-text_color = "#1D1D1F"
-font = "Segoe UI"
-transparency = "glass"
-opacity = 88
-hide_native_taskbar = "full"
-
-[[bar.layout.start]]
-module = "launcher"
-size = 40
-
-[[bar.layout.center]]
-module = "title"
-size = "fill"
-
-[[bar.layout.end]]
-module = "tray"
-size = 100
-
-[[bar.layout.end]]
-module = "volume"
-size = 46
-
-[[bar.layout.end]]
-module = "clock"
-size = 136
-
-[[bar.layout.end]]
-module = "system"
-size = 28
-
-[bar.launcher]
-icon = "apple_black"
-
-# The date sits beside the time on one line, as the macOS menu bar shows it.
-[bar.clock]
-date = "beside"
-
-[[bar]]
-
-[bar.panel]
-name = "Dock"
-edge = "bottom"
-monitor = 1
-mode = "dock"
-thickness = 64
-dock_margin = 8
-padding = 10
-spacing = 8
-radius = 18
-background = "#FFFFFF"
-text_color = "#1D1D1F"
-font = "Segoe UI"
-transparency = "frosted"
-opacity = 72
-hide_native_taskbar = "full"
-
-[[bar.layout.center]]
-module = "tasks"
-size = "fill"
-
-[[bar.layout.end]]
-module = "system"
-size = 32
-
-[bar.tasks]
-text = "never"
-preview = "live"
-"##;
+const MACOS_LAYOUT: &str = include_str!("../assets/layouts/macos_layout.toml");
 
 /// Windows XP: the blue Luna taskbar, a green Start button, and a light blue
 /// tray and clock, all flat.
-const WINXP_LAYOUT: &str = r##"# Windows XP: the blue Luna taskbar with a green Start button.
-[[bar]]
-
-[bar.panel]
-name = "Taskbar"
-edge = "bottom"
-monitor = 1
-mode = "full"
-thickness = 40
-padding = 2
-spacing = 3
-background = "#245EDB"
-text_color = "#FFFFFF"
-font = "Tahoma"
-hide_native_taskbar = "full"
-
-[[bar.layout.start]]
-module = "launcher"
-size = 92
-
-[[bar.layout.center]]
-module = "tasks"
-size = "fill"
-
-[[bar.layout.end]]
-module = "tray"
-size = 130
-
-[[bar.layout.end]]
-module = "volume"
-size = 46
-
-[[bar.layout.end]]
-module = "clock"
-size = 80
-
-[[bar.layout.end]]
-module = "system"
-size = 34
-
-[bar.tasks]
-style = "raised"
-quick_launch = true
-preview = "tooltip"
-
-[bar.launcher]
-label = "start"
-icon = "flag"
-raised = true
-background = "#3C9F3C"
-
-[bar.tray]
-background = "#2E8BE0"
-
-[bar.volume]
-background = "#2E8BE0"
-
-[bar.system]
-background = "#2E8BE0"
-
-[bar.clock]
-date = "off"
-background = "#2E8BE0"
-"##;
+const WINXP_LAYOUT: &str = include_str!("../assets/layouts/winxp_layout.toml");
 
 /// Windows 7: near-black glass, a tall bar, the flag in a round orb, and the
 /// date under the time.
-const WIN7_LAYOUT: &str = r##"# Windows 7: a tall, near-black glass taskbar with a round Start orb.
-[[bar]]
-
-[bar.panel]
-name = "Taskbar"
-edge = "bottom"
-monitor = 1
-mode = "full"
-thickness = 48
-padding = 4
-spacing = 4
-background = "#0A1A2A"
-text_color = "#FFFFFF"
-font = "Segoe UI"
-transparency = "glass"
-opacity = 80
-hide_native_taskbar = "full"
-
-[[bar.layout.start]]
-module = "launcher"
-size = 52
-
-[[bar.layout.center]]
-module = "tasks"
-size = "fill"
-
-[[bar.layout.end]]
-module = "tray"
-size = 130
-
-[[bar.layout.end]]
-module = "volume"
-size = 46
-
-[[bar.layout.end]]
-module = "clock"
-size = 92
-
-[[bar.layout.end]]
-module = "system"
-size = 36
-
-[bar.launcher]
-icon = "flag"
-orb = true
-
-[bar.tasks]
-style = "flat"
-preview = "live"
-text = "never"
-
-[bar.clock]
-date = "below"
-"##;
+const WIN7_LAYOUT: &str = include_str!("../assets/layouts/win7_layout.toml");
 
 /// Windows 10, dark: the flat dark taskbar with a blue flag.
-const WIN10_LAYOUT: &str = r##"# Windows 10 (dark): a flat, dark taskbar with a blue flag.
-[[bar]]
-
-[bar.panel]
-name = "Taskbar"
-edge = "bottom"
-monitor = 1
-mode = "full"
-thickness = 40
-padding = 6
-spacing = 4
-background = "#202020"
-text_color = "#FFFFFF"
-font = "Segoe UI"
-hide_native_taskbar = "full"
-
-[[bar.layout.start]]
-module = "launcher"
-size = 48
-
-[[bar.layout.center]]
-module = "tasks"
-size = "fill"
-
-[[bar.layout.end]]
-module = "tray"
-size = 130
-
-[[bar.layout.end]]
-module = "volume"
-size = 46
-
-[[bar.layout.end]]
-module = "clock"
-size = 90
-
-[[bar.layout.end]]
-module = "system"
-size = 36
-
-[bar.tasks]
-preview = "live"
-text = "never"
-
-[bar.launcher]
-icon = "blue"
-
-[bar.clock]
-date = "below"
-"##;
+const WIN10_LAYOUT: &str = include_str!("../assets/layouts/win10_layout.toml");
 
 /// Windows 10, light: the same bar in white.
-const WIN10_LIGHT_LAYOUT: &str = r##"# Windows 10 (light): a white taskbar with a blue flag.
-[[bar]]
-
-[bar.panel]
-name = "Taskbar"
-edge = "bottom"
-monitor = 1
-mode = "full"
-thickness = 40
-padding = 6
-spacing = 4
-background = "#F3F3F3"
-text_color = "#000000"
-font = "Segoe UI"
-hide_native_taskbar = "full"
-
-[[bar.layout.start]]
-module = "launcher"
-size = 48
-
-[[bar.layout.center]]
-module = "tasks"
-size = "fill"
-
-[[bar.layout.end]]
-module = "tray"
-size = 130
-
-[[bar.layout.end]]
-module = "volume"
-size = 46
-
-[[bar.layout.end]]
-module = "clock"
-size = 90
-
-[[bar.layout.end]]
-module = "system"
-size = 36
-
-[bar.tasks]
-preview = "live"
-text = "never"
-
-[bar.launcher]
-icon = "blue"
-
-[bar.clock]
-date = "below"
-"##;
+const WIN10_LIGHT_LAYOUT: &str = include_str!("../assets/layouts/win10_light_layout.toml");
 
 /// Windows 11, dark: a taller bar, round corners, a little glass, and the
 /// clock in the middle of the right side.
-const WIN11_LAYOUT: &str = r##"# Windows 11 (dark): a taller bar with round corners and a little glass.
-[[bar]]
-
-[bar.panel]
-name = "Taskbar"
-edge = "bottom"
-monitor = 1
-mode = "full"
-thickness = 44
-padding = 8
-spacing = 6
-radius = 8
-background = "#1C1C1C"
-text_color = "#FFFFFF"
-font = "Segoe UI"
-transparency = "glass"
-opacity = 92
-hide_native_taskbar = "full"
-
-# Weather on the left, the launcher and the task icons together in the middle,
-# and the tray, clock and gear on the right.
-[[bar.layout.start]]
-module = "weather"
-size = 78
-
-[[bar.layout.center]]
-module = "launcher"
-size = 48
-
-[[bar.layout.center]]
-module = "tasks"
-size = "fill"
-
-[[bar.layout.end]]
-module = "tray"
-size = 130
-
-[[bar.layout.end]]
-module = "volume"
-size = 46
-
-[[bar.layout.end]]
-module = "clock"
-size = 90
-
-[[bar.layout.end]]
-module = "system"
-size = 36
-
-[bar.tasks]
-preview = "live"
-text = "never"
-centered = true
-
-[bar.launcher]
-icon = "blue"
-
-[bar.clock]
-date = "below"
-"##;
+const WIN11_LAYOUT: &str = include_str!("../assets/layouts/win11_layout.toml");
 
 /// Windows 11, light: the same bar in white.
-const WIN11_LIGHT_LAYOUT: &str = r##"# Windows 11 (light): a taller white bar with round corners.
-[[bar]]
-
-[bar.panel]
-name = "Taskbar"
-edge = "bottom"
-monitor = 1
-mode = "full"
-thickness = 44
-padding = 8
-spacing = 6
-radius = 8
-background = "#F0F0F0"
-text_color = "#000000"
-font = "Segoe UI"
-transparency = "glass"
-opacity = 92
-hide_native_taskbar = "full"
-
-[[bar.layout.start]]
-module = "weather"
-size = 78
-
-[[bar.layout.center]]
-module = "launcher"
-size = 48
-
-[[bar.layout.center]]
-module = "tasks"
-size = "fill"
-
-[[bar.layout.end]]
-module = "tray"
-size = 130
-
-[[bar.layout.end]]
-module = "volume"
-size = 46
-
-[[bar.layout.end]]
-module = "clock"
-size = 90
-
-[[bar.layout.end]]
-module = "system"
-size = 36
-
-[bar.tasks]
-preview = "live"
-text = "never"
-centered = true
-
-[bar.launcher]
-icon = "blue"
-
-[bar.clock]
-date = "below"
-"##;
+const WIN11_LIGHT_LAYOUT: &str = include_str!("../assets/layouts/win11_light_layout.toml");
 
 /// GNOME: a dark, slightly glassy top bar with the clock in the middle, and a
 /// dark dock on the left with the open windows.
-const GNOME_LAYOUT: &str = r##"# GNOME (Adwaita dark): a dark top bar, and a dark dock on the left.
-[[bar]]
-
-[bar.panel]
-name = "Top bar"
-edge = "top"
-monitor = 1
-mode = "full"
-thickness = 34
-padding = 10
-spacing = 8
-background = "#242424"
-text_color = "#FFFFFF"
-font = "Segoe UI"
-transparency = "glass"
-opacity = 92
-hide_native_taskbar = "full"
-
-[[bar.layout.start]]
-module = "title"
-size = "fill"
-
-[[bar.layout.center]]
-module = "clock"
-size = 150
-
-[[bar.layout.end]]
-module = "tray"
-size = 110
-
-[[bar.layout.end]]
-module = "volume"
-size = 46
-
-[[bar.layout.end]]
-module = "system"
-size = 32
-
-[bar.clock]
-format = "12h"
-date = "beside"
-
-[[bar]]
-
-[bar.panel]
-name = "Dock"
-edge = "left"
-monitor = 1
-mode = "dock"
-thickness = 64
-dock_margin = 4
-padding = 8
-spacing = 6
-radius = 12
-background = "#242424"
-text_color = "#FFFFFF"
-font = "Segoe UI"
-transparency = "glass"
-opacity = 92
-hide_native_taskbar = "full"
-
-[[bar.layout.center]]
-module = "tasks"
-size = "fill"
-
-[[bar.layout.end]]
-module = "launcher"
-size = 48
-
-[bar.tasks]
-text = "never"
-preview = "tooltip"
-"##;
+const GNOME_LAYOUT: &str = include_str!("../assets/layouts/gnome_layout.toml");
 
 /// elementary: a clear top bar with the Applications button and the date beside
 /// the time, and a white frosted dock below.
-const ELEMENTARY_LAYOUT: &str = r##"# elementary: a clear top bar, and a white frosted dock below it.
-[[bar]]
+const ELEMENTARY_LAYOUT: &str = include_str!("../assets/layouts/elementary_layout.toml");
 
-[bar.panel]
-name = "Top bar"
-edge = "top"
-monitor = 1
-mode = "full"
-thickness = 34
-padding = 8
-spacing = 8
-background = "#FAFAFA"
-text_color = "#1D1D1F"
-font = "Segoe UI"
-transparency = "clear"
-opacity = 70
-hide_native_taskbar = "full"
+const BEOS_LAYOUT: &str = include_str!("../assets/layouts/beos_layout.toml");
 
-[[bar.layout.start]]
-module = "launcher"
-size = 130
+const CDE_LAYOUT: &str = include_str!("../assets/layouts/cde_layout.toml");
 
-[[bar.layout.center]]
-module = "clock"
-size = 170
+const SIDE_DOCK_LAYOUT: &str = include_str!("../assets/layouts/side_dock_layout.toml");
 
-[[bar.layout.end]]
-module = "tray"
-size = 100
+const MINIMAL_LAYOUT: &str = include_str!("../assets/layouts/minimal_layout.toml");
 
-[[bar.layout.end]]
-module = "volume"
-size = 46
+const CONSOLE_LAYOUT: &str = include_str!("../assets/layouts/console_layout.toml");
 
-[[bar.layout.end]]
-module = "system"
-size = 32
+const MATE_LAYOUT: &str = include_str!("../assets/layouts/mate_layout.toml");
 
-[bar.launcher]
-label = "Applications"
-icon = "search"
+const WORK_LAYOUT: &str = include_str!("../assets/layouts/work_layout.toml");
 
-[bar.clock]
-date = "beside"
+const WIN31_LAYOUT: &str = include_str!("../assets/layouts/win31_layout.toml");
 
-[[bar]]
+const NEXTSTEP_LAYOUT: &str = include_str!("../assets/layouts/nextstep_layout.toml");
 
-[bar.panel]
-name = "Dock"
-edge = "bottom"
-monitor = 1
-mode = "dock"
-thickness = 56
-dock_margin = 6
-padding = 10
-spacing = 8
-radius = 16
-background = "#FFFFFF"
-text_color = "#1D1D1F"
-font = "Segoe UI"
-transparency = "frosted"
-opacity = 60
-hide_native_taskbar = "full"
+const AMIGA_LAYOUT: &str = include_str!("../assets/layouts/amiga_layout.toml");
 
-[[bar.layout.center]]
-module = "tasks"
-size = "fill"
+const KDE1_LAYOUT: &str = include_str!("../assets/layouts/kde1_layout.toml");
 
-[[bar.layout.end]]
-module = "system"
-size = 30
+const PLATINUM_LAYOUT: &str = include_str!("../assets/layouts/platinum_layout.toml");
 
-[bar.tasks]
-text = "never"
-preview = "tooltip"
-"##;
+const VISTA_LAYOUT: &str = include_str!("../assets/layouts/vista_layout.toml");
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn a_clear_bar_uses_no_colour_and_a_frosted_one_less_than_glass() {
+    fn a_clear_bar_uses_no_color_and_a_frosted_one_less_than_glass() {
         let clear = Config::parse("[panel]\ntransparency = \"clear\"\nopacity = 100\n").unwrap();
         assert_eq!(clear.bars[0].alpha(), 0);
         let glass = Config::parse("[panel]\ntransparency = \"glass\"\nopacity = 100\n").unwrap();
@@ -3351,7 +3440,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bar_can_be_clear_and_a_module_can_have_its_own_colour() {
+    fn a_bar_can_be_clear_and_a_module_can_have_its_own_color() {
         let text = "[[bar]]\n\n[bar.panel]\ntransparency = \"glass\"\nopacity = 50\n\n[bar.launcher]\nbackground = \"#3C9F3C\"\n";
         let c = Config::parse(text).unwrap();
         let bar = &c.bars[0];
@@ -3363,7 +3452,14 @@ mod tests {
 
     #[test]
     fn the_menu_bar_layouts_put_the_task_list_in_a_dock() {
-        for name in ["Apple System 7", "macOS", "GNOME", "elementary"] {
+        for name in [
+            "Apple System 7",
+            "macOS",
+            "GNOME",
+            "elementary",
+            "NeXTSTEP",
+            "Mac OS 8 / 9",
+        ] {
             let text = BUILTIN_LAYOUTS
                 .iter()
                 .find(|(n, _)| *n == name)
@@ -3492,6 +3588,242 @@ mod tests {
         assert_eq!(c.bars[0].system.style, FrameStyle::Raised);
         assert_eq!(c.bars[0].frame("clock"), FrameStyle::Sunken);
         assert_eq!(c.bars[0].frame("tasks"), FrameStyle::Flat);
+    }
+
+    #[test]
+    fn the_builtin_layouts_choose_their_title_bar_skin() {
+        let layout = |name: &str| {
+            Config::parse(
+                BUILTIN_LAYOUTS
+                    .iter()
+                    .find(|(n, _)| *n == name)
+                    .unwrap_or_else(|| panic!("no {name} layout"))
+                    .1,
+            )
+            .unwrap()
+        };
+        let def = layout("Default");
+        assert!(def.titlebar.enabled);
+        assert_eq!(def.titlebar.skin, TitleBarSkin::Slate);
+        let w9x = layout("Windows 9X");
+        assert!(w9x.titlebar.enabled);
+        assert_eq!(w9x.titlebar.skin, TitleBarSkin::Win9x);
+        let sys7 = layout("Apple System 7");
+        assert!(sys7.titlebar.enabled);
+        assert_eq!(sys7.titlebar.skin, TitleBarSkin::System7);
+        let mac = layout("macOS");
+        assert!(mac.titlebar.enabled);
+        assert_eq!(mac.titlebar.skin, TitleBarSkin::Aqua);
+        assert_eq!(layout("Windows XP").titlebar.skin, TitleBarSkin::WinXp);
+        assert_eq!(layout("Windows 7").titlebar.skin, TitleBarSkin::Win7);
+        assert_eq!(
+            layout("Windows 10 (dark)").titlebar.skin,
+            TitleBarSkin::Win10Dark
+        );
+        assert_eq!(
+            layout("Windows 10 (light)").titlebar.skin,
+            TitleBarSkin::Win10
+        );
+        assert_eq!(
+            layout("Windows 11 (dark)").titlebar.skin,
+            TitleBarSkin::Win10Dark
+        );
+        assert_eq!(
+            layout("Windows 11 (light)").titlebar.skin,
+            TitleBarSkin::Win10
+        );
+        let gnome = layout("GNOME");
+        assert!(gnome.titlebar.enabled);
+        assert_eq!(gnome.titlebar.skin, TitleBarSkin::Gnome);
+        let elementary = layout("elementary");
+        assert!(elementary.titlebar.enabled);
+        assert_eq!(elementary.titlebar.skin, TitleBarSkin::Elementary);
+        assert_eq!(layout("MATE").titlebar.skin, TitleBarSkin::Gnome);
+        assert_eq!(layout("BeOS Deskbar").titlebar.skin, TitleBarSkin::BeOS);
+        assert_eq!(layout("NeXTSTEP").titlebar.skin, TitleBarSkin::NextStep);
+        assert_eq!(layout("Windows 3.1").titlebar.skin, TitleBarSkin::Win31);
+        assert_eq!(layout("CDE Panel").titlebar.skin, TitleBarSkin::Cde);
+        assert_eq!(layout("Amiga Workbench").titlebar.skin, TitleBarSkin::Amiga);
+        assert_eq!(layout("KDE 1 / 2").titlebar.skin, TitleBarSkin::Kde1);
+        assert_eq!(layout("Mac OS 8 / 9").titlebar.skin, TitleBarSkin::Platinum);
+        assert_eq!(layout("Windows Vista").titlebar.skin, TitleBarSkin::Vista);
+    }
+
+    #[test]
+    fn every_title_bar_skin_has_a_builtin_layout() {
+        for skin in TitleBarSkin::ALL {
+            let found = BUILTIN_LAYOUTS
+                .iter()
+                .any(|(_, text)| Config::parse(text).is_ok_and(|c| c.titlebar.skin == skin));
+            assert!(found, "no layout uses the title bar skin {}", skin.word());
+        }
+    }
+
+    #[test]
+    fn every_builtin_layout_uses_a_12_hour_clock() {
+        for (name, text) in BUILTIN_LAYOUTS {
+            let c = Config::parse(text).unwrap();
+            for bar in &c.bars {
+                let has_clock = bar
+                    .layout
+                    .start
+                    .iter()
+                    .chain(&bar.layout.center)
+                    .chain(&bar.layout.end)
+                    .any(|i| i.module == "clock");
+                if has_clock {
+                    assert_eq!(
+                        bar.clock.format,
+                        ClockFormat::H12,
+                        "{name} uses a 24-hour clock"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_layout_brings_its_title_bar_switch_and_skin_but_keeps_the_blacklist() {
+        // Loading a layout replaces the config with the layout text, then
+        // keeps only the shared blacklist from the current file.
+        let path = temp_config(
+            "officiumsera_test_titlebar_layout.toml",
+            "[[bar]]\n\n[titlebar]\nenabled = false\nskin = \"win10\"\nblacklist = [\"game.exe\", \"tool.exe\"]\n",
+        );
+        let old = Config::load(&path).unwrap();
+        std::fs::write(
+            &path,
+            "[[bar]]\n\n[titlebar]\nenabled = true\nskin = \"system7\"\nblacklist = []\n",
+        )
+        .unwrap();
+        keep_titlebar_blacklist(&path, &old.titlebar.blacklist).unwrap();
+        let c = Config::load(&path).unwrap();
+        assert!(c.titlebar.enabled);
+        assert_eq!(c.titlebar.skin, TitleBarSkin::System7);
+        assert_eq!(c.titlebar.blacklist, vec!["game.exe", "tool.exe"]);
+        // A built-in layout without a [titlebar] table takes the safe default
+        // for the switch and skin, and still gains the shared blacklist.
+        std::fs::write(&path, "[[bar]]\n").unwrap();
+        keep_titlebar_blacklist(&path, &old.titlebar.blacklist).unwrap();
+        let c = Config::load(&path).unwrap();
+        assert!(!c.titlebar.enabled);
+        assert_eq!(c.titlebar.skin, TitleBarSkin::Win9x);
+        assert_eq!(c.titlebar.blacklist, vec!["game.exe", "tool.exe"]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_show_desktop_icon_options_read_back() {
+        let c = Config::parse(
+            "[[bar]]\n\n[bar.showdesktop]\nicon = \"window\"\nbackground = \"#112233\"\n",
+        )
+        .unwrap();
+        assert_eq!(c.bars[0].showdesktop.icon, ShowDesktopIcon::Window);
+        assert_eq!(c.bars[0].tint("showdesktop"), Some((0x11, 0x22, 0x33)));
+        for (i, icon) in [
+            ShowDesktopIcon::None,
+            ShowDesktopIcon::Window,
+            ShowDesktopIcon::Monitor,
+            ShowDesktopIcon::Overlap,
+            ShowDesktopIcon::Desktop,
+            ShowDesktopIcon::Classic,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(icon.code(), i as i32);
+            assert_eq!(ShowDesktopIcon::from_choice(i as i32), icon);
+        }
+        // The old Windows names still read from an existing config file.
+        for (old, icon) in [
+            ("win7", ShowDesktopIcon::Window),
+            ("win10", ShowDesktopIcon::Monitor),
+            ("win11", ShowDesktopIcon::Overlap),
+            ("winxp", ShowDesktopIcon::Desktop),
+        ] {
+            let text = format!("[[bar]]\n\n[bar.showdesktop]\nicon = \"{old}\"\n");
+            let c = Config::parse(&text).unwrap();
+            assert_eq!(c.bars[0].showdesktop.icon, icon, "{old}");
+        }
+        let defaults = Config::parse("[[bar]]\n").unwrap();
+        assert_eq!(defaults.bars[0].showdesktop.icon, ShowDesktopIcon::Window);
+        let none = Config::parse("[[bar]]\n\n[bar.showdesktop]\nicon = \"none\"\n").unwrap();
+        assert_eq!(none.bars[0].showdesktop.icon, ShowDesktopIcon::None);
+    }
+
+    #[test]
+    fn the_windows_layouts_place_show_desktop_where_their_taskbar_had_it() {
+        let layout = |name: &str| {
+            Config::parse(
+                BUILTIN_LAYOUTS
+                    .iter()
+                    .find(|(n, _)| *n == name)
+                    .unwrap_or_else(|| panic!("no {name} layout"))
+                    .1,
+            )
+            .unwrap()
+        };
+        for name in [
+            "Windows 7",
+            "Windows 10 (dark)",
+            "Windows 10 (light)",
+            "Windows 11 (dark)",
+            "Windows 11 (light)",
+        ] {
+            let c = layout(name);
+            let bar = &c.bars[0];
+            let last = bar.layout.end.last().expect("no end items");
+            assert_eq!(last.module, "showdesktop", "{name}");
+            assert_eq!(bar.showdesktop.icon, ShowDesktopIcon::None, "{name}");
+        }
+        for name in ["Windows 9X", "Windows XP", "Windows Vista"] {
+            let c = layout(name);
+            let bar = &c.bars[0];
+            assert_eq!(bar.layout.start[0].module, "launcher", "{name}");
+            assert_eq!(bar.layout.start[1].module, "showdesktop", "{name}");
+            assert_ne!(bar.showdesktop.icon, ShowDesktopIcon::None, "{name}");
+        }
+        assert_eq!(
+            layout("Windows 9X").bars[0].showdesktop.icon,
+            ShowDesktopIcon::Classic
+        );
+        assert_eq!(
+            layout("Windows XP").bars[0].showdesktop.icon,
+            ShowDesktopIcon::Classic
+        );
+    }
+
+    #[test]
+    fn a_bar_copy_drops_the_tray_and_takes_its_screen() {
+        let text = "[[bar]]\n\n[bar.panel]\nname = \"One\"\nedge = \"bottom\"\n\n[[bar.layout.end]]\nmodule = \"tray\"\nsize = 120\n\n[[bar.layout.end]]\nmodule = \"clock\"\nsize = 90\n";
+        let lines: Vec<String> = text.lines().map(|l| l.to_string()).collect();
+        let copy = copy_bar_block(&lines, "One (screen 2)", 2).unwrap();
+        let copy_text = copy.join("\n");
+        assert!(
+            copy_text.contains("name = \"One (screen 2)\""),
+            "{copy_text}"
+        );
+        assert!(copy_text.contains("monitor = 2"), "{copy_text}");
+        assert!(!copy_text.contains("module = \"tray\""), "{copy_text}");
+        assert!(copy_text.contains("module = \"clock\""), "{copy_text}");
+        let cfg = Config::parse(&copy_text).unwrap();
+        assert_eq!(cfg.bars.len(), 1);
+        assert_eq!(cfg.bars[0].panel.monitor, 2);
+        assert_eq!(cfg.bars[0].layout.end.len(), 1);
+        assert_eq!(cfg.bars[0].layout.end[0].module, "clock");
+    }
+
+    #[test]
+    fn the_layout_label_names_the_layout_and_marks_changes() {
+        assert_eq!(layout_label(Some("My bar"), None, false), "My bar");
+        assert_eq!(layout_label(Some("My bar"), None, true), "My bar [Unsaved]");
+        assert_eq!(layout_label(None, Some("Windows 7"), false), "Windows 7");
+        assert_eq!(
+            layout_label(None, Some("Windows 7"), true),
+            "Windows 7 [Unsaved]"
+        );
+        assert_eq!(layout_label(None, None, false), "Custom");
+        assert_eq!(layout_label(None, None, true), "Custom [Unsaved]");
     }
 
     #[test]
@@ -3627,6 +3959,53 @@ mod tests {
     }
 
     #[test]
+    fn the_titlebar_settings_read_and_save() {
+        let c = Config::parse(
+            // An old `layout` key (the removed frame size option) is ignored.
+            "[[bar]]\n\n[titlebar]\nenabled = true\nskin = \"system7\"\nlayout = \"custom\"\nblacklist = [\" Game \", \"game.exe\", \"\", \"app.EXE\"]\n",
+        )
+        .unwrap();
+        assert!(c.titlebar.enabled);
+        assert_eq!(c.titlebar.skin, TitleBarSkin::System7);
+        assert_eq!(c.titlebar.blacklist, vec!["game.exe", "app.exe"]);
+        // A file without the table takes the safe defaults: off, Windows 9X.
+        let c = Config::parse("[[bar]]\n").unwrap();
+        assert!(!c.titlebar.enabled);
+        assert_eq!(c.titlebar.skin, TitleBarSkin::Win9x);
+        // The old skin word still reads, and the new skins read by name.
+        let old = Config::parse("[[bar]]\n\n[titlebar]\nskin = \"win95\"\n").unwrap();
+        assert_eq!(old.titlebar.skin, TitleBarSkin::Win9x);
+        for (word, skin) in [
+            ("win9x", TitleBarSkin::Win9x),
+            ("system7", TitleBarSkin::System7),
+            ("winxp", TitleBarSkin::WinXp),
+            ("win7", TitleBarSkin::Win7),
+            ("win10", TitleBarSkin::Win10),
+            ("aqua", TitleBarSkin::Aqua),
+            ("beos", TitleBarSkin::BeOS),
+            ("nextstep", TitleBarSkin::NextStep),
+            ("win31", TitleBarSkin::Win31),
+            ("cde", TitleBarSkin::Cde),
+            ("amiga", TitleBarSkin::Amiga),
+            ("kde1", TitleBarSkin::Kde1),
+            ("platinum", TitleBarSkin::Platinum),
+            ("vista", TitleBarSkin::Vista),
+        ] {
+            let c = Config::parse(&format!("[[bar]]\n\n[titlebar]\nskin = \"{word}\"\n")).unwrap();
+            assert_eq!(c.titlebar.skin, skin, "{word}");
+            assert_eq!(skin.word(), word);
+            assert_eq!(TitleBarSkin::from_choice(skin.code()), skin);
+        }
+        let path = temp_config("officiumsera-titlebar.toml", "[[bar]]\n");
+        set_titlebar_value(&path, "enabled", "true").unwrap();
+        set_titlebar_blacklist(&path, &["game".to_string(), "player.exe".to_string()]).unwrap();
+        let c = Config::load(&path).unwrap();
+        assert!(c.titlebar.enabled);
+        assert_eq!(c.titlebar.blacklist, vec!["game.exe", "player.exe"]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn clock_format_setting() {
         let c = Config::builtin();
         assert_eq!(c.clock.format, ClockFormat::H12);
@@ -3668,6 +4047,81 @@ mod tests {
         let path = std::env::temp_dir().join(name);
         std::fs::write(&path, text).unwrap();
         path
+    }
+
+    #[test]
+    fn every_builtin_layout_stays_clean_after_load() {
+        for (i, (name, text)) in BUILTIN_LAYOUTS.iter().enumerate() {
+            let path = temp_config(&format!("officiumsera_test_builtin_clean_{i}.toml"), text);
+            // What load_builtin keeps from the config in use.
+            set_task_pins(&path, &["notepad.exe".to_string()]).unwrap();
+            set_task_order(&path, &["notepad.exe".to_string(), "calc.exe".to_string()]).unwrap();
+            set_launcher_list(&path, "pinned", &["notepad".to_string()]).unwrap();
+            set_shared_lists(
+                &path,
+                "tray",
+                &[
+                    ("order", vec!["a".to_string()]),
+                    ("hidden", vec!["b".to_string()]),
+                ],
+            )
+            .unwrap();
+            let old = Config::load(&path).unwrap();
+            // Load the built-in text again, then keep the lists like load_builtin.
+            std::fs::write(&path, text).unwrap();
+            keep_shared_lists(&path, &old).unwrap();
+            let (preset, cursor) = builtin_style(name);
+            let wallpaper = WallpaperCfg {
+                preset: preset.to_string(),
+                ..WallpaperCfg::default()
+            };
+            set_wallpaper(&path, &wallpaper).unwrap();
+            set_cursors_value(&path, cursor).unwrap();
+            // write_baseline lets the upgrades settle, then copies the file.
+            Config::load(&path).unwrap();
+            let base = std::fs::read(&path).unwrap();
+            // The watcher reloads the config: the file must stay as the baseline.
+            Config::load(&path).unwrap();
+            let after = std::fs::read(&path).unwrap();
+            assert!(
+                base == after,
+                "{name} changes after load: {} -> {}",
+                String::from_utf8_lossy(&base),
+                String::from_utf8_lossy(&after)
+            );
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+
+    #[test]
+    fn loading_a_layout_keeps_the_pins_and_tray_lists() {
+        let path = temp_config("officiumsera_test_keep_shared.toml", DEFAULT_CONFIG);
+        set_launcher_list(&path, "pinned", &["notepad".to_string()]).unwrap();
+        set_task_pins(&path, &["calc.exe".to_string()]).unwrap();
+        set_task_order(&path, &["calc.exe".to_string(), "notepad.exe".to_string()]).unwrap();
+        set_shared_lists(
+            &path,
+            "tray",
+            &[
+                ("order", vec!["a".to_string()]),
+                ("hidden", vec!["b".to_string()]),
+            ],
+        )
+        .unwrap();
+        let old = Config::load(&path).unwrap();
+        // Another layout becomes the config with an empty set of lists.
+        std::fs::write(&path, DEFAULT_CONFIG).unwrap();
+        keep_shared_lists(&path, &old).unwrap();
+        let cfg = Config::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(cfg.launcher.pinned, vec!["notepad".to_string()]);
+        assert_eq!(cfg.task_pins.pinned, vec!["calc.exe".to_string()]);
+        assert_eq!(
+            cfg.task_pins.order,
+            vec!["calc.exe".to_string(), "notepad.exe".to_string()]
+        );
+        assert_eq!(cfg.tray.order, vec!["a".to_string()]);
+        assert_eq!(cfg.tray.hidden, vec!["b".to_string()]);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
@@ -4319,6 +4773,114 @@ mod tests {
                         "{name}: the volume module is not right of the tray"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn wallpaper_settings_round_trip_through_the_shared_table() {
+        let path = temp_config("officiumsera_test_wallpaper.toml", "[[bar]]\n");
+        let cfg = WallpaperCfg {
+            mode: WallpaperMode::Slideshow,
+            picture: r"C:\Pics\one.jpg".to_string(),
+            picture_folder: r"C:\Pics\Thumbs".to_string(),
+            preset: "winxp".to_string(),
+            color: "#112233".to_string(),
+            style: WallpaperStyle::Fit,
+            folder: r"C:\Pics".to_string(),
+            include_presets: true,
+            interval: 15,
+            random: true,
+            monitors: vec![WallpaperMonitorCfg {
+                monitor: 2,
+                mode: WallpaperMode::Picture,
+                picture: r"C:\Pics\two.jpg".to_string(),
+                preset: String::new(),
+                color: "#445566".to_string(),
+                style: WallpaperStyle::Center,
+            }],
+        };
+        set_wallpaper(&path, &cfg).unwrap();
+        assert_eq!(Config::load(&path).unwrap().wallpaper, cfg);
+        // The pointer set name round-trips too.
+        set_cursors_value(&path, "Aqua style").unwrap();
+        assert_eq!(Config::load(&path).unwrap().cursors.scheme, "Aqua style");
+        // Bad values and impossible screens are cleaned when the file is read.
+        let c = Config::parse(
+            "[[bar]]\n\n[wallpaper]\nmode = \"slideshow\"\ninterval = 0\ncolor = \"nope\"\nmonitors = [{ monitor = 0, mode = \"solid\", picture = \"\", color = \"#010203\" }, { monitor = 1, mode = \"solid\", picture = \"\", color = \"nope\" }]\n",
+        )
+        .unwrap();
+        assert_eq!(c.wallpaper.mode, WallpaperMode::Slideshow);
+        assert_eq!(c.wallpaper.interval, 1);
+        assert_eq!(c.wallpaper.color, "#2B4C7E");
+        assert_eq!(c.wallpaper.monitors.len(), 1);
+        assert_eq!(c.wallpaper.monitors[0].color, "#2B4C7E");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn mate_uses_two_gray_panels_with_the_expected_module_order() {
+        let (_, text) = BUILTIN_LAYOUTS
+            .iter()
+            .find(|(name, _)| *name == "MATE")
+            .expect("the MATE layout is built in");
+        let c = Config::parse(text).unwrap();
+        assert_eq!(c.bars.len(), 2);
+        let top = c
+            .bars
+            .iter()
+            .find(|b| b.panel.edge == Edge::Top)
+            .expect("MATE has a top panel");
+        let bottom = c
+            .bars
+            .iter()
+            .find(|b| b.panel.edge == Edge::Bottom)
+            .expect("MATE has a bottom panel");
+        assert_eq!(top.panel.background, "#D6D6D6");
+        assert_eq!(bottom.panel.background, "#D6D6D6");
+        assert!(top.layout.start.iter().any(|i| i.module == "launcher"));
+        assert!(top.layout.center.iter().any(|i| i.module == "title"));
+        let top_end: Vec<&str> = top.layout.end.iter().map(|i| i.module.as_str()).collect();
+        let at = |name: &str| top_end.iter().position(|m| *m == name).unwrap();
+        assert!(at("monitor") < at("tray"));
+        assert!(at("tray") < at("volume"));
+        assert!(at("volume") < at("clock"));
+        assert!(at("clock") < at("system"));
+        assert!(bottom.layout.center.iter().any(|i| i.module == "tasks"));
+        let bottom_end: Vec<&str> = bottom
+            .layout
+            .end
+            .iter()
+            .map(|i| i.module.as_str())
+            .collect();
+        let at = |name: &str| bottom_end.iter().position(|m| *m == name).unwrap();
+        assert!(at("desktops") < at("recycle"));
+    }
+
+    #[test]
+    fn cached_config_follows_a_change_on_disk() {
+        let path = std::env::temp_dir().join(format!(
+            "officiumsera_test_cache_{}.toml",
+            std::process::id()
+        ));
+        std::fs::write(&path, "[[bar]]\n\n[bar.panel]\nname = \"First\"\n").unwrap();
+        assert_eq!(load_cached(&path).unwrap().bars[0].panel.name, "First");
+        assert_eq!(load_cached(&path).unwrap().bars[0].panel.name, "First");
+        std::fs::write(&path, "[[bar]]\n\n[bar.panel]\nname = \"Second\"\n").unwrap();
+        assert_eq!(load_cached(&path).unwrap().bars[0].panel.name, "Second");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn every_builtin_layout_has_a_wallpaper_and_a_pointer_choice() {
+        for (name, _) in BUILTIN_LAYOUTS {
+            let (preset, cursor) = builtin_style(name);
+            assert!(!preset.is_empty(), "{name} has no wallpaper preset");
+            if !cursor.is_empty() {
+                assert!(
+                    cursor.ends_with(" style"),
+                    "{name} has an odd pointer set name: {cursor}"
+                );
             }
         }
     }

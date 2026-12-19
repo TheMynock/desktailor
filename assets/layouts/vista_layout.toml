@@ -1,0 +1,66 @@
+# Windows Vista: a dark glass taskbar with the round Start orb and Quick
+# Launch beside the open windows.
+[titlebar]
+enabled = true
+skin = "vista"
+
+[[bar]]
+
+[bar.panel]
+name = "Taskbar"
+edge = "bottom"
+mode = "full"
+thickness = 42
+padding = 4
+spacing = 4
+background = "#10263A"
+text_color = "#FFFFFF"
+font = "Segoe UI"
+transparency = "glass"
+opacity = 70
+hide_native_taskbar = "full"
+
+[[bar.layout.start]]
+module = "launcher"
+size = 52
+
+# Show Desktop: the Quick Launch icon right after Start.
+[[bar.layout.start]]
+module = "showdesktop"
+size = 40
+
+[[bar.layout.center]]
+module = "tasks"
+size = "fill"
+
+[[bar.layout.end]]
+module = "tray"
+size = 130
+
+[[bar.layout.end]]
+module = "volume"
+size = 46
+
+[[bar.layout.end]]
+module = "clock"
+size = 90
+
+[[bar.layout.end]]
+module = "system"
+size = 34
+
+[bar.launcher]
+icon = "flag"
+orb = true
+
+[bar.tasks]
+quick_launch = true
+preview = "live"
+text = "never"
+
+[bar.clock]
+format = "12h"
+date = "below"
+
+[bar.showdesktop]
+icon = "desktop"

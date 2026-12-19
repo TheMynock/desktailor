@@ -123,6 +123,9 @@ fn place_region(
                 fill_each + extra
             }
         };
+        // An item never draws past its region: a region that is too short
+        // cuts the last item off instead of pushing it outside the bar.
+        let len = len.min((span.1 - pos).max(0));
         out.push(Placed {
             name: item.name.clone(),
             offset: pos,
@@ -151,12 +154,18 @@ pub fn compute(r: &Regions, m: Metrics) -> Vec<Placed> {
         let min_left = lo + s_w + gs;
         let max_left = hi - e_w - ge - c_w;
         let ideal = (m.length - c_w) / 2;
-        let left = if max_left < min_left {
-            min_left
+        if max_left < min_left {
+            // Everything does not fit. Keep the end at the far edge and let
+            // the center take the space that is left: a module clips its own
+            // content (the task list shows its chevron) instead of pushing
+            // the end off the bar.
+            let e_start = (hi - e_w).max(lo);
+            let c_end = (e_start - ge).max(min_left);
+            ((lo, min_left - gs), (min_left, c_end), (e_start, hi))
         } else {
-            ideal.clamp(min_left, max_left)
-        };
-        ((lo, left - gs), (left, left + c_w), (left + c_w + ge, hi))
+            let left = ideal.clamp(min_left, max_left);
+            ((lo, left - gs), (left, left + c_w), (left + c_w + ge, hi))
+        }
     } else {
         // No center: the start and the end share the whole bar. A fill item in
         // either one grows into the space between them, which is the usual case
@@ -329,5 +338,37 @@ mod tests {
         let p = compute(&r, M);
         assert_eq!(p.len(), 3);
         assert!(get(&p, "y").length >= 0);
+    }
+
+    #[test]
+    fn an_overflowing_center_keeps_the_end_on_the_bar() {
+        // A dock that is shorter than its modules need: the task list in the
+        // middle gets the room between the launcher and the end, and the end
+        // stays on the bar instead of being pushed off the right edge.
+        let r = Regions {
+            start: vec![item("launcher", Size::Fixed(60))],
+            center: vec![item("tasks", Size::Fixed(900))],
+            end: vec![
+                item("tray", Size::Fixed(130)),
+                item("clock", Size::Fixed(90)),
+            ],
+        };
+        let p = compute(
+            &r,
+            Metrics {
+                length: 600,
+                padding: 2,
+                spacing: 2,
+            },
+        );
+        let tasks = get(&p, "tasks");
+        let tray = get(&p, "tray");
+        let clock = get(&p, "clock");
+        // The end sits against the right end: 600 - 2 - 90 - 2 - 130 = 376.
+        assert_eq!(tray.offset, 376);
+        assert_eq!(clock.offset + clock.length, 598);
+        // The task list is clipped to the gap between the launcher and the end.
+        assert_eq!(tasks.offset, 64);
+        assert_eq!(tasks.offset + tasks.length, 374);
     }
 }

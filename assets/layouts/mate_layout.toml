@@ -1,0 +1,109 @@
+# MATE: two gray panels. The top panel has the Applications menu, the
+# window title, the system monitor, the tray and the clock; the bottom panel
+# has the window list, the workspace switcher and the recycle bin.
+[titlebar]
+enabled = true
+skin = "gnome"
+
+[[bar]]
+
+[bar.panel]
+name = "Top panel"
+edge = "top"
+mode = "full"
+thickness = 28
+padding = 4
+spacing = 4
+background = "#D6D6D6"
+text_color = "#1D1D1F"
+font = "Segoe UI"
+hide_native_taskbar = "full"
+
+[[bar.layout.start]]
+module = "launcher"
+size = 110
+
+[[bar.layout.center]]
+module = "title"
+size = "fill"
+
+[[bar.layout.end]]
+module = "monitor"
+size = 170
+
+[[bar.layout.end]]
+module = "tray"
+size = 100
+
+[[bar.layout.end]]
+module = "volume"
+size = 46
+
+[[bar.layout.end]]
+module = "clock"
+size = 130
+
+[[bar.layout.end]]
+module = "system"
+size = 30
+
+[bar.launcher]
+label = "Applications"
+icon = "grid"
+
+[bar.clock]
+format = "12h"
+date = "beside"
+
+[bar.monitor]
+cpu = true
+memory = true
+network = true
+battery = true
+
+[bar.tray]
+style = "flat"
+
+[bar.volume]
+style = "flat"
+
+[bar.system]
+style = "flat"
+
+[[bar]]
+
+[bar.panel]
+name = "Bottom panel"
+edge = "bottom"
+mode = "full"
+thickness = 32
+padding = 4
+spacing = 4
+background = "#D6D6D6"
+text_color = "#1D1D1F"
+font = "Segoe UI"
+hide_native_taskbar = "full"
+
+# GNOME 2 had Show Desktop on the left of the window list.
+[[bar.layout.start]]
+module = "showdesktop"
+size = 40
+
+[[bar.layout.center]]
+module = "tasks"
+size = "fill"
+
+[[bar.layout.end]]
+module = "desktops"
+size = 88
+
+[[bar.layout.end]]
+module = "recycle"
+size = 40
+
+[bar.tasks]
+text = "running"
+preview = "tooltip"
+
+[bar.showdesktop]
+icon = "monitor"

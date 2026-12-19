@@ -1,0 +1,51 @@
+# A thin, dark, text-only bar like a terminal status line.
+[titlebar]
+enabled = true
+skin = "win10_dark"
+
+[[bar]]
+
+[bar.panel]
+name = "Console"
+edge = "bottom"
+mode = "full"
+thickness = 32
+padding = 4
+spacing = 4
+background = "#0C0C0C"
+text_color = "#CCCCCC"
+font = "Cascadia Mono"
+hide_native_taskbar = "full"
+
+[[bar.layout.start]]
+module = "launcher"
+size = 36
+
+[[bar.layout.center]]
+module = "tasks"
+size = "fill"
+
+[[bar.layout.end]]
+module = "tray"
+size = 96
+
+[[bar.layout.end]]
+module = "volume"
+size = 44
+
+[[bar.layout.end]]
+module = "clock"
+size = 84
+
+[[bar.layout.end]]
+module = "system"
+size = 30
+
+[bar.tasks]
+text = "running"
+preview = "tooltip"
+spacing = 2
+
+[bar.clock]
+format = "12h"
+date = "off"

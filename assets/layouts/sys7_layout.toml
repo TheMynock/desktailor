@@ -1,0 +1,75 @@
+# Apple System 7: a light menu bar at the top, and a dock at the bottom
+# where the open windows show as icons. Two bars, as the file shows.
+[titlebar]
+enabled = true
+skin = "system7"
+
+[[bar]]
+
+[bar.panel]
+name = "Menu bar"
+edge = "top"
+monitor = 1
+mode = "full"
+thickness = 32
+padding = 6
+spacing = 8
+background = "#F2F2F2"
+text_color = "#000000"
+font = "Arial"
+hide_native_taskbar = "full"
+
+[[bar.layout.start]]
+module = "launcher"
+size = 40
+
+[[bar.layout.center]]
+module = "title"
+size = "fill"
+
+[[bar.layout.end]]
+module = "tray"
+size = 100
+
+[[bar.layout.end]]
+module = "volume"
+size = 46
+
+[[bar.layout.end]]
+module = "clock"
+size = 136
+
+[[bar.layout.end]]
+module = "system"
+size = 28
+
+[bar.launcher]
+icon = "apple"
+
+# The date sits beside the time on one line, as the System 7 menu bar shows it.
+[bar.clock]
+date = "beside"
+
+[[bar]]
+
+[bar.panel]
+name = "Dock"
+edge = "bottom"
+monitor = 1
+mode = "dock"
+thickness = 34
+dock_margin = 4
+padding = 6
+spacing = 4
+background = "#F2F2F2"
+text_color = "#000000"
+font = "Arial"
+hide_native_taskbar = "full"
+
+[[bar.layout.center]]
+module = "tasks"
+size = "fill"
+
+[bar.tasks]
+text = "never"
+preview = "tooltip"
