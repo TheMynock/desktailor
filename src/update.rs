@@ -10,7 +10,7 @@ use std::sync::Mutex;
 
 /// The GitHub repository that hosts releases, as "owner/name". Fill this in
 /// when the repository exists; an empty value turns update checks off.
-const REPO: &str = "";
+const REPO: &str = "TheMynock/desktailor";
 
 /// Windows' flag to start a helper program without a console window.
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
