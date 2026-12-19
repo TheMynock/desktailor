@@ -1783,7 +1783,7 @@ fn main() -> windows::core::Result<()> {
 
         let _watcher = start_watcher(path.clone());
         crate::warn!("Config: {}", path.display());
-        update::check_at_startup();
+        update::check_at_startup(cfg.update.automatic);
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {

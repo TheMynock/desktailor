@@ -959,6 +959,15 @@ impl Default for KeysCfg {
     }
 }
 
+/// Automatic updates, from the top-level `[update]` table.
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct UpdateCfg {
+    /// Check GitHub when the program starts, download a newer version, and
+    /// ask the user to restart.
+    pub automatic: bool,
+}
+
 /// The picture a skinned title bar draws. The numbers match skins::list().
 #[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -1332,6 +1341,9 @@ pub struct Config {
     /// The keys that open the launcher and the settings window, from the
     /// top-level `[keys]` table.
     pub keys: KeysCfg,
+    /// Automatic updates from GitHub releases, from the top-level `[update]`
+    /// table.
+    pub update: UpdateCfg,
     /// The mouse pointer set, from the top-level `[cursors]` table. It is
     /// saved with each layout.
     pub cursors: CursorCfg,
@@ -1999,12 +2011,28 @@ pub fn set_keys_value(path: &Path, key: &str, value: &str) -> Result<(), String>
     write_config(path, &old, new)
 }
 
+/// Set one key in the shared top-level `[update]` table, keeping the rest of
+/// the file. The settings window writes the automatic update option here.
+pub fn set_update_value(path: &Path, key: &str, value: &str) -> Result<(), String> {
+    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let new = set_table_key(&old, "update", key, value)?;
+    write_config(path, &old, new)
+}
+
 /// Keep the keys option when another layout becomes the config. It belongs to
 /// the whole program, like the weather, so a layout switch does not turn the
 /// Windows key back on.
 fn keep_keys(path: &Path, old: &KeysCfg) -> Result<(), String> {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let new = set_table_key(&text, "keys", "windows_key", &old.windows_key.to_string())?;
+    write_config(path, &text, new)
+}
+
+/// Keep the automatic update option when another layout becomes the config.
+/// It belongs to the whole program, like the keys option.
+fn keep_update(path: &Path, old: &UpdateCfg) -> Result<(), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let new = set_table_key(&text, "update", "automatic", &old.automatic.to_string())?;
     write_config(path, &text, new)
 }
 
@@ -2957,6 +2985,9 @@ pub fn load_layout(name: &str) -> Result<String, String> {
         if let Err(e) = keep_keys(&config_path(), &old.keys) {
             crate::warn!("could not keep the keys: {e}");
         }
+        if let Err(e) = keep_update(&config_path(), &old.update) {
+            crate::warn!("could not keep the update option: {e}");
+        }
         if let Err(e) = keep_titlebar_blacklist(&config_path(), &old.titlebar.blacklist) {
             crate::warn!("could not keep the title bar blacklist: {e}");
         }
@@ -3118,6 +3149,7 @@ pub fn load_builtin(index: usize) -> Result<String, String> {
         // is shared.
         let _ = keep_weather(&path, &old.weather);
         let _ = keep_keys(&path, &old.keys);
+        let _ = keep_update(&path, &old.update);
         let _ = keep_titlebar_blacklist(&path, &old.titlebar.blacklist);
     }
     // A built-in layout brings a matching built-in wallpaper and mouse

@@ -4,7 +4,7 @@
 //! `curl.exe`, which Windows 10 and 11 ship, so the program needs no extra
 //! library and follows GitHub's download redirects on its own.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
@@ -222,19 +222,52 @@ pub fn check_now() -> String {
     }
 }
 
+/// The downloaded files of an update, ready to copy in place at restart.
+#[derive(Clone)]
+struct Prepared {
+    exe: PathBuf,
+    dll: Option<PathBuf>,
+    version: String,
+}
+
+/// The update that is downloaded and waiting for a restart, if any.
+static PREPARED: Mutex<Option<Prepared>> = Mutex::new(None);
+/// One download at a time: the startup check and the button may ask together.
+static PREPARING: Mutex<()> = Mutex::new(());
+
+/// The new version that is downloaded and waiting for a restart.
+pub fn restart_ready() -> Option<String> {
+    PREPARED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|p| p.version.clone())
+}
+
 /// Check once at startup, off the main thread, so the bars start at once.
-pub fn check_at_startup() {
+/// When `automatic` is true, a newer version is also downloaded, so the
+/// restart dialog can offer it.
+pub fn check_at_startup(automatic: bool) {
     if configured().is_none() {
         return;
     }
-    let _ = std::thread::spawn(|| {
+    let _ = std::thread::spawn(move || {
         check_now();
+        if automatic && available().is_some() {
+            if let Err(e) = prepare() {
+                crate::warn!("update: could not download the update: {e}");
+            }
+        }
     });
 }
 
-/// Download the newer release and start a small helper that replaces this
-/// program file after it exits, then starts the new version.
-pub fn install() -> Result<(), String> {
+/// Download the newer release into the update folder and unpack it, so it is
+/// ready to copy in place. A second call keeps the files already there.
+fn prepare() -> Result<(), String> {
+    let _guard = PREPARING.lock().unwrap_or_else(|e| e.into_inner());
+    if PREPARED.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+        return Ok(());
+    }
     let release = available().ok_or("there is no update to install")?;
     if release.url.trim().is_empty() {
         return Err("the release has no program file".into());
@@ -282,10 +315,27 @@ pub fn install() -> Result<(), String> {
     // when it is part of this update, so hook changes arrive with the update.
     let new_dll = new_exe.with_file_name("officiumsera_hook.dll");
     let new_dll = new_dll.is_file().then_some(new_dll);
+    *PREPARED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Prepared {
+        exe: new_exe,
+        dll: new_dll,
+        version: release.version,
+    });
+    Ok(())
+}
+
+/// Start the helper that copies the downloaded files in place after this
+/// program exits, then starts the new version.
+fn apply() -> Result<(), String> {
+    let prepared = PREPARED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .ok_or("the update has not been downloaded")?;
+    let dir = std::env::temp_dir().join("desktailor-update");
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let script = dir.join("apply-update.cmd");
     let pid = std::process::id();
-    let dll_sets = match &new_dll {
+    let dll_sets = match &prepared.dll {
         Some(dll) => {
             let dst = exe.with_file_name("officiumsera_hook.dll");
             format!(
@@ -312,7 +362,7 @@ pub fn install() -> Result<(), String> {
          if defined DLLSRC copy /Y \"%DLLSRC%\" \"%DLLDST%\" >nul\r\n\
          start \"\" \"%DST%\"\r\n\
          del \"%~f0\"\r\n",
-        src = new_exe.display(),
+        src = prepared.exe.display(),
         dst = exe.display(),
         dll_sets = dll_sets,
         pid = pid
@@ -331,8 +381,15 @@ pub fn install() -> Result<(), String> {
     Ok(())
 }
 
+/// Download the newer release and start a small helper that replaces the
+/// program and hook files after it exits, then starts the new version.
+pub fn install() -> Result<(), String> {
+    prepare()?;
+    apply()
+}
+
 /// The first .exe in a folder tree, for an unpacked release.
-fn find_exe(dir: &std::path::Path) -> Option<PathBuf> {
+fn find_exe(dir: &Path) -> Option<PathBuf> {
     let mut dirs = vec![dir.to_path_buf()];
     while let Some(folder) = dirs.pop() {
         let Ok(entries) = std::fs::read_dir(&folder) else {

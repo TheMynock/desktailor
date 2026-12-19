@@ -79,6 +79,12 @@ scheme = ""
 [keys]
 windows_key = true
 
+# Updates from GitHub releases. When automatic is true, Desktailor checks for
+# a newer version when it starts, downloads it, and asks whether to restart
+# now or later. The settings window writes this option.
+[update]
+automatic = false
+
 # Window title bar skins. When enabled, the bar redraws the title bar and the
 # borders of other windows in an old style. The hook DLL officiumsera_hook.dll
 # belongs beside the bar program. The on/off switch and the skin are saved with

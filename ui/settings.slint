@@ -94,6 +94,8 @@ export global SettingsState {
     in property <string> app-version: "";
     in property <string> update-status: "";
     in property <bool> update-ready: false;
+    // Check for updates at startup and download them for the restart dialog.
+    in property <bool> update-auto: false;
     callback check-updates();
     callback install-update();
     // The scroll place of the open settings page, from 0 at the top to a
@@ -2896,6 +2898,23 @@ export component SettingsWindow inherits Window {
         }
 
         SubTitle { text: "Updates"; }
+        SettingRow {
+            label: "Automatic updates";
+            Check {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                text: "Check and download at startup";
+                checked: SettingsState.update-auto;
+                toggled(v) => { SettingsState.choose("update.automatic", v ? 1 : 0); }
+            }
+        }
+        Text {
+            text: "When on, Desktailor checks for a newer version when it starts. If there is one, it downloads the update and asks whether to restart now or later.";
+            color: PopupTheme.dim;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
         ChoiceButton {
             text: "Check for updates";
             hit() => { SettingsState.check-updates(); }

@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor};
@@ -48,7 +48,7 @@ use crate::ui::{
     MonitorPopup, MonitorRow, NotesWindow, NoticeItem, NotificationsPopup, PanelMenu,
     PlayErrorWindow, PlaylistWindow, PopupTheme, SearchHit, SettingsState, SettingsWindow,
     StopwatchWindow, SystemPopup, TaskEntry, TasksPopup, TrackItem, TrayItem, TrayPopup,
-    WallpaperChoice, WeatherDayItem, WeatherPopup, WeatherStat,
+    UpdateWindow, WallpaperChoice, WeatherDayItem, WeatherPopup, WeatherStat,
 };
 
 /// Not exported by the windows-crate modules we import.
@@ -74,6 +74,9 @@ const TIMER_PLAYLIST: usize = 33;
 /// One-shot timer that scrolls the list to the playing song after it shows.
 const TIMER_PLAYLIST_SCROLL: usize = 34;
 const TIMER_PLAY_ERROR: usize = 43;
+const TIMER_UPDATE: usize = 44;
+/// Checks for a downloaded update that waits for a restart.
+const TIMER_UPDATE_POLL: usize = 45;
 const TIMER_CALENDAR: usize = 35;
 const TIMER_NOTES: usize = 40;
 const TIMER_STOPWATCH: usize = 41;
@@ -263,6 +266,16 @@ struct PlayErrorPanel {
     shown: Cell<u64>,
 }
 
+/// The dialog that asks to restart when a new version is ready.
+struct UpdatePanel {
+    surface: Surface,
+    ui: UpdateWindow,
+    /// True after "Restart later", so the dialog stays away this run.
+    dismissed: Cell<bool>,
+    /// The version the window shows now.
+    shown: RefCell<String>,
+}
+
 /// The notification panel beside the bell.
 struct NotificationsPanel {
     surface: Surface,
@@ -386,6 +399,7 @@ thread_local! {
     static WEATHER: RefCell<Option<Rc<WeatherPanel>>> = const { RefCell::new(None) };
     static PLAYLIST: RefCell<Option<Rc<PlaylistPanel>>> = const { RefCell::new(None) };
     static PLAY_ERROR: RefCell<Option<Rc<PlayErrorPanel>>> = const { RefCell::new(None) };
+    static UPDATE: RefCell<Option<Rc<UpdatePanel>>> = const { RefCell::new(None) };
     static CALENDAR: RefCell<Option<Rc<CalendarPanel>>> = const { RefCell::new(None) };
     static NOTES: RefCell<Option<Rc<NotesPanel>>> = const { RefCell::new(None) };
     static STOPWATCH: RefCell<Option<Rc<StopwatchPanel>>> = const { RefCell::new(None) };
@@ -444,6 +458,10 @@ fn current_playlist() -> Option<Rc<PlaylistPanel>> {
 
 fn current_play_error() -> Option<Rc<PlayErrorPanel>> {
     PLAY_ERROR.with(|p| p.borrow().clone())
+}
+
+fn current_update() -> Option<Rc<UpdatePanel>> {
+    UPDATE.with(|p| p.borrow().clone())
 }
 
 fn current_calendar() -> Option<Rc<CalendarPanel>> {
@@ -1105,6 +1123,41 @@ pub fn init() {
         }))
     });
 
+    // The update dialog is a normal window too: it asks to restart when a new
+    // version is downloaded at startup.
+    let hwnd = match create_update_window() {
+        Ok(h) => h,
+        Err(e) => {
+            crate::warn!("update: could not create the restart window: {e}");
+            return;
+        }
+    };
+    let ui = match UpdateWindow::new() {
+        Ok(u) => u,
+        Err(e) => {
+            crate::warn!("update: could not create the restart UI: {e}");
+            return;
+        }
+    };
+    ui.on_restart_now(restart_for_update);
+    ui.on_restart_later(hide_update_later);
+    let _ = ui.show();
+    let Some(surface) = Surface::new(hwnd, TIMER_UPDATE) else {
+        crate::warn!("update: Slint did not create the restart window");
+        return;
+    };
+    UPDATE.with(|slot| {
+        *slot.borrow_mut() = Some(Rc::new(UpdatePanel {
+            surface,
+            ui,
+            dismissed: Cell::new(false),
+            shown: RefCell::new(String::new()),
+        }))
+    });
+    unsafe {
+        SetTimer(hwnd, TIMER_UPDATE_POLL, 1000, None);
+    }
+
     // The calendar window is a normal window, made after the playlist so it
     // gets the next adapter.
     let hwnd = match create_calendar_window() {
@@ -1451,6 +1504,10 @@ pub fn refresh_theme() {
     }
     if let Some(p) = current_play_error() {
         // The error dialog is a normal window too: it stays solid.
+        apply!(p.ui, HWND::default());
+    }
+    if let Some(p) = current_update() {
+        // The update dialog is a normal window too: it stays solid.
         apply!(p.ui, HWND::default());
     }
     if let Some(c) = current_calendar() {
@@ -1852,6 +1909,7 @@ fn push_values() {
     g.set_autostart(if crate::autostart::enabled() { 1 } else { 0 });
     // The Windows key choice is the program's own too.
     g.set_windows_key(all.keys.windows_key);
+    g.set_update_auto(all.update.automatic);
     g.set_titlebar_enabled(all.titlebar.enabled);
     g.set_titlebar_skin(all.titlebar.skin.code());
     // The names of the skins, in the same order as TitleBarSkin::ALL.
@@ -3148,23 +3206,51 @@ fn check_updates() {
     }
 }
 
-/// The Download and install button: fetch the release, then restart the
-/// program through a small helper that waits for this process to exit.
+/// The result of a background update download, once it is done.
+static UPDATE_INSTALL: Mutex<Option<Result<(), String>>> = Mutex::new(None);
+/// True while a background update download runs, so a second click waits.
+static UPDATE_INSTALLING: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    static UPDATE_INSTALL_POLL: RefCell<slint::Timer> = RefCell::new(slint::Timer::default());
+}
+
+/// The Download and install button: fetch the release in the background, so
+/// the settings window does not freeze while a startup download holds the
+/// update files. A small helper restarts the program after this one exits.
 fn install_update() {
-    note("Downloading the update. The program starts again when it is ready.");
-    if let Some(s) = current_settings() {
-        s.surface.pump();
-        s.surface.paint_now();
+    if UPDATE_INSTALLING.swap(true, Ordering::SeqCst) {
+        return;
     }
-    match crate::update::install() {
+    *UPDATE_INSTALL.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    note("Downloading the update. The program starts again when it is ready.");
+    std::thread::spawn(|| {
+        let result = crate::update::install();
+        *UPDATE_INSTALL.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+    });
+    UPDATE_INSTALL_POLL.with(|timer| {
+        timer.borrow().start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_millis(100),
+            poll_update_install,
+        );
+    });
+}
+
+/// Show the result of the background update download when it is ready.
+fn poll_update_install() {
+    let result = UPDATE_INSTALL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    let Some(result) = result else {
+        return;
+    };
+    UPDATE_INSTALLING.store(false, Ordering::SeqCst);
+    UPDATE_INSTALL_POLL.with(|timer| timer.borrow().stop());
+    match result {
         Ok(()) => crate::quit_for_update(),
-        Err(e) => {
-            note(&format!("Could not install the update: {e}"));
-            if let Some(s) = current_settings() {
-                s.surface.pump();
-                s.surface.paint_now();
-            }
-        }
+        Err(e) => note(&format!("Could not install the update: {e}")),
     }
 }
 
@@ -4069,6 +4155,16 @@ fn choose_option(key: &str, value: i32) {
         push_values();
         return;
     }
+    // Automatic updates belong to the program too.
+    if key == "update.automatic" {
+        let on = value != 0;
+        let path = config_path();
+        if let Err(e) = crate::config::set_update_value(&path, "automatic", &on.to_string()) {
+            note(&format!("Could not save the update option: {e}"));
+        }
+        push_values();
+        return;
+    }
     // The start with Windows switch lives in the registry, not the file.
     if key == "autostart" {
         crate::autostart::set_enabled(value != 0);
@@ -4604,6 +4700,9 @@ fn create_playlist_window() -> Result<HWND, String> {
 /// The size of the player's error dialog, logical pixels.
 const PLAY_ERROR_W: i32 = 420;
 const PLAY_ERROR_H: i32 = 196;
+/// The size of the update restart dialog, logical pixels.
+const UPDATE_W: i32 = 420;
+const UPDATE_H: i32 = 184;
 
 fn create_play_error_window() -> Result<HWND, String> {
     unsafe {
@@ -4627,6 +4726,37 @@ fn create_play_error_window() -> Result<HWND, String> {
             0,
             PLAY_ERROR_W,
             PLAY_ERROR_H,
+            None,
+            None,
+            hinstance,
+            None,
+        )
+        .map_err(|e| e.to_string())
+    }
+}
+
+fn create_update_window() -> Result<HWND, String> {
+    unsafe {
+        let hinstance = GetModuleHandleW(None).map_err(|e| e.to_string())?;
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(update_wnd_proc),
+            hInstance: hinstance.into(),
+            lpszClassName: w!("OfficiumseraUpdateWindow"),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            ..Default::default()
+        };
+        let _ = RegisterClassExW(&wc);
+        CreateWindowExW(
+            PLAYLIST_EX_STYLE,
+            w!("OfficiumseraUpdateWindow"),
+            w!("Desktailor Update"),
+            PLAYLIST_STYLE,
+            0,
+            0,
+            UPDATE_W,
+            UPDATE_H,
             None,
             None,
             hinstance,
@@ -4760,6 +4890,12 @@ fn search_hits(g: &SettingsState, text: &str) -> Vec<SearchHit> {
             "About",
             6,
             "update upgrade github release download self-update version",
+        ),
+        opt(
+            "Automatic updates",
+            "About",
+            6,
+            "update upgrade startup automatic download restart self-update",
         ),
         opt("Windows taskbar", "Program", 0, "hide auto-hide taskbar"),
         opt("Windows key", "Program", 0, "launcher start menu hotkey"),
@@ -5256,6 +5392,113 @@ fn finish_failure(action: FailAction) {
     crate::host::request_pump();
 }
 
+/// "Restart now" in the update dialog: copy the downloaded files in place
+/// and exit, so the helper can start the new version.
+fn restart_for_update() {
+    match crate::update::install() {
+        Ok(()) => crate::quit_for_update(),
+        Err(e) => {
+            crate::warn!("update: could not install the update: {e}");
+            if let Some(p) = current_update() {
+                p.ui.set_detail(format!("Could not install the update: {e}").into());
+                p.surface.pump();
+                p.surface.paint_now();
+            }
+        }
+    }
+}
+
+/// "Restart later" or the X button: keep working and do not ask again this run.
+fn hide_update_later() {
+    if let Some(p) = current_update() {
+        p.dismissed.set(true);
+        p.surface.hide();
+    }
+    crate::host::request_pump();
+}
+
+/// Show the update dialog when a newer version is downloaded and waits for a
+/// restart.
+fn sync_update_dialog() {
+    let Some(p) = current_update() else {
+        return;
+    };
+    let Some(version) = crate::update::restart_ready() else {
+        if p.surface.visible() {
+            p.surface.hide();
+        }
+        return;
+    };
+    // The button already asked for the restart: do not ask again.
+    if UPDATE_INSTALLING.load(Ordering::SeqCst) {
+        return;
+    }
+    if p.dismissed.get() {
+        return;
+    }
+    if p.surface.visible() && p.shown.borrow().as_str() == version {
+        return;
+    }
+    *p.shown.borrow_mut() = version.clone();
+    p.ui.set_heading("Update ready".into());
+    p.ui.set_detail(
+        format!(
+            "Desktailor {version} has been downloaded. Restart the program now to use the new version, or later to keep working."
+        )
+        .into(),
+    );
+    if p.surface.visible() {
+        p.surface.pump();
+        p.surface.paint_now();
+    } else {
+        show_update_dialog(&p);
+    }
+}
+
+/// Place the update dialog on the screen and show it.
+fn show_update_dialog(p: &UpdatePanel) {
+    let dpi = p.surface.dpi();
+    let scale = dpi as f32 / 96.0;
+    let w = (UPDATE_W as f32 * scale).round() as i32;
+    let h = (UPDATE_H as f32 * scale).round() as i32;
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: w,
+        bottom: h,
+    };
+    unsafe {
+        let _ = AdjustWindowRectExForDpi(
+            &mut rc,
+            PLAYLIST_STYLE,
+            BOOL(0),
+            PLAYLIST_EX_STYLE,
+            dpi as u32,
+        );
+    }
+    let outer_w = rc.right - rc.left;
+    let outer_h = rc.bottom - rc.top;
+    let mon = crate::monitor_rect();
+    let x = mon.left + ((mon.right - mon.left) - outer_w) / 2;
+    let y = mon.top + ((mon.bottom - mon.top) - outer_h) / 3;
+    p.surface.resize(w, h, dpi);
+    p.surface.pump();
+    unsafe {
+        let _ = SetWindowPos(
+            p.surface.hwnd,
+            HWND_TOPMOST,
+            x,
+            y,
+            outer_w,
+            outer_h,
+            SWP_SHOWWINDOW,
+        );
+        let _ = SetForegroundWindow(p.surface.hwnd);
+    }
+    p.surface.pump();
+    p.surface.paint_now();
+}
+
 /// Show, update or close the player's error dialog.
 fn sync_play_error() {
     let Some(p) = current_play_error() else {
@@ -5361,6 +5604,73 @@ unsafe extern "system" fn play_error_wnd_proc(
             LRESULT(0)
         }
         WM_TIMER => {
+            surface.pump();
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            surface.track_leave();
+            let (x, y) = mouse_pos(lparam);
+            surface.pointer_moved(x, y);
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            surface.pointer_exited();
+            LRESULT(0)
+        }
+        WM_SETFOCUS => {
+            surface.active(true);
+            LRESULT(0)
+        }
+        WM_KILLFOCUS => {
+            surface.active(false);
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let (x, y) = mouse_pos(lparam);
+            surface.pointer_button(x, y, PointerEventButton::Left, true);
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = mouse_pos(lparam);
+            surface.pointer_button(x, y, PointerEventButton::Left, false);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe extern "system" fn update_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let Some(p) = current_update() else {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    };
+    let surface = &p.surface;
+    match msg {
+        WM_PAINT => {
+            surface.blit();
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_SIZE => {
+            let w = (lparam.0 & 0xFFFF) as i32;
+            let h = ((lparam.0 >> 16) & 0xFFFF) as i32;
+            surface.resize(w, h, surface.dpi());
+            LRESULT(0)
+        }
+        // The title bar's X button: keep working and do not ask again now.
+        WM_CLOSE => {
+            hide_update_later();
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            if wparam.0 == TIMER_UPDATE_POLL {
+                sync_update_dialog();
+                return LRESULT(0);
+            }
             surface.pump();
             LRESULT(0)
         }
