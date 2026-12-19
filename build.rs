@@ -7,6 +7,18 @@ fn main() {
     slint_build::compile("ui/panel.slint").expect("failed to compile ui/panel.slint");
     build_window_sizes();
     build_hook32();
+    build_icon();
+}
+
+/// Put the program icon into the Windows executable, so Explorer shows it.
+fn build_icon() {
+    println!("cargo:rerun-if-changed=assets/desktailor.ico");
+    if std::env::var("CARGO_CFG_WINDOWS").is_ok() {
+        winresource::WindowsResource::new()
+            .set_icon("assets/desktailor.ico")
+            .compile()
+            .expect("could not compile the program icon");
+    }
 }
 
 /// Generate Rust constants from `ui/window_sizes.slint`, so popup.rs and the

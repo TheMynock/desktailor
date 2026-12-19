@@ -3140,8 +3140,7 @@ fn push_about() {
 
 /// The Check for updates button on the About page.
 fn check_updates() {
-    let status = crate::update::check_now();
-    note(&status);
+    crate::update::check_now();
     push_about();
     if let Some(s) = current_settings() {
         s.surface.pump();

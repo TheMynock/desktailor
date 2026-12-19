@@ -1,6 +1,6 @@
 [package]
 name = "desktailor"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2021"
 build = "build.rs"
 
@@ -48,6 +48,7 @@ i-slint-core = { version = "1.15", features = ["image-decoders", "svg"] }
 
 [build-dependencies]
 slint-build = "1.15"
+winresource = "0.1"
 
 [dependencies.windows]
 version = "0.58"

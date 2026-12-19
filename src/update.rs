@@ -278,14 +278,30 @@ pub fn install() -> Result<(), String> {
     } else {
         file
     };
+    // A release zip also holds the hook DLL. Replace it beside the program
+    // when it is part of this update, so hook changes arrive with the update.
+    let new_dll = new_exe.with_file_name("officiumsera_hook.dll");
+    let new_dll = new_dll.is_file().then_some(new_dll);
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let script = dir.join("apply-update.cmd");
     let pid = std::process::id();
+    let dll_sets = match &new_dll {
+        Some(dll) => {
+            let dst = exe.with_file_name("officiumsera_hook.dll");
+            format!(
+                "set \"DLLSRC={src}\"\r\nset \"DLLDST={dst}\"\r\n",
+                src = dll.display(),
+                dst = dst.display()
+            )
+        }
+        None => String::new(),
+    };
     let text = format!(
         "@echo off\r\n\
          setlocal\r\n\
          set \"SRC={src}\"\r\n\
          set \"DST={dst}\"\r\n\
+         {dll_sets}\
          for /L %%i in (1,1,120) do (\r\n\
          \x20 tasklist /FI \"PID eq {pid}\" 2>nul | find \"{pid}\" >nul\r\n\
          \x20 if errorlevel 1 goto copy\r\n\
@@ -293,10 +309,12 @@ pub fn install() -> Result<(), String> {
          )\r\n\
          :copy\r\n\
          copy /Y \"%SRC%\" \"%DST%\" >nul\r\n\
+         if defined DLLSRC copy /Y \"%DLLSRC%\" \"%DLLDST%\" >nul\r\n\
          start \"\" \"%DST%\"\r\n\
          del \"%~f0\"\r\n",
         src = new_exe.display(),
         dst = exe.display(),
+        dll_sets = dll_sets,
         pid = pid
     );
     std::fs::write(&script, text).map_err(|e| e.to_string())?;

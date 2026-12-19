@@ -2896,15 +2896,15 @@ export component SettingsWindow inherits Window {
         }
 
         SubTitle { text: "Updates"; }
-        Text {
+        ChoiceButton {
+            text: "Check for updates";
+            hit() => { SettingsState.check-updates(); }
+        }
+        if SettingsState.update-status != "" : Text {
             text: SettingsState.update-status;
             color: PopupTheme.dim;
             font-size: 11px;
             wrap: word-wrap;
-        }
-        ChoiceButton {
-            text: "Check for updates";
-            hit() => { SettingsState.check-updates(); }
         }
         if SettingsState.update-ready : ChoiceButton {
             text: "Download and install";
