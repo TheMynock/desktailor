@@ -59,8 +59,7 @@ fn build_hook32() {
         .arg("--target")
         .arg("i686-pc-windows-msvc")
         .arg("--target-dir")
-        .arg(&target_dir)
-        .arg("--offline");
+        .arg(&target_dir);
     if release {
         cmd.arg("--release");
     }
