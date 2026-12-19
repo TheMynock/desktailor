@@ -3192,13 +3192,59 @@ fn push_about() {
     };
     let g = s.ui.global::<SettingsState>();
     g.set_app_version(format!("Version {}", crate::update::current_version()).into());
-    g.set_update_status(crate::update::status_text().into());
+    if UPDATE_CHECKING.load(Ordering::SeqCst) {
+        g.set_update_status("Checking for updates...".into());
+    } else {
+        g.set_update_status(crate::update::status_text().into());
+    }
     g.set_update_ready(crate::update::available().is_some());
 }
 
-/// The Check for updates button on the About page.
+/// The result of a background update check, once it is done.
+static UPDATE_CHECK: Mutex<Option<String>> = Mutex::new(None);
+/// True while a background update check runs, so a second click waits.
+static UPDATE_CHECKING: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    static UPDATE_CHECK_POLL: RefCell<slint::Timer> = RefCell::new(slint::Timer::default());
+}
+
+/// The Check for updates button on the About page: ask GitHub in the
+/// background, so the settings window keeps working while it waits.
 fn check_updates() {
-    crate::update::check_now();
+    if UPDATE_CHECKING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    *UPDATE_CHECK.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    push_about();
+    if let Some(s) = current_settings() {
+        s.surface.pump();
+        s.surface.paint_now();
+    }
+    std::thread::spawn(|| {
+        let text = crate::update::check_now();
+        *UPDATE_CHECK.lock().unwrap_or_else(|e| e.into_inner()) = Some(text);
+    });
+    UPDATE_CHECK_POLL.with(|timer| {
+        timer.borrow().start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_millis(100),
+            poll_update_check,
+        );
+    });
+}
+
+/// Show the result of the background update check when it is ready.
+fn poll_update_check() {
+    let result = UPDATE_CHECK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    if result.is_none() {
+        return;
+    }
+    UPDATE_CHECKING.store(false, Ordering::SeqCst);
+    UPDATE_CHECK_POLL.with(|timer| timer.borrow().stop());
     push_about();
     if let Some(s) = current_settings() {
         s.surface.pump();
