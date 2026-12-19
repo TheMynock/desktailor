@@ -18,7 +18,7 @@ jobs:
         run: rustup target add i686-pc-windows-msvc
 
       - name: Build
-        run: cargo build --release --locked --bin desktailor
+        run: cargo build --release --locked --lib --bin desktailor
 
       - name: Make the release zip
         shell: pwsh

@@ -39,7 +39,7 @@ that file for you.
 From the project folder:
 
 ```sh
-cargo build --release --bin desktailor
+cargo build --release --lib --bin desktailor
 ```
 
 The build compiles the interface, the program, the 64-bit hook DLL and the
