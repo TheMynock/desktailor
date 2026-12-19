@@ -1,0 +1,36 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  windows-x64:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Add the 32-bit Rust target
+        run: rustup target add i686-pc-windows-msvc
+
+      - name: Build
+        run: cargo build --release --locked --bin desktailor
+
+      - name: Make the release zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force package | Out-Null
+          Copy-Item target/release/desktailor.exe package/
+          Copy-Item target/release/officiumsera_hook.dll package/
+          Compress-Archive -Path package/desktailor.exe, package/officiumsera_hook.dll -DestinationPath "desktailor-${{ github.ref_name }}-windows-x64.zip"
+
+      - name: Create the GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" "desktailor-${{ github.ref_name }}-windows-x64.zip" --title "Desktailor ${{ github.ref_name }}" --generate-notes

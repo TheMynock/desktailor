@@ -1,0 +1,69 @@
+# Desktailor
+
+Desktailor is a configurable desktop bar for Windows 10 and 11. It replaces or
+sits beside the Windows taskbar, and it can also give other windows the title
+bars and borders of other systems, such as Windows 95, BeOS, Amiga, macOS and
+GNOME.
+
+It is written in Rust and draws its interface with Slint. The configuration is
+a plain TOML file in `%APPDATA%\desktailor`, and the settings window changes
+that file for you.
+
+## Features
+
+- One or more bars on any screen edge, with a layout editor.
+- Modules for the clock, tasks, launcher, search, tray icons, volume, weather,
+  system monitor, virtual desktops, notes, stopwatch and calendar.
+- A built-in music player with its own playlist window. It plays MP3, FLAC,
+  WAV, OGG, Opus and M4A files, and reads `.m3u`, `.m3u8` and `.pls` playlists.
+- Title bar skins that repaint the frames of other programs, for 64-bit and
+  32-bit programs.
+- About 20 built-in layouts for classic desktop looks, plus custom colors,
+  fonts, transparency and wallpapers that change with the layout.
+- Update checks from GitHub releases.
+
+## Requirements
+
+- Windows 10 or 11 on a 64-bit PC.
+- The [Rust toolchain](https://rustup.rs/) for Windows, with the MSVC toolchain.
+- Visual Studio Build Tools with the "Desktop development with C++" workload
+  (the linker and Windows libraries).
+- The 32-bit Rust target, so the build can make the 32-bit title bar hook:
+
+  ```sh
+  rustup target add i686-pc-windows-msvc
+  ```
+
+## Build
+
+From the project folder:
+
+```sh
+cargo build --release --bin desktailor
+```
+
+The build compiles the interface, the program, the 64-bit hook DLL and the
+32-bit hook files. The 32-bit files are packed inside the program, so you only
+need two files to run it:
+
+- `target/release/desktailor.exe`
+- `target/release/officiumsera_hook.dll`
+
+Put both files in the same folder and run `desktailor.exe`. The other files in
+`target/release` (`.pdb`, `.d`, `.rlib`, and old test builds) are not needed.
+
+For a faster build while developing, run `cargo build --bin desktailor`. The
+program starts without a console window in a release build.
+
+## Release zip
+
+Push a version tag such as `v0.4.0` to run the release workflow. It builds the
+program and makes a GitHub release with a zip that holds `desktailor.exe` and
+`officiumsera_hook.dll`. The update check reads the latest release, and the
+self-update unpacks the zip and replaces the program.
+
+## Configuration and data
+
+- Config: `%APPDATA%\desktailor\config.toml`
+- Saved playlist: `%APPDATA%\desktailor\playlist.m3u` and `playlist.cache`
+- Log: `%APPDATA%\desktailor\desktailor.log`
