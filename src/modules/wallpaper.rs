@@ -1294,7 +1294,7 @@ pub const PRESETS: &[(&str, &str)] = &[
     ("work", "Work Mode"),
 ];
 
-const PRESET_VERSION: &str = "officiumsera-wallpapers-v2";
+const PRESET_VERSION: &str = "officiumsera-wallpapers-v3";
 const PRESET_W: u32 = 1024;
 const PRESET_H: u32 = 576;
 const THUMB_W: u32 = 320;
@@ -1637,129 +1637,221 @@ fn render_preset(slug: &str, width: u32, height: u32) -> image::RgbaImage {
     out
 }
 
+/// The Windows 10 and 11 "Hero" style: a glowing four-pane window on the
+/// right, with soft beams of light across a blue background. The light version
+/// keeps the same shape in soft, muted tones.
+fn hero_pixel(u: f32, v: f32, light: bool) -> [f32; 3] {
+    let (top, bottom, beam_col, pane_col, glow_col) = if light {
+        (
+            hex(0x2B425C),
+            hex(0x6E8CAB),
+            hex(0xBFD4E8),
+            hex(0xE6F0FA),
+            hex(0x9FBDD9),
+        )
+    } else {
+        (
+            hex(0x04122B),
+            hex(0x0C3566),
+            hex(0x3E8FE0),
+            hex(0x9FD4FF),
+            hex(0x2F7FD0),
+        )
+    };
+    let mut c = mix(top, bottom, v * 0.85 + u * 0.15);
+    let cx = 0.70;
+    let cy = 0.46;
+    let dx = u - cx;
+    let dy = v - cy;
+    // The window leans a little, as the Hero window does.
+    let s = 0.20f32.sin();
+    let co = 0.20f32.cos();
+    let rx = dx * co - dy * s;
+    let ry = dx * s + dy * co;
+    let ax = rx.abs();
+    let ay = ry.abs();
+    let pane = if ax > 0.018 && ax < 0.20 && ay > 0.018 && ay < 0.24 {
+        let edge = ((0.20 - ax) / 0.05).min((0.24 - ay) / 0.05).clamp(0.0, 1.0);
+        smooth(edge)
+    } else {
+        0.0
+    };
+    let ang = dy.atan2(dx);
+    let dist = (dx * dx + dy * dy).sqrt();
+    let rays = ((ang * 9.0 + 0.4).sin() * 0.5 + 0.5).powf(2.5);
+    let fall = (1.0 - dist * 1.15).clamp(0.0, 1.0);
+    let beam = rays * fall * smooth((0.85 - v) * 1.5) * if dx < 0.0 { 1.0 } else { 0.35 };
+    c = mix(c, beam_col, beam * if light { 0.22 } else { 0.30 });
+    c = mix(
+        c,
+        glow_col,
+        radial(u, v, cx, cy, 0.55) * if light { 0.20 } else { 0.35 },
+    );
+    mix(c, pane_col, pane * if light { 0.55 } else { 0.80 })
+}
+
+/// The Windows 11 "Bloom" style: a soft folded flower on a deep blue ground.
+/// The light version uses muted slate and steel blue tones.
+fn bloom_pixel(u: f32, v: f32, light: bool) -> [f32; 3] {
+    let (top, bottom, petal_a, petal_b, glow) = if light {
+        (
+            hex(0x2E3F55),
+            hex(0x6B7F96),
+            hex(0x8FA9C4),
+            hex(0xC2D4E6),
+            hex(0xA9C0D8),
+        )
+    } else {
+        (
+            hex(0x050B1E),
+            hex(0x0E2350),
+            hex(0x2B5FC4),
+            hex(0x6FA8F0),
+            hex(0x3A78D8),
+        )
+    };
+    let mut c = mix(top, bottom, v * 0.7 + u * 0.3);
+    let dx = u - 0.5;
+    let dy = (v - 0.5) * 0.5625;
+    let r = (dx * dx + dy * dy).sqrt();
+    let theta = dy.atan2(dx);
+    let twist = theta * 4.0 + r * 14.0;
+    let petal = (twist.sin() * 0.5 + 0.5).powf(1.6);
+    let body = smooth(1.0 - (r / 0.46).clamp(0.0, 1.0));
+    let inner = smooth(1.0 - (r / 0.20).clamp(0.0, 1.0));
+    let shape = body * (0.35 + 0.65 * petal);
+    c = mix(c, petal_a, shape * if light { 0.45 } else { 0.55 });
+    c = mix(
+        c,
+        petal_b,
+        inner * (0.4 + 0.6 * petal) * if light { 0.35 } else { 0.45 },
+    );
+    // A soft core, so the petals meet in a glow rather than a dark point.
+    c = mix(
+        c,
+        petal_b,
+        smooth(1.0 - r / 0.09) * if light { 0.30 } else { 0.40 },
+    );
+    mix(
+        c,
+        glow,
+        radial(u, v, 0.5, 0.5, 0.62) * if light { 0.18 } else { 0.22 },
+    )
+}
+
 fn preset_pixel(slug: &str, u: f32, v: f32, x: u32, y: u32) -> [f32; 3] {
     match slug {
         "slate" => {
             let c = mix(hex(0x1E2933), hex(0x3C4A57), v);
             mix(c, hex(0x58718A), radial(u, v, 0.25, 0.2, 0.85) * 0.45)
         }
-        "win31" | "win95" => {
-            let c = hex(0x008080);
-            mix(c, hex(0x0A9A96), radial(u, v, 0.5, 0.5, 0.95) * 0.10)
-        }
+        // The old teal desktop is a flat color.
+        "win31" | "win95" => hex(0x008080),
+        // A quiet gray dither, as the System 7 desktop had. The 2 pixel checks
+        // repeat every 4 pixels, so the pattern tiles without a seam.
         "sys7" => {
             if (x / 2 + y / 2).is_multiple_of(2) {
-                hex(0xCFCFCF)
+                hex(0xA8A8A8)
             } else {
-                hex(0x969696)
+                hex(0xB6B6B6)
             }
         }
+        // Mac OS 8 and 9: deep indigo with a soft blue cloud swirl.
         "macos9" => {
-            let base = mix(hex(0x1B2A6B), hex(0x6D77C9), v);
-            let cloud = ((u * 7.0 + (v * 9.0).sin() * 0.6).sin() * 0.5 + 0.5)
-                * radial(u, v, 0.7, 0.32, 0.7);
-            mix(base, hex(0xE8ECFF), cloud * 0.55)
+            let base = mix(hex(0x141E4E), hex(0x3A4A96), v);
+            let cloud = ((u * 5.0 + (v * 7.0).sin() * 0.6).sin() * 0.5 + 0.5)
+                * radial(u, v, 0.62, 0.34, 0.72);
+            mix(base, hex(0xB8C8F0), cloud * 0.40)
         }
+        // Recent macOS: layered flowing curves in blue, purple and warm tones.
         "macos" => {
-            let a = (u * 5.0 + (v * 4.0).sin() * 1.2 + 0.4).sin() * 0.5 + 0.5;
-            let b = (v * 6.0 + (u * 5.0).cos() * 1.1).cos() * 0.5 + 0.5;
-            let mut c = mix(hex(0x1B1F5E), hex(0x4C7EF3), v);
-            c = mix(c, hex(0xFF7A59), smooth(a) * 0.55 * (1.0 - v * 0.35));
-            c = mix(c, hex(0x64E0D4), smooth(b) * 0.40);
-            mix(c, hex(0xF3B0FF), smooth(a * b) * 0.35)
+            let mut c = mix(hex(0x0A1238), hex(0x1B2F7A), v);
+            let bands: [(f32, f32, f32, u32, u32); 4] = [
+                (0.50, 0.10, 0.6, 0x2C4FC4, 0x5C7CE0),
+                (0.60, 0.12, 2.1, 0x5A3AA8, 0xA864C8),
+                (0.71, 0.09, 3.7, 0x9C4678, 0xD47A62),
+                (0.83, 0.07, 5.0, 0xC67E48, 0xE0B078),
+            ];
+            for (base, amp, phase, top, bot) in bands {
+                let edge = base
+                    + amp * (u * 3.2 + phase).sin()
+                    + amp * 0.4 * (u * 7.1 + phase * 1.7).sin();
+                if v > edge {
+                    let t = ((v - edge) / (1.0 - edge).max(0.01)).clamp(0.0, 1.0);
+                    let band = mix(hex(top), hex(bot), t);
+                    let blend = smooth(((v - edge) / 0.035).clamp(0.0, 1.0));
+                    c = mix(c, band, blend * 0.85);
+                }
+            }
+            mix(c, hex(0xFFD9B0), radial(u, v, 0.72, 0.70, 0.45) * 0.18)
         }
+        // Windows XP "Bliss": one rounded green hill under a blue sky.
         "winxp" => {
-            let hill = 0.58 + 0.085 * (u * 3.1 + 0.5).sin() + 0.03 * (u * 8.3).sin();
+            let crest = (-(u - 0.38).powi(2) / 0.18).exp();
+            let hill = 0.64 - 0.16 * crest + 0.015 * (u * 9.0).sin();
             if v < hill {
-                let sky = mix(hex(0x2466C8), hex(0xBEE4FF), (v / 0.65).powf(1.25));
-                let sun = radial(u, v, 0.78, 0.18, 0.55);
-                let mut c = mix(sky, hex(0xFFF6D8), sun * 0.55);
-                let cloud = (radial(u, v, 0.24, 0.22, 0.30) * 0.55
-                    + radial(u, v, 0.34, 0.28, 0.22) * 0.45)
+                let sky = mix(hex(0x2C6BC9), hex(0xA6D2F2), (v / 0.68).powf(1.25));
+                let mut c = sky;
+                let cloud = (radial(u, v, 0.20, 0.20, 0.26) * 0.55
+                    + radial(u, v, 0.31, 0.26, 0.20) * 0.45)
                     .clamp(0.0, 1.0);
-                c = mix(c, hex(0xFFFFFF), smooth(cloud) * 0.55);
-                c
+                c = mix(c, hex(0xF2F8FF), smooth(cloud) * 0.50);
+                let cloud2 = (radial(u, v, 0.74, 0.16, 0.24) * 0.55
+                    + radial(u, v, 0.84, 0.21, 0.18) * 0.45)
+                    .clamp(0.0, 1.0);
+                mix(c, hex(0xF2F8FF), smooth(cloud2) * 0.35)
             } else {
                 let depth = ((v - hill) / (1.0 - hill).max(0.01)).clamp(0.0, 1.0);
-                let mut g = mix(hex(0x6FCB4F), hex(0x1E6B23), depth);
-                let hill2 = 0.72 + 0.06 * (u * 2.3 + 2.2).sin();
-                if v > hill2 {
-                    let d2 = ((v - hill2) / (1.0 - hill2).max(0.01)).clamp(0.0, 1.0);
-                    g = mix(hex(0x4CAF3C), hex(0x164F1C), d2);
-                }
-                mix(g, hex(0xA8E070), radial(u, v, 0.30, 0.62, 0.55) * 0.22)
+                let g = mix(hex(0x6DBF4C), hex(0x1E6B2E), depth);
+                let sunlit = radial(u, v, 0.34, 0.55, 0.55) * 0.28;
+                mix(g, hex(0xB4E070), sunlit)
             }
         }
+        // Windows Vista "Aurora": soft blue and teal ribbons on deep navy.
         "vista" => {
-            let band = ((u * 4.0 + (v * 3.0).sin() * 0.8 + 0.2).sin() * 0.5 + 0.5).clamp(0.0, 1.0);
-            let mut c = mix(hex(0x040B1B), hex(0x0F3D6E), v);
-            c = mix(c, hex(0x2E8BE0), smooth(band) * 0.5);
-            mix(c, hex(0x5BC8FF), radial(u, v, 0.62, 0.45, 0.55) * 0.35)
+            let mut c = mix(hex(0x02060F), hex(0x0A1E3A), v);
+            let y1 = 0.34 + 0.16 * (u * 3.1 + 0.4).sin() + 0.05 * (u * 7.0 + 1.0).sin();
+            let y2 = 0.58 + 0.13 * (u * 2.6 + 2.2).sin() + 0.04 * (u * 6.2 + 0.3).sin();
+            let r1 = (-((v - y1) / 0.085).powi(2)).exp();
+            let r2 = (-((v - y2) / 0.075).powi(2)).exp();
+            c = mix(c, hex(0x2E9BE0), r1 * 0.42);
+            c = mix(c, hex(0x3FC8A8), r2 * 0.28);
+            mix(c, hex(0x8FD8FF), radial(u, v, 0.55, 0.55, 0.5) * 0.14)
         }
+        // Windows 7 "Harmony": deep blue with soft light streaks fanning out
+        // from the lower left, with a hint of the flag colors in the light.
         "win7" => {
-            let rays = ((u * 9.0 + v * 4.0 + (v * 7.0).sin() * 0.5).sin() * 0.5 + 0.5).powf(3.0);
-            let mut c = mix(hex(0xA9E0FF), hex(0x2E7FD0), v);
+            let mut c = mix(hex(0x061428), hex(0x0C3A6E), v * 0.9 + u * 0.1);
+            let dx = u - 0.18;
+            let dy = v - 1.05;
+            let ang = dy.atan2(dx);
+            let dist = (dx * dx + dy * dy).sqrt();
+            let streak = ((ang * 14.0).sin() * 0.5 + 0.5).powf(3.0);
+            let fall = (1.0 - dist * 0.9).clamp(0.0, 1.0);
+            let glow = streak * fall * smooth((0.9 - v) * 1.6);
+            c = mix(c, hex(0x4FA8E8), glow * 0.42);
             c = mix(
                 c,
-                hex(0xFFFFFF),
-                radial(u, v, 0.32, 0.68, 0.7) * 0.55 + rays * 0.12,
+                hex(0xE8B45A),
+                glow * radial(u, v, 0.30, 0.35, 0.5) * 0.16,
             );
-            c
-        }
-        "win10dark" | "win11dark" => {
-            let mut c = mix(hex(0x050D1C), hex(0x0F2D52), u * 0.35 + v * 0.65);
-            let dx = u - 0.30;
-            let dy = v - 0.45;
-            let r = (dx * dx + dy * dy).sqrt();
-            let theta = dy.atan2(dx);
-            let glow = radial(u, v, 0.30, 0.45, 0.72);
-            let petals = ((theta * 3.0 + r * 8.0).sin() * 0.5 + 0.5).powf(2.0);
-            c = mix(c, hex(0x2F8BE8), glow * 0.55 + petals * glow * 0.35);
-            if slug == "win11dark" {
-                let dx2 = u - 0.66;
-                let dy2 = v - 0.38;
-                let r2 = (dx2 * dx2 + dy2 * dy2).sqrt();
-                let theta2 = dy2.atan2(dx2);
-                let b = radial(u, v, 0.66, 0.38, 0.60);
-                let petals2 = ((theta2 * 4.0 + r2 * 10.0).sin() * 0.5 + 0.5).powf(2.0);
-                c = mix(c, hex(0x6E5CE6), b * 0.30 + petals2 * b * 0.35);
-            }
-            c
-        }
-        "win10light" => {
-            let rays = ((u * 8.0 + v * 5.0 + (v * 6.0).sin() * 0.4).sin() * 0.5 + 0.5).powf(3.0);
-            let mut c = mix(hex(0xF2F8FF), hex(0x5D9FE8), v);
             c = mix(
                 c,
-                hex(0xFFFFFF),
-                radial(u, v, 0.72, 0.70, 0.75) * 0.60 + rays * 0.10,
+                hex(0x6FD08A),
+                glow * radial(u, v, 0.55, 0.45, 0.5) * 0.14,
             );
-            c
+            mix(c, hex(0x2E7FD0), radial(u, v, 0.72, 0.30, 0.65) * 0.28)
         }
-        "win11light" => {
-            let mut c = mix(hex(0xF8F2E8), hex(0xBED7F2), v);
-            let dx = u - 0.62;
-            let dy = v - 0.42;
-            let r = (dx * dx + dy * dy).sqrt();
-            let theta = dy.atan2(dx);
-            let b = radial(u, v, 0.62, 0.42, 0.62);
-            let petals = ((theta * 4.0 + r * 10.0).sin() * 0.5 + 0.5).powf(2.0);
-            c = mix(c, hex(0x7AA7E8), b * 0.45 + petals * b * 0.25);
-            mix(c, hex(0xF6C9B8), radial(u, v, 0.22, 0.30, 0.5) * 0.35)
-        }
+        "win10dark" => hero_pixel(u, v, false),
+        "win10light" => hero_pixel(u, v, true),
+        "win11dark" => bloom_pixel(u, v, false),
+        "win11light" => bloom_pixel(u, v, true),
+        // GNOME: a calm dark blue and violet sweep.
         "gnome" => {
-            let mut c = mix(hex(0x1A2456), hex(0x5C4BD0), v);
-            let stripe = if ((u * 9.0 + v * 5.0).floor() as i32).rem_euclid(3) == 0 {
-                0.18
-            } else {
-                0.0
-            };
-            c = mix(
-                c,
-                hex(0x3FB6F0),
-                ((u * 1.3 + v * 0.7).sin() * 0.5 + 0.5) * 0.25 + stripe,
-            );
-            mix(c, hex(0xF2A6FF), radial(u, v, 0.75, 0.25, 0.6) * 0.30)
+            let mut c = mix(hex(0x101A3C), hex(0x2B2A6E), v);
+            let wave = (u * 2.2 + v * 1.4 + 0.6).sin() * 0.5 + 0.5;
+            c = mix(c, hex(0x3A5BC0), smooth(wave) * 0.28);
+            mix(c, hex(0x6A4FC8), radial(u, v, 0.72, 0.28, 0.65) * 0.25)
         }
         "mate" => {
             let mut c = mix(hex(0x113A36), hex(0x3E8C60), v);
@@ -1767,11 +1859,21 @@ fn preset_pixel(slug: &str, u: f32, v: f32, x: u32, y: u32) -> [f32; 3] {
             c = mix(c, hex(0x7FCB88), wave * 0.22);
             mix(c, hex(0x1A6E7A), radial(u, v, 0.8, 0.2, 0.65) * 0.35)
         }
+        // elementary: a quiet dusk valley with layering hills and soft light.
         "elementary" => {
-            let base = mix(hex(0x7EC8F2), hex(0xC7B8F5), v);
-            let cloud = ((u * 6.0 + (v * 8.0).sin() * 0.5).sin() * 0.5 + 0.5)
-                * radial(u, v, 0.35, 0.55, 0.75);
-            mix(base, hex(0xFFFFFF), cloud * 0.45)
+            let mut c = mix(hex(0x1C3350), hex(0x4A7391), v);
+            c = mix(c, hex(0xBFD6E6), radial(u, v, 0.72, 0.28, 0.35) * 0.32);
+            let h1 = 0.70 + 0.05 * (u * 4.0 + 0.8).sin();
+            let h2 = 0.80 + 0.04 * (u * 3.0 + 2.4).sin();
+            if v > h1 {
+                let t = ((v - h1) / (1.0 - h1).max(0.01)).clamp(0.0, 1.0);
+                c = mix(hex(0x2A4A5C), hex(0x142A38), t);
+            }
+            if v > h2 {
+                let t = ((v - h2) / (1.0 - h2).max(0.01)).clamp(0.0, 1.0);
+                c = mix(hex(0x1C3444), hex(0x0C1E2A), t);
+            }
+            c
         }
         "beos" => {
             let band = (v * 7.0 + (u * 4.0).sin() * 0.55).sin() * 0.5 + 0.5;
@@ -1779,11 +1881,21 @@ fn preset_pixel(slug: &str, u: f32, v: f32, x: u32, y: u32) -> [f32; 3] {
             c = mix(c, hex(0x59C6F2), smooth(band) * 0.32);
             mix(c, hex(0xE8F8FF), radial(u, v, 0.5, 0.55, 0.5) * 0.28)
         }
+        // NeXTSTEP: a medium gray desk with a tiled beveled square pattern.
         "nextstep" => {
-            let mut c = mix(hex(0x202020), hex(0x4C4C4C), v);
-            let line = if x % 56 < 2 || y % 56 < 2 { 0.10 } else { 0.0 };
-            c = mix(c, hex(0xD8D8D8), line);
-            mix(c, hex(0x6E7A88), radial(u, v, 0.50, 0.42, 0.65) * 0.30)
+            let mut c = hex(0x3E3E3E);
+            let tx = x % 64;
+            let ty = y % 64;
+            if tx == 0 || ty == 0 {
+                c = mix(c, hex(0x6E6E6E), 0.55);
+            }
+            if tx == 1 || ty == 1 {
+                c = mix(c, hex(0x565656), 0.5);
+            }
+            if tx == 63 || ty == 63 {
+                c = mix(c, hex(0x242424), 0.6);
+            }
+            c
         }
         "cde" => {
             let mut c = mix(hex(0x2E6464), hex(0x7FA3A3), v);
@@ -1826,12 +1938,8 @@ fn preset_pixel(slug: &str, u: f32, v: f32, x: u32, y: u32) -> [f32; 3] {
             let c = mix(hex(0x12172E), hex(0x3B2E6E), u * 0.35 + v * 0.65);
             mix(c, hex(0x7A6CE8), radial(u, v, 0.80, 0.40, 0.7) * 0.35)
         }
-        "minimal" => {
-            let mut c = mix(hex(0xF2F4F7), hex(0xD7DCE3), v);
-            let stripe = if (x + y) % 180 < 2 { 0.05 } else { 0.0 };
-            c = mix(c, hex(0xFFFFFF), stripe);
-            mix(c, hex(0xFFFFFF), radial(u, v, 0.25, 0.25, 0.8) * 0.35)
-        }
+        // Minimal: one flat, dark slate color.
+        "minimal" => hex(0x1E232A),
         "console" => {
             let mut c = mix(hex(0x050A06), hex(0x0A1A0E), v);
             if x.is_multiple_of(32) || y.is_multiple_of(32) {

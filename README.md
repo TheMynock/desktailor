@@ -22,7 +22,23 @@ that file for you.
   fonts, transparency and wallpapers that change with the layout.
 - Update checks from GitHub releases.
 
-## Requirements
+## Download
+
+To use Desktailor, download the latest release zip from the
+[Releases page](https://github.com/TheMynock/desktailor/releases). It holds two
+files:
+
+- `desktailor.exe`
+- `officiumsera_hook.dll`
+
+Put both files in the same folder and run `desktailor.exe`. You do not need
+Rust, Visual Studio or any other build tool. Desktailor runs on Windows 10 or
+11 on a 64-bit PC.
+
+## Requirements to build from source
+
+The list below is only for building Desktailor from source code. Skip it if
+you use the release zip.
 
 - Windows 10 or 11 on a 64-bit PC.
 - The [Rust toolchain](https://rustup.rs/) for Windows, with the MSVC toolchain.

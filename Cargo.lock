@@ -804,7 +804,7 @@ dependencies = [
 
 [[package]]
 name = "desktailor"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "i-slint-core",
  "image",

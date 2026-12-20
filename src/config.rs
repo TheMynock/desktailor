@@ -3155,11 +3155,8 @@ pub fn load_builtin(index: usize) -> Result<String, String> {
     // A built-in layout brings a matching built-in wallpaper and mouse
     // pointer set. Layouts without a matching pointer set use the Windows
     // default.
-    let (preset, cursor) = builtin_style(name);
-    let wallpaper = WallpaperCfg {
-        preset: preset.to_string(),
-        ..WallpaperCfg::default()
-    };
+    let (_, cursor) = builtin_style(name);
+    let wallpaper = builtin_wallpaper(name);
     if let Err(e) = set_wallpaper(&config_path(), &wallpaper) {
         crate::warn!("could not set the built-in wallpaper: {e}");
     }
@@ -3316,6 +3313,57 @@ fn builtin_style(name: &str) -> (&'static str, &'static str) {
         .map(|(_, preset, cursor)| (*preset, *cursor))
         .unwrap_or(("slate", ""))
 }
+
+/// The wallpaper a built-in layout brings. Most layouts use their preset as
+/// a full picture. A few use a solid color, and System 7 tiles its pattern.
+fn builtin_wallpaper(name: &str) -> WallpaperCfg {
+    let (preset, _) = builtin_style(name);
+    let mut cfg = WallpaperCfg {
+        preset: preset.to_string(),
+        ..WallpaperCfg::default()
+    };
+    if let Some((_, mode, color, style)) = BUILTIN_WALLPAPER_OVERRIDES
+        .iter()
+        .find(|(layout, ..)| *layout == name)
+    {
+        cfg.mode = *mode;
+        cfg.color = (*color).to_string();
+        cfg.style = *style;
+        if *mode == WallpaperMode::Solid {
+            cfg.preset.clear();
+        }
+    }
+    cfg
+}
+
+/// Built-in layouts whose wallpaper is a solid color or a tiled pattern,
+/// instead of a full picture preset.
+const BUILTIN_WALLPAPER_OVERRIDES: &[(&str, WallpaperMode, &str, WallpaperStyle)] = &[
+    (
+        "Apple System 7",
+        WallpaperMode::Picture,
+        "#2B4C7E",
+        WallpaperStyle::Tile,
+    ),
+    (
+        "Windows 9X",
+        WallpaperMode::Solid,
+        "#008080",
+        WallpaperStyle::Fill,
+    ),
+    (
+        "Windows 3.1",
+        WallpaperMode::Solid,
+        "#008080",
+        WallpaperStyle::Fill,
+    ),
+    (
+        "Minimal",
+        WallpaperMode::Solid,
+        "#1E232A",
+        WallpaperStyle::Fill,
+    ),
+];
 
 /// The name as a file name: the characters Windows does not allow are left
 /// out, and so are the spaces at the ends.
@@ -4102,12 +4150,8 @@ mod tests {
             // Load the built-in text again, then keep the lists like load_builtin.
             std::fs::write(&path, text).unwrap();
             keep_shared_lists(&path, &old).unwrap();
-            let (preset, cursor) = builtin_style(name);
-            let wallpaper = WallpaperCfg {
-                preset: preset.to_string(),
-                ..WallpaperCfg::default()
-            };
-            set_wallpaper(&path, &wallpaper).unwrap();
+            let (_, cursor) = builtin_style(name);
+            set_wallpaper(&path, &builtin_wallpaper(name)).unwrap();
             set_cursors_value(&path, cursor).unwrap();
             // write_baseline lets the upgrades settle, then copies the file.
             Config::load(&path).unwrap();
@@ -4906,8 +4950,12 @@ mod tests {
     #[test]
     fn every_builtin_layout_has_a_wallpaper_and_a_pointer_choice() {
         for (name, _) in BUILTIN_LAYOUTS {
-            let (preset, cursor) = builtin_style(name);
-            assert!(!preset.is_empty(), "{name} has no wallpaper preset");
+            let (_, cursor) = builtin_style(name);
+            let wallpaper = builtin_wallpaper(name);
+            assert!(
+                !wallpaper.preset.is_empty() || wallpaper.mode == WallpaperMode::Solid,
+                "{name} has no wallpaper"
+            );
             if !cursor.is_empty() {
                 assert!(
                     cursor.ends_with(" style"),
