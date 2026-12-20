@@ -9,6 +9,8 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 
 use slint::{ComponentHandle, Image, Model, ModelRc, VecModel};
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
@@ -34,9 +36,6 @@ const POPUP_W_LOGICAL: i32 = 640;
 /// Icon size (logical px): big tiles in the popup, small rows in the list.
 const PINNED_ICON_LOGICAL: i32 = 36;
 const LIST_ICON_LOGICAL: i32 = 20;
-/// Shell icon look-ups per wake-up. Each one costs a few milliseconds, so
-/// doing them all before showing the list made the first open feel slow.
-const ICONS_PER_PUMP: usize = 6;
 
 /// One entry of the pinned list: an app, a folder of apps, or a separator.
 #[derive(Clone)]
@@ -112,8 +111,14 @@ struct State {
     app_items: Vec<AppItem>,
     /// The rows of the list: letters, folders and apps, in the order shown.
     rows: Vec<Row>,
-    /// Row indices in `rows` that still need an icon.
-    pending_icons: Vec<usize>,
+    /// The Start menu scan has arrived.
+    scan_ready: bool,
+    /// True for each row of `rows` that has its icon already.
+    row_icons: Vec<bool>,
+    /// Icons the worker still has to deliver.
+    requested_icons: HashSet<PathBuf>,
+    /// The icon version this launcher last looked at.
+    icon_version: u64,
     /// Search text from the list's search box.
     query: String,
     /// The folders that are open, by lower-case name.
@@ -158,21 +163,30 @@ fn icon_px(logical: i32) -> i32 {
     logical * dpi() / 96
 }
 
-/// Icon for a path, loaded once and kept.
-fn icon_for(cache: &mut HashMap<PathBuf, Image>, path: &Path, px: i32) -> Image {
-    if let Some(img) = cache.get(path) {
+/// The icon for a path: the loaded one, or a blank while it loads on the
+/// worker thread (see `icons::shell_image_async`).
+fn icon_for(state: &mut State, path: &Path, px: i32) -> Image {
+    if let Some(img) = state.icons.get(path) {
         return img.clone();
     }
-    let img = icons::shell_image(&path.to_string_lossy(), px).unwrap_or_default();
-    cache.insert(path.to_path_buf(), img.clone());
-    img
+    let name = path.to_string_lossy();
+    if let Some(img) = icons::shell_image_async(&name, px) {
+        state.icons.insert(path.to_path_buf(), img.clone());
+        return img;
+    }
+    // The shell had no picture for it: keep the blank and do not ask again.
+    if let Some(None) = icons::shell_image_result(&name) {
+        return Image::default();
+    }
+    state.requested_icons.insert(path.to_path_buf());
+    Image::default()
 }
 
 fn make_items(state: &mut State, apps: &[App], px: i32) -> Vec<AppItem> {
     apps.iter()
         .map(|app| AppItem {
             title: app.title.clone().into(),
-            icon: icon_for(&mut state.icons, &app.path, px),
+            icon: icon_for(state, &app.path, px),
             header: false,
             folder: false,
             expanded: false,
@@ -190,7 +204,7 @@ fn make_pinned_items(state: &mut State, px: i32) -> Vec<AppItem> {
         .map(|entry| match entry {
             PinEntry::App(app) => AppItem {
                 title: app.title.clone().into(),
-                icon: icon_for(&mut state.icons, &app.path, px),
+                icon: icon_for(state, &app.path, px),
                 header: false,
                 folder: false,
                 expanded: false,
@@ -199,7 +213,7 @@ fn make_pinned_items(state: &mut State, px: i32) -> Vec<AppItem> {
             PinEntry::Folder { name, apps } => {
                 let icon = apps
                     .first()
-                    .map(|a| icon_for(&mut state.icons, &a.path, px))
+                    .map(|a| icon_for(state, &a.path, px))
                     .unwrap_or_default();
                 AppItem {
                     title: name.clone().into(),
@@ -346,22 +360,79 @@ pub fn apps_for_settings() -> Option<Vec<App>> {
     LIVE_APPS.with(|apps| apps.borrow().clone())
 }
 
-/// Read the Start menu and build the list model, once.
-fn prepare(state: &Rc<RefCell<State>>) {
-    if state.borrow().apps.is_empty() {
-        let list = apps::list();
-        // The settings window lists every app, the folder items too.
-        let mut all = list.apps.clone();
-        for folder in &list.folders {
-            all.extend(folder.items.iter().cloned());
-        }
-        all.sort_by_key(|a| a.title.to_lowercase());
-        LIVE_APPS.with(|apps| *apps.borrow_mut() = Some(all));
-        let mut st = state.borrow_mut();
-        st.apps = list.apps;
-        st.folders = list.folders;
+/// Where the Start menu scan result waits until a launcher takes a copy.
+static SCAN: Mutex<Option<(Vec<App>, Vec<apps::Folder>)>> = Mutex::new(None);
+static SCAN_STARTED: AtomicBool = AtomicBool::new(false);
+
+/// Read the Start menu on a worker thread, once. Reading it takes a moment
+/// and calls into the shell, so the bar must not wait for it.
+fn start_scan() {
+    if SCAN_STARTED.swap(true, Ordering::SeqCst) {
+        return;
     }
+    let spawned = std::thread::Builder::new()
+        .name("desktailor-apps".into())
+        .spawn(|| {
+            unsafe {
+                let _ = windows::Win32::System::Com::CoInitializeEx(
+                    None,
+                    windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+                );
+            }
+            let list = apps::list();
+            if let Ok(mut slot) = SCAN.lock() {
+                *slot = Some((list.apps, list.folders));
+            }
+            crate::host::request_pump();
+        });
+    if spawned.is_err() {
+        SCAN_STARTED.store(false, Ordering::SeqCst);
+    }
+}
+
+/// A copy of the finished Start menu scan, if it has arrived.
+fn scan_result() -> Option<(Vec<App>, Vec<apps::Folder>)> {
+    SCAN.lock().ok().and_then(|slot| slot.as_ref().cloned())
+}
+
+/// Put the finished Start menu scan into the state, once. Returns true when
+/// it just arrived.
+fn install_scan(state: &Rc<RefCell<State>>) -> bool {
+    if state.borrow().scan_ready {
+        return false;
+    }
+    let Some((apps, folders)) = scan_result() else {
+        start_scan();
+        return false;
+    };
+    let mut all = apps.clone();
+    for folder in &folders {
+        all.extend(folder.items.iter().cloned());
+    }
+    all.sort_by_key(|a| a.title.to_lowercase());
+    LIVE_APPS.with(|slot| *slot.borrow_mut() = Some(all));
+    let mut st = state.borrow_mut();
+    st.apps = apps;
+    st.folders = folders;
+    st.scan_ready = true;
+    true
+}
+
+/// Install the Start menu scan if it is ready, then build the rows.
+fn prepare(state: &Rc<RefCell<State>>) {
+    install_scan(state);
     filter_apps(state);
+}
+
+/// The Settings app, whose icon the launcher shows for settings pages.
+fn settings_exe() -> PathBuf {
+    std::env::var_os("windir")
+        .map(|w| {
+            Path::new(&w)
+                .join("ImmersiveControlPanel")
+                .join("SystemSettings.exe")
+        })
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows\ImmersiveControlPanel\SystemSettings.exe"))
 }
 
 /// Build the rows from the search text. With no search text the rows are the
@@ -474,9 +545,10 @@ fn filter_apps(state: &Rc<RefCell<State>>) {
         (Vec::new(), Vec::new())
     };
 
-    let items: Vec<AppItem> = rows
-        .iter()
-        .map(|row| match row {
+    let px = icon_px(LIST_ICON_LOGICAL);
+    let mut items: Vec<AppItem> = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let item = match row {
             Row::Letter(text) => AppItem {
                 title: text.as_str().into(),
                 icon: Image::default(),
@@ -486,10 +558,13 @@ fn filter_apps(state: &Rc<RefCell<State>>) {
                 indented: false,
             },
             Row::App(i) => {
-                let app = &st.shown[*i];
+                let (title, path) = {
+                    let app = &st.shown[*i];
+                    (app.title.clone(), app.path.clone())
+                };
                 AppItem {
-                    title: app.title.as_str().into(),
-                    icon: st.icons.get(&app.path).cloned().unwrap_or_default(),
+                    title: title.into(),
+                    icon: icon_for(&mut st, &path, px),
                     header: false,
                     folder: false,
                     expanded: false,
@@ -497,82 +572,142 @@ fn filter_apps(state: &Rc<RefCell<State>>) {
                 }
             }
             Row::Folder(fi) => {
-                let folder = &st.folders[*fi];
+                let (name, path) = {
+                    let folder = &st.folders[*fi];
+                    (folder.name.clone(), folder.path.clone())
+                };
                 AppItem {
-                    title: folder.name.as_str().into(),
-                    icon: st.icons.get(&folder.path).cloned().unwrap_or_default(),
+                    title: name.clone().into(),
+                    icon: icon_for(&mut st, &path, px),
                     header: false,
                     folder: true,
-                    expanded: st.expanded.contains(&folder.name.to_lowercase()),
+                    expanded: st.expanded.contains(&name.to_lowercase()),
                     indented: false,
                 }
             }
             Row::Item(fi, ii) => {
-                let app = &st.folders[*fi].items[*ii];
+                let (title, path) = {
+                    let app = &st.folders[*fi].items[*ii];
+                    (app.title.clone(), app.path.clone())
+                };
                 AppItem {
-                    title: app.title.as_str().into(),
-                    icon: st.icons.get(&app.path).cloned().unwrap_or_default(),
+                    title: title.into(),
+                    icon: icon_for(&mut st, &path, px),
                     header: false,
                     folder: false,
                     expanded: false,
                     indented: true,
                 }
             }
-        })
-        .collect();
-    let pending: Vec<usize> = rows
+        };
+        items.push(item);
+    }
+    let row_icons: Vec<bool> = rows
         .iter()
-        .enumerate()
-        .filter(|(_, row)| icon_path(&st, row).is_some_and(|path| !st.icons.contains_key(&path)))
-        .map(|(r, _)| r)
-        .rev()
+        .map(|row| match icon_path(&st, row) {
+            Some(path) => st.icons.contains_key(&path),
+            None => true,
+        })
         .collect();
 
     st.letters = letters;
     st.letter_rows = letter_rows;
     st.app_items = items;
     st.rows = rows;
-    st.pending_icons = pending;
+    st.row_icons = row_icons;
     st.apps_model = Some(Rc::new(VecModel::from(st.app_items.clone())));
 }
 
-/// Load up to `budget` missing icons into the list. Returns how many loaded.
-fn load_icons(state: &Rc<RefCell<State>>, budget: usize) -> usize {
-    let mut loaded = 0;
-    for _ in 0..budget {
-        let next = {
-            let mut st = state.borrow_mut();
-            let row = st.pending_icons.pop();
-            row.and_then(|row| {
-                let path = icon_path(&st, st.rows.get(row)?)?;
-                Some((row, path))
-            })
-        };
-        let Some((row, path)) = next else {
-            break;
-        };
-
-        let image = {
-            let mut st = state.borrow_mut();
-            icon_for(&mut st.icons, &path, icon_px(LIST_ICON_LOGICAL))
-        };
-        let (model, item) = {
-            let mut st = state.borrow_mut();
-            if let Some(item) = st.app_items.get_mut(row) {
-                item.icon = image;
+/// Move the icons the worker thread has finished into the cache and into the
+/// rows that show them. Only the rows whose icon is new change, so the app
+/// list keeps its scroll position.
+fn fill_icons(state: &Rc<RefCell<State>>) {
+    let mut st = state.borrow_mut();
+    let seen = icons::shell_image_version();
+    if st.icon_version == seen {
+        return;
+    }
+    st.icon_version = seen;
+    let mut changed = false;
+    let asked: Vec<PathBuf> = st.requested_icons.iter().cloned().collect();
+    for path in asked {
+        let name = path.to_string_lossy();
+        if let Some(done) = icons::shell_image_result(&name) {
+            if let Some(img) = done {
+                st.icons.insert(path.clone(), img);
+                changed = true;
             }
-            (st.apps_model.clone(), st.app_items.get(row).cloned())
+            st.requested_icons.remove(&path);
+        }
+    }
+    // A settings hit shows the Settings app's own icon. It sits in the cache
+    // under the hit's own address.
+    let exe = settings_exe();
+    if let Some(exe_icon) = st.icons.get(&exe).cloned() {
+        let targets: Vec<PathBuf> = st
+            .hits
+            .iter()
+            .filter(|h| h.kind == crate::search::Kind::Setting)
+            .map(|h| h.target.clone())
+            .collect();
+        for target in targets {
+            if let std::collections::hash_map::Entry::Vacant(slot) = st.icons.entry(target) {
+                slot.insert(exe_icon.clone());
+                changed = true;
+            }
+        }
+    }
+    if !changed {
+        return;
+    }
+    let px = icon_px(LIST_ICON_LOGICAL);
+    let model = st.apps_model.clone();
+    for row in 0..st.rows.len() {
+        if st.row_icons.get(row).copied().unwrap_or(true) {
+            continue;
+        }
+        let path = match st.rows.get(row).and_then(|r| icon_path(&st, r)) {
+            Some(path) => path,
+            None => continue,
         };
-        if let (Some(model), Some(item)) = (model, item) {
+        let mut icon = st.icons.get(&path).cloned();
+        if icon.is_none() {
+            if let Some(new_icon) = icons::shell_image_async(&path.to_string_lossy(), px) {
+                st.icons.insert(path.clone(), new_icon.clone());
+                icon = Some(new_icon);
+            }
+        }
+        let Some(icon) = icon else {
+            continue;
+        };
+        let Some(item) = st.app_items.get_mut(row) else {
+            continue;
+        };
+        item.icon = icon;
+        let item = item.clone();
+        if let Some(model) = &model {
             model.set_row_data(row, item);
         }
-        loaded += 1;
+        if let Some(flag) = st.row_icons.get_mut(row) {
+            *flag = true;
+        }
     }
-
-    if loaded > 0 {
+    // The pinned tiles, recent items and open folder may have new icons too.
+    // Those lists are small, so they are built again with the cache as it is.
+    let recent = st.recent.clone();
+    let recent_items = make_items(&mut st, &recent, icon_px(LIST_ICON_LOGICAL));
+    let pinned_items = make_pinned_items(&mut st, icon_px(PINNED_ICON_LOGICAL));
+    st.recent_items = recent_items;
+    st.pinned_items = pinned_items;
+    let pinned = st.pinned_items.clone();
+    let recent = st.recent_items.clone();
+    let open = st.open;
+    drop(st);
+    if open {
+        crate::popup::set_pinned(pinned, recent);
+        push_folder(state);
         crate::popup::refresh();
     }
-    loaded
 }
 
 /// The app on a list row: an app at the top, or an item of a folder.
@@ -663,21 +798,16 @@ fn open_list(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
     }
     prepare(state);
 
-    let rows = {
+    {
         let mut st = state.borrow_mut();
-        // The Start menu is ready by now, so a pin that could not be found
-        // earlier gets its place back here.
+        // A pin that could not be found earlier gets its place back here.
         read_pinned(&mut st);
         let cfg = st.cfg.clone();
         st.recent = read_recent(&cfg);
         let recent = st.recent.clone();
         st.recent_items = make_items(&mut st, &recent, icon_px(LIST_ICON_LOGICAL));
         st.pinned_items = make_pinned_items(&mut st, icon_px(PINNED_ICON_LOGICAL));
-        st.max_rows as usize
-    };
-    // Usually everything is warm already. If not, finish the rows the user
-    // will see before showing the window; the rest follow in the background.
-    load_icons(state, rows);
+    }
 
     state.borrow_mut().open = true;
     ui.global::<LauncherState>().set_open(true);
@@ -1074,9 +1204,9 @@ impl Module for LauncherModule {
         // before the first search.
         crate::search::start();
 
-        // Read the Start menu now and fill the icons while the bar is idle, so
-        // the first open has nothing to wait for.
-        prepare(&self.state);
+        // Read the Start menu and load the icons on worker threads, so the
+        // bars start at once and the list is ready when it opens.
+        start_scan();
         crate::host::request_pump();
     }
 
@@ -1095,21 +1225,18 @@ impl Module for LauncherModule {
                 } else {
                     // Settings pages all show the Settings app's own icon.
                     let px = icon_px(LIST_ICON_LOGICAL);
-                    let exe = std::env::var_os("windir")
-                        .map(|w| {
-                            Path::new(&w)
-                                .join("ImmersiveControlPanel")
-                                .join("SystemSettings.exe")
-                        })
-                        .unwrap_or_else(|| {
-                            PathBuf::from(r"C:\Windows\ImmersiveControlPanel\SystemSettings.exe")
-                        });
+                    let exe = settings_exe();
+                    let exe_icon = icons::shell_image_async(&exe.to_string_lossy(), px);
                     for hit in &hits {
-                        if hit.kind == crate::search::Kind::Setting
-                            && !st.icons.contains_key(&hit.target)
-                        {
-                            let icon = icon_for(&mut st.icons, &exe, px);
-                            st.icons.insert(hit.target.clone(), icon);
+                        if hit.kind == crate::search::Kind::Setting {
+                            match &exe_icon {
+                                Some(icon) => {
+                                    st.icons.insert(hit.target.clone(), icon.clone());
+                                }
+                                None => {
+                                    st.requested_icons.insert(exe.clone());
+                                }
+                            }
                         }
                     }
                     st.hits = hits;
@@ -1128,14 +1255,17 @@ impl Module for LauncherModule {
             self.state.borrow_mut().open = open;
             ui.global::<LauncherState>().set_open(open);
         }
-        if self.state.borrow().pending_icons.is_empty() {
-            return;
+        // The Start menu scan and the icons load on worker threads. Put what
+        // has arrived into the list while the bar is idle.
+        if self.state.borrow().icon_version != icons::shell_image_version() {
+            fill_icons(&self.state);
         }
-        // A few icons per wake-up, whether the list is open or not, so a click
-        // later finds the list ready.
-        load_icons(&self.state, ICONS_PER_PUMP);
-        if !self.state.borrow().pending_icons.is_empty() {
-            crate::host::request_pump();
+        if install_scan(&self.state) {
+            if self.state.borrow().apps_model.is_some() {
+                update_list(&self.state);
+            } else {
+                filter_apps(&self.state);
+            }
         }
     }
 }
@@ -1143,6 +1273,22 @@ impl Module for LauncherModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shell_icons_load_on_a_worker_thread() {
+        // Notepad is on every Windows install; the icon is looked up on the
+        // worker thread, so the first call returns before the picture is ready.
+        let name = r"C:\Windows\System32\notepad.exe";
+        if !Path::new(name).exists() {
+            return;
+        }
+        let _ = icons::shell_image_async(name, 20);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while icons::shell_image_result(name).is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(icons::shell_image_result(name).is_some());
+    }
 
     #[test]
     fn names_go_under_their_letter() {

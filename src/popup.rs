@@ -8236,6 +8236,15 @@ pub fn set_items(pinned: Vec<AppItem>, recent: Vec<AppItem>, apps: slint::ModelR
     }
 }
 
+/// Fill the pinned tiles and the recent list without touching the app list,
+/// so its scroll position stays when icons arrive.
+pub fn set_pinned(pinned: Vec<AppItem>, recent: Vec<AppItem>) {
+    if let Some(p) = current() {
+        p.ui.set_pinned(slint::ModelRc::new(slint::VecModel::from(pinned)));
+        p.ui.set_recent(slint::ModelRc::new(slint::VecModel::from(recent)));
+    }
+}
+
 /// Put the open pinned folder in the popup, or clear it with an empty title.
 pub fn set_folder(title: String, apps: Vec<AppItem>) {
     if let Some(p) = current() {

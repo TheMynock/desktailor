@@ -5,7 +5,11 @@
 //! once on black and once on white. Drawn on black, the result is exactly the
 //! premultiplied color. The difference between the two renders gives alpha.
 
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Mutex, OnceLock};
 
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use windows::core::{HSTRING, PWSTR};
@@ -14,7 +18,7 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
-use windows::Win32::System::Com::IBindCtx;
+use windows::Win32::System::Com::{CoInitializeEx, IBindCtx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
@@ -140,6 +144,12 @@ fn uwp_icon(frame: HWND, px: i32) -> Option<Image> {
 /// Ask the shell for an item's image (the same source Alt-Tab and the Start
 /// menu use). Works for anything with a shell parsing name.
 pub fn shell_image(parsing_name: &str, px: i32) -> Option<Image> {
+    shell_image_raw(parsing_name, px).map(|raw| raw.to_image())
+}
+
+/// The same lookup as `shell_image`, as plain pixels that can cross threads.
+/// A Slint image cannot leave the thread that made it.
+fn shell_image_raw(parsing_name: &str, px: i32) -> Option<RawIcon> {
     unsafe {
         let name = HSTRING::from(parsing_name);
         let factory: IShellItemImageFactory =
@@ -147,14 +157,138 @@ pub fn shell_image(parsing_name: &str, px: i32) -> Option<Image> {
         let hbm = factory
             .GetImage(SIZE { cx: px, cy: px }, SIIGBF_ICONONLY)
             .ok()?;
-        let image = hbitmap_to_image(hbm);
+        let image = hbitmap_to_raw(hbm);
         let _ = DeleteObject(HGDIOBJ(hbm.0));
         image
     }
 }
 
-/// 32-bit (premultiplied) HBITMAP from the shell -> Slint image.
-fn hbitmap_to_image(hbm: HBITMAP) -> Option<Image> {
+/// An icon as premultiplied RGBA pixels, copied off the worker thread so the
+/// bar's thread can make the Slint image.
+#[derive(Clone)]
+struct RawIcon {
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+}
+
+impl RawIcon {
+    fn to_image(&self) -> Image {
+        let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(self.width, self.height);
+        for (dst, p) in buf
+            .make_mut_slice()
+            .iter_mut()
+            .zip(self.pixels.as_chunks::<4>().0)
+        {
+            *dst = Rgba8Pixel {
+                r: p[0],
+                g: p[1],
+                b: p[2],
+                a: p[3],
+            };
+        }
+        Image::from_rgba8_premultiplied(buf)
+    }
+}
+
+// ------------------------------------------------ background icon lookups ---
+
+/// Shell icons that a worker thread loads while the bar stays free. Keyed by
+/// the shell parsing name; the first size asked for wins.
+struct ShellIcons {
+    /// Finished lookups: the icon, or None when the shell gave nothing.
+    done: HashMap<String, Option<RawIcon>>,
+    /// Names asked for, so the same icon is never queued twice.
+    asked: HashSet<String>,
+    tx: Option<Sender<(String, i32)>>,
+}
+
+static SHELL_ICONS: OnceLock<Mutex<ShellIcons>> = OnceLock::new();
+/// Goes up each time the worker finishes a batch, so the launcher looks again.
+static SHELL_ICON_VERSION: AtomicU64 = AtomicU64::new(0);
+
+fn shell_icons() -> &'static Mutex<ShellIcons> {
+    SHELL_ICONS.get_or_init(|| {
+        Mutex::new(ShellIcons {
+            done: HashMap::new(),
+            asked: HashSet::new(),
+            tx: None,
+        })
+    })
+}
+
+/// Ask the worker thread for the icon of a shell item, without waiting.
+/// Returns the icon when it is ready, or `None` while it loads. The worker
+/// wakes the bar with `host::request_pump()` when a batch is done.
+pub fn shell_image_async(parsing_name: &str, px: i32) -> Option<Image> {
+    let mut cache = shell_icons().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(found) = cache.done.get(parsing_name) {
+        return found.as_ref().map(|raw| raw.to_image());
+    }
+    if cache.asked.insert(parsing_name.to_string()) {
+        if cache.tx.is_none() {
+            let (tx, rx) = mpsc::channel::<(String, i32)>();
+            if std::thread::Builder::new()
+                .name("desktailor-icons".into())
+                .spawn(move || shell_icon_worker(rx))
+                .is_ok()
+            {
+                cache.tx = Some(tx);
+            }
+        }
+        if let Some(tx) = &cache.tx {
+            let _ = tx.send((parsing_name.to_string(), px));
+        }
+    }
+    None
+}
+
+/// The finished lookup for a shell item, or `None` while it is still running.
+pub fn shell_image_result(parsing_name: &str) -> Option<Option<Image>> {
+    let cache = shell_icons().lock().unwrap_or_else(|e| e.into_inner());
+    cache
+        .done
+        .get(parsing_name)
+        .map(|done| done.as_ref().map(|raw| raw.to_image()))
+}
+
+/// Goes up each time the worker finishes a batch of icons.
+pub fn shell_image_version() -> u64 {
+    SHELL_ICON_VERSION.load(Ordering::Relaxed)
+}
+
+/// Load the asked-for icons in batches, off the bar's own thread. One shell
+/// lookup costs a few milliseconds or more, so doing them on the bar's thread
+/// made typing and the mouse stutter while the list warmed up.
+fn shell_icon_worker(rx: mpsc::Receiver<(String, i32)>) {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+    while let Ok(first) = rx.recv() {
+        let mut batch = vec![first];
+        while batch.len() < 16 {
+            match rx.try_recv() {
+                Ok(job) => batch.push(job),
+                Err(_) => break,
+            }
+        }
+        let mut loaded = Vec::new();
+        for (name, px) in batch {
+            let image = shell_image_raw(&name, px);
+            loaded.push((name, image));
+        }
+        if let Ok(mut cache) = shell_icons().lock() {
+            for (name, image) in loaded {
+                cache.done.insert(name, image);
+            }
+        }
+        SHELL_ICON_VERSION.fetch_add(1, Ordering::Release);
+        crate::host::request_pump();
+    }
+}
+
+/// 32-bit (premultiplied) HBITMAP from the shell -> raw pixels.
+fn hbitmap_to_raw(hbm: HBITMAP) -> Option<RawIcon> {
     unsafe {
         let mut bm = BITMAP::default();
         let got = GetObjectW(
@@ -199,18 +333,17 @@ fn hbitmap_to_image(hbm: HBITMAP) -> Option<Image> {
         // as fully opaque instead of drawing nothing.
         let no_alpha = data.as_chunks::<4>().0.iter().all(|p| p[3] == 0);
 
-        let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(w as u32, h as u32);
-        for (dst, p) in buf.make_mut_slice().iter_mut().zip(data.as_chunks::<4>().0) {
+        let mut pixels = Vec::with_capacity((w as usize) * (h as usize) * 4);
+        for p in data.as_chunks::<4>().0 {
             // memory order is B, G, R, A
             let a = if no_alpha { 255 } else { p[3] };
-            *dst = Rgba8Pixel {
-                r: p[2].min(a),
-                g: p[1].min(a),
-                b: p[0].min(a),
-                a,
-            };
+            pixels.extend_from_slice(&[p[2].min(a), p[1].min(a), p[0].min(a), a]);
         }
-        Some(Image::from_rgba8_premultiplied(buf))
+        Some(RawIcon {
+            width: w as u32,
+            height: h as u32,
+            pixels,
+        })
     }
 }
 
