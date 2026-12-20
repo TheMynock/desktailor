@@ -8260,6 +8260,13 @@ pub fn refresh() {
     }
 }
 
+/// Put the all-apps list back at the top.
+pub fn reset_app_scroll() {
+    if let Some(p) = current() {
+        p.ui.invoke_reset_list();
+    }
+}
+
 /// Give the launcher module a handle to the list UI, once, to set callbacks.
 pub fn with_ui(f: impl FnOnce(&LauncherPopup)) {
     if let Some(p) = current() {

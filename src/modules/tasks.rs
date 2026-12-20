@@ -15,9 +15,9 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use slint::{ComponentHandle, Image, ModelRc, Timer, TimerMode, VecModel};
@@ -48,6 +48,8 @@ const ICON_MAX: f32 = 32.0;
 const MAX_ICON_ATTEMPTS: u8 = 5;
 
 static TASKS_DIRTY: AtomicBool = AtomicBool::new(true);
+/// Numbers each open window once, so its icon lookup has a key of its own.
+static NEXT_ICON_TOKEN: AtomicU64 = AtomicU64::new(1);
 
 // ------------------------------------------------------------- state -------
 
@@ -58,6 +60,8 @@ struct Entry {
     minimized: bool,
     /// The program that owns the window, looked up once.
     path: Option<PathBuf>,
+    /// Unique key of this window's icon lookup on the worker thread.
+    icon_token: u64,
 }
 
 #[derive(Default)]
@@ -135,6 +139,10 @@ struct State {
     dock_need: i32,
     /// Size the icons were loaded at, so a new bar thickness reloads them.
     icon_px: i32,
+    /// The icon shown when a window or app has none.
+    default_icon: Option<Image>,
+    /// The icon worker version this bar last looked at.
+    icon_version: u64,
     /// Length the centred task list asked for last, logical pixels.
     centered_need: i32,
 }
@@ -220,13 +228,11 @@ impl Module for TasksModule {
         // A new thickness means new icon sizes: load every icon again.
         if st.icon_px != px {
             st.icons.clear();
+            st.default_icon = None;
             st.icon_px = px;
         }
-        st.pinned_icons = st
-            .pinned
-            .iter()
-            .map(|app| icon_for(&app.path, px))
-            .collect();
+        // The icons themselves load on the worker thread in `refresh`.
+        st.pinned_icons.clear();
         drop(st);
         TASKS_DIRTY.store(true, Ordering::SeqCst);
     }
@@ -339,7 +345,9 @@ impl Module for TasksModule {
 
     fn poll(&mut self, ui: &PanelWindow) {
         sync_drag(&self.state, ui);
-        if TASKS_DIRTY.swap(false, Ordering::SeqCst) {
+        // The icon worker woke the bar with a finished batch.
+        let icons_changed = self.state.borrow().icon_version != icons::shell_image_version();
+        if TASKS_DIRTY.swap(false, Ordering::SeqCst) || icons_changed {
             refresh(&self.state, ui);
         }
     }
@@ -681,12 +689,6 @@ fn process_path(hwnd: HWND) -> Option<PathBuf> {
     }
 }
 
-fn icon_for(path: &Path, px: i32) -> Image {
-    icons::shell_image(&path.to_string_lossy(), px)
-        .or_else(|| icons::default_icon(px))
-        .unwrap_or_default()
-}
-
 fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
     // The bar's own settings, not whichever bar happens to be active while
     // its timer runs.
@@ -702,7 +704,7 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
         mut entries,
         mut icon_cache,
         pinned,
-        pinned_icons,
+        mut default_icon,
         order,
         last,
         layout_dirty,
@@ -719,7 +721,7 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
             std::mem::take(&mut st.entries),
             std::mem::take(&mut st.icons),
             std::mem::take(&mut st.pinned),
-            std::mem::take(&mut st.pinned_icons),
+            std::mem::take(&mut st.default_icon),
             std::mem::take(&mut st.order),
             std::mem::take(&mut st.last_snapshot),
             std::mem::take(&mut st.layout_dirty),
@@ -732,7 +734,19 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
         )
     };
 
-    entries.retain(|e| current.contains(&e.hwnd));
+    // Windows that closed stop their icon lookups, and late answers for them
+    // are thrown away.
+    let mut gone = Vec::new();
+    entries.retain(|e| {
+        let keep = current.contains(&e.hwnd);
+        if !keep {
+            gone.push(e.icon_token);
+        }
+        keep
+    });
+    for token in gone {
+        icons::forget_window_icon(token);
+    }
     icon_cache.retain(|k, _| current.contains(k));
     // EnumWindows is top-to-bottom in z-order; reverse so older windows come
     // first when several appear at once.
@@ -744,11 +758,24 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
                 active: false,
                 minimized: false,
                 path: None,
+                icon_token: NEXT_ICON_TOKEN.fetch_add(1, Ordering::Relaxed),
             });
         }
     }
 
     let px = icon_px_for(&cfg);
+    let fallback = default_icon
+        .get_or_insert_with(|| icons::default_icon(px).unwrap_or_default())
+        .clone();
+    // Pinned icons come from the icon worker too. A loaded icon shows at once;
+    // while one loads, or when the shell has none, the default shows.
+    let pinned_icons: Vec<Image> = pinned
+        .iter()
+        .map(|app| {
+            icons::shell_image_async(&app.path.to_string_lossy(), px)
+                .unwrap_or_else(|| fallback.clone())
+        })
+        .collect();
     for e in entries.iter_mut() {
         let hwnd = HWND(e.hwnd as *mut c_void);
         e.title = window_title(hwnd);
@@ -760,11 +787,16 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
 
         let slot = icon_cache.entry(e.hwnd).or_default();
         if slot.image.is_none() && slot.attempts < MAX_ICON_ATTEMPTS {
-            slot.attempts += 1;
-            let last_try = slot.attempts == MAX_ICON_ATTEMPTS;
-            slot.image = icons::window_icon(hwnd, px, last_try);
-            if slot.image.is_none() && slot.attempts == MAX_ICON_ATTEMPTS {
-                slot.image = icons::default_icon(px);
+            let last_try = slot.attempts + 1 >= MAX_ICON_ATTEMPTS;
+            match icons::window_icon_async(e.icon_token, hwnd, px, last_try) {
+                icons::WindowIcon::Ready(image) => slot.image = Some(image),
+                icons::WindowIcon::Failed => {
+                    slot.attempts += 1;
+                    if slot.attempts == MAX_ICON_ATTEMPTS {
+                        slot.image = Some(fallback.clone());
+                    }
+                }
+                icons::WindowIcon::Pending => {}
             }
         }
     }
@@ -944,6 +976,8 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
         st.icons = icon_cache;
         st.pinned = pinned;
         st.pinned_icons = pinned_icons;
+        st.default_icon = default_icon;
+        st.icon_version = icons::shell_image_version();
         st.order = order;
         st.widths = widths;
         st.offsets = offsets;

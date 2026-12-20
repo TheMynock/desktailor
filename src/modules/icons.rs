@@ -56,25 +56,6 @@ fn find_icon(hwnd: HWND) -> Option<HICON> {
     None
 }
 
-/// The icon of `hwnd` rendered at `px` x `px` device pixels.
-///
-/// UWP apps (Calculator, Settings, ...) are hosted in an
-/// `ApplicationFrameWindow` whose own icon is a generic placeholder, so for
-/// those we look up the real app through the shell. We only accept the
-/// placeholder on `last_try`, so a window whose real app hasn't appeared yet
-/// gets retried instead of being stuck with the wrong icon.
-pub fn window_icon(hwnd: HWND, px: i32, last_try: bool) -> Option<Image> {
-    if class_name(hwnd) == "ApplicationFrameWindow" {
-        if let Some(img) = uwp_icon(hwnd, px) {
-            return Some(img);
-        }
-        if !last_try {
-            return None;
-        }
-    }
-    hicon_to_image(find_icon(hwnd)?, px)
-}
-
 fn class_name(hwnd: HWND) -> String {
     let mut buf = [0u16; 64];
     let n = unsafe { GetClassNameW(hwnd, &mut buf) };
@@ -136,9 +117,12 @@ fn uwp_aumid(frame: HWND) -> Option<String> {
     }
 }
 
-fn uwp_icon(frame: HWND, px: i32) -> Option<Image> {
+/// UWP apps (Calculator, Settings, ...) are hosted in an
+/// `ApplicationFrameWindow` whose own icon is a generic placeholder, so for
+/// those we look up the real app through the shell.
+fn uwp_icon_raw(frame: HWND, px: i32) -> Option<RawIcon> {
     let aumid = uwp_aumid(frame)?;
-    shell_image(&format!("shell:AppsFolder\\{aumid}"), px)
+    shell_image_raw(&format!("shell:AppsFolder\\{aumid}"), px)
 }
 
 /// Ask the shell for an item's image (the same source Alt-Tab and the Start
@@ -193,18 +177,47 @@ impl RawIcon {
 
 // ------------------------------------------------ background icon lookups ---
 
-/// Shell icons that a worker thread loads while the bar stays free. Keyed by
-/// the shell parsing name; the first size asked for wins.
+/// A job for the icon worker thread.
+enum IconJob {
+    /// A shell item, keyed by its parsing name and pixel size.
+    Shell { key: String, name: String, px: i32 },
+    /// A window's icon, keyed by a number unique to that window.
+    Window {
+        token: u64,
+        hwnd: isize,
+        px: i32,
+        last_try: bool,
+    },
+}
+
+/// Where a window icon lookup stands.
+pub enum WindowIcon {
+    /// The icon is ready.
+    Ready(Image),
+    /// The lookup gave nothing this time; the caller may ask again.
+    Failed,
+    /// The worker is still loading it.
+    Pending,
+}
+
+/// Icons that a worker thread loads while the bar stays free.
 struct ShellIcons {
-    /// Finished lookups: the icon, or None when the shell gave nothing.
+    /// Finished shell lookups: the icon, or None when the shell gave nothing.
     done: HashMap<String, Option<RawIcon>>,
-    /// Names asked for, so the same icon is never queued twice.
+    /// Shell keys asked for, so the same icon is never queued twice.
     asked: HashSet<String>,
-    tx: Option<Sender<(String, i32)>>,
+    /// Finished window lookups, waiting for the bar to take them.
+    windows: HashMap<u64, Option<RawIcon>>,
+    /// Window tokens whose lookup is in flight.
+    window_asked: HashSet<u64>,
+    /// Window tokens that went away; their late answers are dropped.
+    dropped: HashSet<u64>,
+    tx: Option<Sender<IconJob>>,
 }
 
 static SHELL_ICONS: OnceLock<Mutex<ShellIcons>> = OnceLock::new();
-/// Goes up each time the worker finishes a batch, so the launcher looks again.
+/// Goes up each time the worker finishes a batch, so the launcher and the task
+/// list look again.
 static SHELL_ICON_VERSION: AtomicU64 = AtomicU64::new(0);
 
 fn shell_icons() -> &'static Mutex<ShellIcons> {
@@ -212,44 +225,100 @@ fn shell_icons() -> &'static Mutex<ShellIcons> {
         Mutex::new(ShellIcons {
             done: HashMap::new(),
             asked: HashSet::new(),
+            windows: HashMap::new(),
+            window_asked: HashSet::new(),
+            dropped: HashSet::new(),
             tx: None,
         })
     })
+}
+
+/// The cache key of a shell item: its name and the size asked for.
+fn shell_key(parsing_name: &str, px: i32) -> String {
+    format!("{px}|{parsing_name}")
+}
+
+/// Put one job on the worker, starting the worker the first time.
+fn send_job(cache: &mut ShellIcons, job: IconJob) {
+    if cache.tx.is_none() {
+        let (tx, rx) = mpsc::channel::<IconJob>();
+        if std::thread::Builder::new()
+            .name("desktailor-icons".into())
+            .spawn(move || shell_icon_worker(rx))
+            .is_ok()
+        {
+            cache.tx = Some(tx);
+        }
+    }
+    if let Some(tx) = &cache.tx {
+        let _ = tx.send(job);
+    }
 }
 
 /// Ask the worker thread for the icon of a shell item, without waiting.
 /// Returns the icon when it is ready, or `None` while it loads. The worker
 /// wakes the bar with `host::request_pump()` when a batch is done.
 pub fn shell_image_async(parsing_name: &str, px: i32) -> Option<Image> {
+    let key = shell_key(parsing_name, px);
     let mut cache = shell_icons().lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(found) = cache.done.get(parsing_name) {
+    if let Some(found) = cache.done.get(&key) {
         return found.as_ref().map(|raw| raw.to_image());
     }
-    if cache.asked.insert(parsing_name.to_string()) {
-        if cache.tx.is_none() {
-            let (tx, rx) = mpsc::channel::<(String, i32)>();
-            if std::thread::Builder::new()
-                .name("desktailor-icons".into())
-                .spawn(move || shell_icon_worker(rx))
-                .is_ok()
-            {
-                cache.tx = Some(tx);
-            }
-        }
-        if let Some(tx) = &cache.tx {
-            let _ = tx.send((parsing_name.to_string(), px));
-        }
+    if cache.asked.insert(key.clone()) {
+        send_job(
+            &mut cache,
+            IconJob::Shell {
+                key,
+                name: parsing_name.to_string(),
+                px,
+            },
+        );
     }
     None
 }
 
 /// The finished lookup for a shell item, or `None` while it is still running.
-pub fn shell_image_result(parsing_name: &str) -> Option<Option<Image>> {
+pub fn shell_image_result(parsing_name: &str, px: i32) -> Option<Option<Image>> {
+    let key = shell_key(parsing_name, px);
     let cache = shell_icons().lock().unwrap_or_else(|e| e.into_inner());
     cache
         .done
-        .get(parsing_name)
+        .get(&key)
         .map(|done| done.as_ref().map(|raw| raw.to_image()))
+}
+
+/// Ask the worker thread for the icon of a window, without waiting. `token`
+/// is a number that is unique to that window, so a late answer for a closed
+/// window can never land on a new one that reuses the same handle.
+pub fn window_icon_async(token: u64, hwnd: HWND, px: i32, last_try: bool) -> WindowIcon {
+    let mut cache = shell_icons().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(result) = cache.windows.remove(&token) {
+        return match result {
+            Some(raw) => WindowIcon::Ready(raw.to_image()),
+            None => WindowIcon::Failed,
+        };
+    }
+    if cache.window_asked.insert(token) {
+        send_job(
+            &mut cache,
+            IconJob::Window {
+                token,
+                hwnd: hwnd.0 as isize,
+                px,
+                last_try,
+            },
+        );
+    }
+    WindowIcon::Pending
+}
+
+/// The window closed: throw away its icon and any late answer for it.
+pub fn forget_window_icon(token: u64) {
+    let mut cache = shell_icons().lock().unwrap_or_else(|e| e.into_inner());
+    cache.windows.remove(&token);
+    if cache.window_asked.remove(&token) {
+        cache.dropped.insert(token);
+    }
 }
 
 /// Goes up each time the worker finishes a batch of icons.
@@ -257,10 +326,23 @@ pub fn shell_image_version() -> u64 {
     SHELL_ICON_VERSION.load(Ordering::Relaxed)
 }
 
+/// The icon of `hwnd` in raw pixels, loaded on the worker thread.
+fn window_icon_raw(hwnd: HWND, px: i32, last_try: bool) -> Option<RawIcon> {
+    if class_name(hwnd) == "ApplicationFrameWindow" {
+        if let Some(raw) = uwp_icon_raw(hwnd, px) {
+            return Some(raw);
+        }
+        if !last_try {
+            return None;
+        }
+    }
+    hicon_to_raw(find_icon(hwnd)?, px)
+}
+
 /// Load the asked-for icons in batches, off the bar's own thread. One shell
 /// lookup costs a few milliseconds or more, so doing them on the bar's thread
 /// made typing and the mouse stutter while the list warmed up.
-fn shell_icon_worker(rx: mpsc::Receiver<(String, i32)>) {
+fn shell_icon_worker(rx: mpsc::Receiver<IconJob>) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
@@ -272,14 +354,34 @@ fn shell_icon_worker(rx: mpsc::Receiver<(String, i32)>) {
                 Err(_) => break,
             }
         }
-        let mut loaded = Vec::new();
-        for (name, px) in batch {
-            let image = shell_image_raw(&name, px);
-            loaded.push((name, image));
+        let mut shell_loaded = Vec::new();
+        let mut window_loaded = Vec::new();
+        for job in batch {
+            match job {
+                IconJob::Shell { key, name, px } => {
+                    shell_loaded.push((key, shell_image_raw(&name, px)));
+                }
+                IconJob::Window {
+                    token,
+                    hwnd,
+                    px,
+                    last_try,
+                } => {
+                    let image = window_icon_raw(HWND(hwnd as *mut c_void), px, last_try);
+                    window_loaded.push((token, image));
+                }
+            }
         }
         if let Ok(mut cache) = shell_icons().lock() {
-            for (name, image) in loaded {
-                cache.done.insert(name, image);
+            for (key, image) in shell_loaded {
+                cache.done.insert(key, image);
+            }
+            for (token, image) in window_loaded {
+                cache.window_asked.remove(&token);
+                if cache.dropped.remove(&token) {
+                    continue;
+                }
+                cache.windows.insert(token, image);
             }
         }
         SHELL_ICON_VERSION.fetch_add(1, Ordering::Release);
@@ -403,6 +505,11 @@ pub fn default_icon(px: i32) -> Option<Image> {
 }
 
 fn hicon_to_image(hicon: HICON, px: i32) -> Option<Image> {
+    hicon_to_raw(hicon, px).map(|raw| raw.to_image())
+}
+
+/// Draw an icon at `px` x `px`, as premultiplied RGBA pixels.
+fn hicon_to_raw(hicon: HICON, px: i32) -> Option<RawIcon> {
     if px <= 0 {
         return None;
     }
@@ -460,8 +567,8 @@ fn hicon_to_image(hicon: HICON, px: i32) -> Option<Image> {
             return None;
         }
 
-        let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(px as u32, px as u32);
-        for ((dst, &b), &w) in buf.make_mut_slice().iter_mut().zip(&black).zip(&white) {
+        let mut pixels = Vec::with_capacity(n * 4);
+        for (&b, &w) in black.iter().zip(&white) {
             // 0xAARRGGBB
             let (br, bg, bb) = ((b >> 16) & 0xFF, (b >> 8) & 0xFF, b & 0xFF);
             let (wr, wg, wb) = ((w >> 16) & 0xFF, (w >> 8) & 0xFF, w & 0xFF);
@@ -470,13 +577,12 @@ fn hicon_to_image(hicon: HICON, px: i32) -> Option<Image> {
                 .max(alpha(bg, wg))
                 .max(alpha(bb, wb))
                 .clamp(0, 255) as u32;
-            *dst = Rgba8Pixel {
-                r: br.min(a) as u8,
-                g: bg.min(a) as u8,
-                b: bb.min(a) as u8,
-                a: a as u8,
-            };
+            pixels.extend_from_slice(&[br.min(a) as u8, bg.min(a) as u8, bb.min(a) as u8, a as u8]);
         }
-        Some(Image::from_rgba8_premultiplied(buf))
+        Some(RawIcon {
+            width: px as u32,
+            height: px as u32,
+            pixels,
+        })
     }
 }

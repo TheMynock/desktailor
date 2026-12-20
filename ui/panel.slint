@@ -5037,6 +5037,11 @@ export component LauncherPopup inherits Window {
         search-input.focus();
     }
 
+    // Put the all apps list back at the top, for a new open or a new search.
+    public function reset-list() {
+        app-view.content-y = 0px;
+    }
+
     background: PopupTheme.background;
     default-font-family: PopupTheme.font;
 
@@ -5364,20 +5369,18 @@ export component LauncherPopup inherits Window {
         }
     }
 
-    // All apps: one scrollable column. The alphabet sits at its right edge.
-    app-view := Flickable {
+    // All apps: a list that makes only the rows in view, so a long list or a
+    // search stays fast. The alphabet sits at its right edge.
+    app-view := ListView {
         x: 306px;
         y: 64px;
         width: root.width - 340px;
         height: root.height - 108px;
-        interactive: false;
-        mouse-drag-pan-enabled: false;
-        content-width: self.width;
-        content-height: root.apps.length * 32px;
+        vertical-scrollbar-policy: always-off;
+        horizontal-scrollbar-policy: always-off;
 
         for app[i] in root.apps : Rectangle {
-            y: i * 32px;
-            width: parent.width;
+            width: app-view.width;
             height: 32px;
             border-radius: 6px;
             background: row-ta.has-hover ? PopupTheme.hover : transparent;
@@ -5477,7 +5480,7 @@ export component LauncherPopup inherits Window {
                 clicked => {
                     // Put the letter row at the top of the list. Near the end
                     // of the list, stop where the list ends.
-                    let spare = Math.max(0px, app-view.content-height - app-view.height);
+                    let spare = Math.max(0px, root.apps.length * 32px - app-view.height);
                     let to = root.letter-rows[i] * 32px;
                     app-view.content-y = -Math.min(spare, to);
                 }

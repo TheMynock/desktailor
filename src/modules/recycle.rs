@@ -1,14 +1,20 @@
 //! Recycle bin button: a small trash can that opens the Recycle Bin. A right
 //! click opens a menu with Open and Empty. The icon shows when the bin has
 //! items, and a tooltip shows the item count and the space they take.
+//!
+//! Asking Windows about the bin can take a while on a full bin or a slow
+//! drive, so the question runs on a worker thread.
 
 use std::cell::Cell;
 use std::mem::size_of;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use slint::{ComponentHandle, Timer, TimerMode};
 use windows::core::w;
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Shell::{
     SHEmptyRecycleBinW, SHQueryRecycleBinW, ShellExecuteW, SHQUERYRBINFO,
@@ -25,9 +31,18 @@ struct Bin {
     bytes: u64,
 }
 
+/// What the worker last found.
+static RESULT: Mutex<Option<Bin>> = Mutex::new(None);
+/// Goes up each time the worker finishes.
+static VERSION: AtomicU64 = AtomicU64::new(0);
+/// One question to the shell at a time.
+static BUSY: AtomicBool = AtomicBool::new(false);
+
 pub struct RecycleModule {
     timer: Timer,
     bin: Rc<Cell<Bin>>,
+    /// The worker version this bar last showed.
+    seen: Rc<Cell<u64>>,
     offset: Rc<Cell<i32>>,
     length: Rc<Cell<i32>>,
 }
@@ -37,6 +52,7 @@ impl RecycleModule {
         RecycleModule {
             timer: Timer::default(),
             bin: Rc::new(Cell::new(Bin::default())),
+            seen: Rc::new(Cell::new(0)),
             offset: Rc::new(Cell::new(0)),
             length: Rc::new(Cell::new(0)),
         }
@@ -65,6 +81,7 @@ pub fn empty_bin() {
 }
 
 /// Ask Windows how many items are in the bin and how much space they take.
+/// Runs on the worker thread.
 fn query_bin() -> Bin {
     let mut info = SHQUERYRBINFO {
         cbSize: size_of::<SHQUERYRBINFO>() as u32,
@@ -76,6 +93,47 @@ fn query_bin() -> Bin {
     Bin {
         items: info.i64NumItems.max(0) as u64,
         bytes: info.i64Size.max(0) as u64,
+    }
+}
+
+/// Ask the worker for the bin's contents now, unless it is still busy with the
+/// last question.
+fn request_update() {
+    if BUSY.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("desktailor-recycle".into())
+        .spawn(|| {
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            }
+            let bin = query_bin();
+            if let Ok(mut slot) = RESULT.lock() {
+                *slot = Some(bin);
+            }
+            VERSION.fetch_add(1, Ordering::Release);
+            BUSY.store(false, Ordering::SeqCst);
+            crate::host::request_pump();
+        });
+    if spawned.is_err() {
+        BUSY.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Show what the worker last found, once per answer.
+fn show(ui: &PanelWindow, bin: &Rc<Cell<Bin>>, seen: &Rc<Cell<u64>>) {
+    let version = VERSION.load(Ordering::Acquire);
+    if seen.get() == version {
+        return;
+    }
+    seen.set(version);
+    let Some(now) = RESULT.lock().ok().and_then(|slot| *slot) else {
+        return;
+    };
+    if now != bin.get() {
+        bin.set(now);
+        ui.global::<RecycleState>().set_full(now.items > 0);
     }
 }
 
@@ -161,24 +219,25 @@ impl Module for RecycleModule {
         ui.global::<RecycleState>().on_open(open_bin);
         ui.global::<RecycleState>()
             .on_context(crate::menu::show_recycle);
-        let update = |ui: &PanelWindow, bin: &Rc<Cell<Bin>>| {
-            let now = query_bin();
-            if now != bin.get() {
-                bin.set(now);
-                ui.global::<RecycleState>().set_full(now.items > 0);
-            }
-        };
-        update(ui, &self.bin);
+        request_update();
         let weak = ui.as_weak();
         let bin = self.bin.clone();
+        let seen = self.seen.clone();
         self.timer.start(
             TimerMode::Repeated,
             Duration::from_millis(1000),
             move || {
+                // The last question may still be running; then this is a no-op.
+                request_update();
                 if let Some(ui) = weak.upgrade() {
-                    update(&ui, &bin);
+                    show(&ui, &bin, &seen);
                 }
             },
         );
+    }
+
+    fn poll(&mut self, ui: &PanelWindow) {
+        // The worker woke the bar with a new answer.
+        show(ui, &self.bin, &self.seen);
     }
 }

@@ -116,7 +116,7 @@ struct State {
     /// True for each row of `rows` that has its icon already.
     row_icons: Vec<bool>,
     /// Icons the worker still has to deliver.
-    requested_icons: HashSet<PathBuf>,
+    requested_icons: HashSet<(PathBuf, i32)>,
     /// The icon version this launcher last looked at.
     icon_version: u64,
     /// Search text from the list's search box.
@@ -130,7 +130,7 @@ struct State {
     hits: Vec<crate::search::Hit>,
     /// Goes up with every search, so an old answer is dropped.
     search_seq: u64,
-    icons: HashMap<PathBuf, Image>,
+    icons: HashMap<(PathBuf, i32), Image>,
     open: bool,
     max_rows: i32,
     /// The config, for the right-click menu (pin labels, jump lists).
@@ -166,19 +166,20 @@ fn icon_px(logical: i32) -> i32 {
 /// The icon for a path: the loaded one, or a blank while it loads on the
 /// worker thread (see `icons::shell_image_async`).
 fn icon_for(state: &mut State, path: &Path, px: i32) -> Image {
-    if let Some(img) = state.icons.get(path) {
+    let key = (path.to_path_buf(), px);
+    if let Some(img) = state.icons.get(&key) {
         return img.clone();
     }
     let name = path.to_string_lossy();
     if let Some(img) = icons::shell_image_async(&name, px) {
-        state.icons.insert(path.to_path_buf(), img.clone());
+        state.icons.insert(key, img.clone());
         return img;
     }
     // The shell had no picture for it: keep the blank and do not ask again.
-    if let Some(None) = icons::shell_image_result(&name) {
+    if let Some(None) = icons::shell_image_result(&name, px) {
         return Image::default();
     }
-    state.requested_icons.insert(path.to_path_buf());
+    state.requested_icons.insert(key);
     Image::default()
 }
 
@@ -602,10 +603,11 @@ fn filter_apps(state: &Rc<RefCell<State>>) {
         };
         items.push(item);
     }
+    let list_px = icon_px(LIST_ICON_LOGICAL);
     let row_icons: Vec<bool> = rows
         .iter()
         .map(|row| match icon_path(&st, row) {
-            Some(path) => st.icons.contains_key(&path),
+            Some(path) => st.icons.contains_key(&(path, list_px)),
             None => true,
         })
         .collect();
@@ -629,21 +631,22 @@ fn fill_icons(state: &Rc<RefCell<State>>) {
     }
     st.icon_version = seen;
     let mut changed = false;
-    let asked: Vec<PathBuf> = st.requested_icons.iter().cloned().collect();
-    for path in asked {
+    let asked: Vec<(PathBuf, i32)> = st.requested_icons.iter().cloned().collect();
+    for (path, px) in asked {
         let name = path.to_string_lossy();
-        if let Some(done) = icons::shell_image_result(&name) {
+        if let Some(done) = icons::shell_image_result(&name, px) {
             if let Some(img) = done {
-                st.icons.insert(path.clone(), img);
+                st.icons.insert((path.clone(), px), img);
                 changed = true;
             }
-            st.requested_icons.remove(&path);
+            st.requested_icons.remove(&(path, px));
         }
     }
+    let list_px = icon_px(LIST_ICON_LOGICAL);
     // A settings hit shows the Settings app's own icon. It sits in the cache
     // under the hit's own address.
     let exe = settings_exe();
-    if let Some(exe_icon) = st.icons.get(&exe).cloned() {
+    if let Some(exe_icon) = st.icons.get(&(exe, list_px)).cloned() {
         let targets: Vec<PathBuf> = st
             .hits
             .iter()
@@ -651,7 +654,9 @@ fn fill_icons(state: &Rc<RefCell<State>>) {
             .map(|h| h.target.clone())
             .collect();
         for target in targets {
-            if let std::collections::hash_map::Entry::Vacant(slot) = st.icons.entry(target) {
+            if let std::collections::hash_map::Entry::Vacant(slot) =
+                st.icons.entry((target, list_px))
+            {
                 slot.insert(exe_icon.clone());
                 changed = true;
             }
@@ -660,7 +665,6 @@ fn fill_icons(state: &Rc<RefCell<State>>) {
     if !changed {
         return;
     }
-    let px = icon_px(LIST_ICON_LOGICAL);
     let model = st.apps_model.clone();
     for row in 0..st.rows.len() {
         if st.row_icons.get(row).copied().unwrap_or(true) {
@@ -670,10 +674,10 @@ fn fill_icons(state: &Rc<RefCell<State>>) {
             Some(path) => path,
             None => continue,
         };
-        let mut icon = st.icons.get(&path).cloned();
+        let mut icon = st.icons.get(&(path.clone(), list_px)).cloned();
         if icon.is_none() {
-            if let Some(new_icon) = icons::shell_image_async(&path.to_string_lossy(), px) {
-                st.icons.insert(path.clone(), new_icon.clone());
+            if let Some(new_icon) = icons::shell_image_async(&path.to_string_lossy(), list_px) {
+                st.icons.insert((path.clone(), list_px), new_icon.clone());
                 icon = Some(new_icon);
             }
         }
@@ -833,6 +837,7 @@ fn show_list(state: &Rc<RefCell<State>>) {
         return;
     };
     crate::popup::set_items(pinned_items, recent_items, ModelRc::from(model));
+    crate::popup::reset_app_scroll();
     push_letters(state);
     push_folder(state);
     crate::popup::show(anchor, width, height);
@@ -998,6 +1003,7 @@ fn wire_popup(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
             };
             crate::search::submit(seq, text.to_string());
             update_list(&local);
+            crate::popup::reset_app_scroll();
             crate::host::request_pump();
         });
     });
@@ -1231,10 +1237,10 @@ impl Module for LauncherModule {
                         if hit.kind == crate::search::Kind::Setting {
                             match &exe_icon {
                                 Some(icon) => {
-                                    st.icons.insert(hit.target.clone(), icon.clone());
+                                    st.icons.insert((hit.target.clone(), px), icon.clone());
                                 }
                                 None => {
-                                    st.requested_icons.insert(exe.clone());
+                                    st.requested_icons.insert((exe.clone(), px));
                                 }
                             }
                         }
@@ -1284,10 +1290,11 @@ mod tests {
         }
         let _ = icons::shell_image_async(name, 20);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while icons::shell_image_result(name).is_none() && std::time::Instant::now() < deadline {
+        while icons::shell_image_result(name, 20).is_none() && std::time::Instant::now() < deadline
+        {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        assert!(icons::shell_image_result(name).is_some());
+        assert!(icons::shell_image_result(name, 20).is_some());
     }
 
     #[test]
