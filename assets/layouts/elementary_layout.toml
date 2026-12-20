@@ -1,4 +1,4 @@
-# elementary: a clear top bar, and a white frosted dock below it.
+# elementary: a dark glass top bar, and a white frosted dock below it.
 [titlebar]
 enabled = true
 skin = "elementary"
@@ -13,11 +13,11 @@ mode = "full"
 thickness = 34
 padding = 8
 spacing = 8
-background = "#FAFAFA"
-text_color = "#1D1D1F"
+background = "#1D1D1F"
+text_color = "#FFFFFF"
 font = "Segoe UI"
-transparency = "clear"
-opacity = 70
+transparency = "glass"
+opacity = 75
 hide_native_taskbar = "full"
 
 [[bar.layout.start]]

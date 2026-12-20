@@ -1436,11 +1436,14 @@ pub fn init() {
 
 /// Give every window of the bar the bar's own background, text colour and font.
 /// Called when the config loads and whenever it changes, so a change in the
-/// settings window reaches the menus at once.
+/// settings window reaches the menus at once. The text colour falls back to
+/// black or white when the chosen one is too close to the background, so the
+/// menus and the settings window never become unreadable.
 pub fn refresh_theme() {
     let cfg = crate::current_config();
     let (r, g, b) = crate::config::parse_color(&cfg.panel.background).unwrap_or((0x25, 0x2A, 0x30));
-    let (tr, tg, tb) = crate::config::parse_color(&cfg.panel.text_color).unwrap_or((255, 255, 255));
+    let chosen = crate::config::parse_color(&cfg.panel.text_color).unwrap_or((255, 255, 255));
+    let (tr, tg, tb) = crate::config::readable_text((r, g, b), chosen);
     let background = slint::Color::from_rgb_u8(r, g, b);
     let text = slint::Color::from_rgb_u8(tr, tg, tb);
     let hover = slint::Color::from_argb_u8(0x28, tr, tg, tb);

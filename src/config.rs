@@ -2844,6 +2844,45 @@ pub fn holiday_color(r: u8, g: u8, b: u8) -> (u8, u8, u8) {
     }
 }
 
+/// The relative brightness of a color, from 0 (black) to 1 (white), as WCAG
+/// defines it for contrast checks.
+fn relative_luminance(r: u8, g: u8, b: u8) -> f32 {
+    fn linear(v: u8) -> f32 {
+        let c = v as f32 / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+}
+
+/// How far apart two colors are in brightness, from 1 (the same) to 21
+/// (black and white). A ratio of 4.5 or more is easy to read.
+pub fn contrast_ratio(a: (u8, u8, u8), b: (u8, u8, u8)) -> f32 {
+    let la = relative_luminance(a.0, a.1, a.2);
+    let lb = relative_luminance(b.0, b.1, b.2);
+    let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// Text that stays readable on this background. The chosen color is kept when
+/// it has enough contrast (4.5 or more); otherwise black or white is used,
+/// whichever reads better on the background.
+pub fn readable_text(background: (u8, u8, u8), chosen: (u8, u8, u8)) -> (u8, u8, u8) {
+    if contrast_ratio(background, chosen) >= 4.5 {
+        return chosen;
+    }
+    let black = contrast_ratio(background, (0, 0, 0));
+    let white = contrast_ratio(background, (255, 255, 255));
+    if black >= white {
+        (0, 0, 0)
+    } else {
+        (255, 255, 255)
+    }
+}
+
 /// The folders of older builds, newest first, under the old names of the
 /// program. Their files are taken over once, so the bars and their settings are
 /// not lost.
@@ -3472,8 +3511,8 @@ const WIN11_LIGHT_LAYOUT: &str = include_str!("../assets/layouts/win11_light_lay
 /// dark dock on the left with the open windows.
 const GNOME_LAYOUT: &str = include_str!("../assets/layouts/gnome_layout.toml");
 
-/// elementary: a clear top bar with the Applications button and the date beside
-/// the time, and a white frosted dock below.
+/// elementary: a dark glass top bar with the Applications button and the date
+/// beside the time, and a white frosted dock below.
 const ELEMENTARY_LAYOUT: &str = include_str!("../assets/layouts/elementary_layout.toml");
 
 const BEOS_LAYOUT: &str = include_str!("../assets/layouts/beos_layout.toml");
@@ -4945,6 +4984,35 @@ mod tests {
         std::fs::write(&path, "[[bar]]\n\n[bar.panel]\nname = \"Second\"\n").unwrap();
         assert_eq!(load_cached(&path).unwrap().bars[0].panel.name, "Second");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn readable_text_fixes_low_contrast_pairs() {
+        // Enough contrast: the chosen color stays.
+        assert_eq!(
+            readable_text((0x25, 0x2A, 0x30), (0xFF, 0xFF, 0xFF)),
+            (0xFF, 0xFF, 0xFF)
+        );
+        // White on a light background turns black.
+        assert_eq!(
+            readable_text((0xFA, 0xFA, 0xFA), (0xFF, 0xFF, 0xFF)),
+            (0, 0, 0)
+        );
+        // Black on a dark background turns white.
+        assert_eq!(
+            readable_text((0x20, 0x20, 0x20), (0x00, 0x00, 0x00)),
+            (0xFF, 0xFF, 0xFF)
+        );
+        // Every background gets a fallback with enough contrast.
+        for bg in [
+            (0, 0, 0),
+            (255, 255, 255),
+            (128, 128, 128),
+            (0x24, 0x5E, 0xDB),
+        ] {
+            let fg = readable_text(bg, (128, 128, 128));
+            assert!(contrast_ratio(bg, fg) >= 4.5 - 0.001);
+        }
     }
 
     #[test]
