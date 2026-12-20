@@ -168,6 +168,42 @@ impl Canvas {
         }
     }
 
+    /// Fill `r` with horizontal colour stops, from left to right. A stop is a
+    /// colour and its place from 0.0 (left) to 1.0 (right).
+    pub fn gradient_h(&self, r: RECT, stops: &[(u32, f32)]) {
+        if stops.is_empty() || r.right <= r.left || r.bottom <= r.top {
+            return;
+        }
+        let w = r.right - r.left;
+        for x in 0..w {
+            let t = if w <= 1 {
+                0.0
+            } else {
+                x as f32 / (w - 1) as f32
+            };
+            let mut i = 0;
+            while i + 1 < stops.len() && t > stops[i + 1].1 {
+                i += 1;
+            }
+            let (a, ta) = stops[i];
+            let (b, tb) = if i + 1 < stops.len() {
+                stops[i + 1]
+            } else {
+                (a, ta)
+            };
+            let span = tb - ta;
+            let k = if span.abs() < 0.0001 {
+                0.0
+            } else {
+                ((t - ta) / span).clamp(0.0, 1.0)
+            };
+            self.fill(
+                rc(r.left + x, r.top, r.left + x + 1, r.bottom),
+                mix(a, b, k),
+            );
+        }
+    }
+
     /// A filled circle, for the round buttons of newer title bars.
     pub fn circle(&self, cx: i32, cy: i32, radius: i32, rgb: u32) {
         let r = radius.max(0);

@@ -111,6 +111,46 @@ struct Settings {
     enabled: bool,
     skin: usize,
     blacklist: Vec<String>,
+    custom: shared::CustomStyle,
+}
+
+/// The custom skin's look in the form the hook reads.
+fn custom_style(c: &crate::config::TitleBarCustomCfg) -> shared::CustomStyle {
+    let d = shared::CustomStyle::default();
+    let color = |text: &str, fallback: u32| {
+        crate::config::parse_color(text)
+            .map(|(r, g, b)| ((r as u32) << 16) | ((g as u32) << 8) | b as u32)
+            .unwrap_or(fallback)
+    };
+    shared::CustomStyle {
+        caption: color(&c.caption, d.caption),
+        caption_inactive: color(&c.caption_inactive, d.caption_inactive),
+        text: color(&c.text, d.text),
+        text_inactive: color(&c.text_inactive, d.text_inactive),
+        border: color(&c.border, d.border),
+        button: color(&c.button, d.button),
+        glyph: color(&c.glyph, d.glyph),
+        close: color(&c.close, d.close),
+        close_glyph: color(&c.close_glyph, d.close_glyph),
+        caption_h: c.height.clamp(18, 48) as u32,
+        border_w: c.thickness.clamp(1, 4) as u32,
+        font: crate::config::titlebar_font_index(&c.font).clamp(0, 3) as u32,
+        bold: c.bold,
+        glyphs: c.glyphs.code().clamp(0, 3) as u32,
+        title_align: c.title_align.code().clamp(0, 1) as u32,
+        button_side: c.button_side.code().clamp(0, 1) as u32,
+        button_order: crate::config::titlebar_button_order_index(&c.button_order).clamp(0, 5)
+            as u32,
+        button_style: c.button_style.code().clamp(0, 1) as u32,
+        button_bg: c.button_bg,
+        gradient: c.gradient.code().clamp(0, 2) as u32,
+        caption_end: color(&c.caption_end, d.caption_end),
+        caption_end_inactive: color(&c.caption_end_inactive, d.caption_end_inactive),
+        light_min: color(&c.light_min, d.light_min),
+        light_max: color(&c.light_max, d.light_max),
+        light_close: color(&c.light_close, d.light_close),
+        tab: c.tab.code().clamp(0, 2) as u32,
+    }
 }
 
 fn settings_slot() -> &'static Mutex<Option<Settings>> {
@@ -127,6 +167,7 @@ fn desired() -> Settings {
             enabled: false,
             skin: 0,
             blacklist: Vec::new(),
+            custom: shared::CustomStyle::default(),
         })
 }
 
@@ -145,6 +186,7 @@ pub fn apply(cfg: &crate::config::TitleBarCfg) {
         enabled: cfg.enabled,
         skin: cfg.skin.code().max(0) as usize % skins::count().max(1),
         blacklist: cfg.blacklist.clone(),
+        custom: custom_style(&cfg.custom),
     };
     *settings_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(setting.clone());
     if setting.enabled {
@@ -160,6 +202,7 @@ pub fn shutdown() {
         enabled: false,
         skin: 0,
         blacklist: Vec::new(),
+        custom: shared::CustomStyle::default(),
     });
     stop(true);
 }
@@ -403,13 +446,22 @@ impl Host {
     /// Copy a changed setting into the open windows.
     unsafe fn apply_settings(&mut self, want: Settings) {
         let old = self.settings.clone();
-        if want.skin != old.skin {
+        let skin_changed = want.skin != old.skin;
+        let custom_changed = want.custom != old.custom;
+        let custom_on = want.skin == crate::config::TitleBarSkin::Custom.code() as usize;
+        if skin_changed || custom_changed {
+            self.shared.write_custom(&want.custom);
+            self.settings.custom = want.custom;
+        }
+        if skin_changed {
             self.shared.skin.store(want.skin as u32, Ordering::SeqCst);
             self.settings.skin = want.skin;
+        }
+        if skin_changed || (custom_changed && custom_on) {
             if let Some(m) = &self.metrics {
                 m.apply(self.skin());
             }
-            self.broadcast(proto::msgs().refresh, 400);
+            self.broadcast(proto::msgs().refresh, 80);
         }
         if want.blacklist != old.blacklist {
             let blacklist = &want.blacklist;
@@ -746,6 +798,7 @@ unsafe fn run_worker() -> Result<(), String> {
     // A previous run that died left the thin system metrics behind.
     metrics::restore_backup();
     shared.skin.store(setting.skin as u32, Ordering::SeqCst);
+    shared.write_custom(&setting.custom);
     // Windows always lays out the frames with the skin's sizes while the bar
     // runs. The hook only repaints the frame, so menus and borders line up.
     shared.native_layout.store(1, Ordering::SeqCst);

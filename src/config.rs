@@ -1009,11 +1009,13 @@ pub enum TitleBarSkin {
     Platinum,
     #[serde(rename = "vista")]
     Vista,
+    #[serde(rename = "custom")]
+    Custom,
 }
 
 impl TitleBarSkin {
     /// Every skin, in the same order as the settings choices and skins::list().
-    pub const ALL: [TitleBarSkin; 18] = [
+    pub const ALL: [TitleBarSkin; 19] = [
         TitleBarSkin::Win9x,
         TitleBarSkin::System7,
         TitleBarSkin::WinXp,
@@ -1032,6 +1034,7 @@ impl TitleBarSkin {
         TitleBarSkin::Kde1,
         TitleBarSkin::Platinum,
         TitleBarSkin::Vista,
+        TitleBarSkin::Custom,
     ];
 
     /// The name the settings window shows for this skin.
@@ -1055,6 +1058,7 @@ impl TitleBarSkin {
             TitleBarSkin::Kde1 => "KDE 1 / 2",
             TitleBarSkin::Platinum => "Mac OS 8 / 9",
             TitleBarSkin::Vista => "Windows Vista Aero",
+            TitleBarSkin::Custom => "Custom",
         }
     }
 
@@ -1078,6 +1082,7 @@ impl TitleBarSkin {
             TitleBarSkin::Kde1 => "kde1",
             TitleBarSkin::Platinum => "platinum",
             TitleBarSkin::Vista => "vista",
+            TitleBarSkin::Custom => "custom",
         }
     }
 
@@ -1102,6 +1107,7 @@ impl TitleBarSkin {
             TitleBarSkin::Kde1 => 15,
             TitleBarSkin::Platinum => 16,
             TitleBarSkin::Vista => 17,
+            TitleBarSkin::Custom => 18,
         }
     }
 
@@ -1111,6 +1117,401 @@ impl TitleBarSkin {
             return TitleBarSkin::default();
         }
         Self::ALL.get(value as usize).copied().unwrap_or_default()
+    }
+}
+
+/// The button glyph style of the custom title bar skin. The numbers match
+/// skins/custom.rs.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum TitleBarGlyphs {
+    #[default]
+    Lines,
+    Bold,
+    Classic,
+    Triangles,
+}
+
+impl TitleBarGlyphs {
+    pub const ALL: [TitleBarGlyphs; 4] = [
+        TitleBarGlyphs::Lines,
+        TitleBarGlyphs::Bold,
+        TitleBarGlyphs::Classic,
+        TitleBarGlyphs::Triangles,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TitleBarGlyphs::Lines => "Lines",
+            TitleBarGlyphs::Bold => "Bold",
+            TitleBarGlyphs::Classic => "Classic",
+            TitleBarGlyphs::Triangles => "Triangles",
+        }
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            TitleBarGlyphs::Lines => "lines",
+            TitleBarGlyphs::Bold => "bold",
+            TitleBarGlyphs::Classic => "classic",
+            TitleBarGlyphs::Triangles => "triangles",
+        }
+    }
+
+    /// Index in the hook's glyph style list.
+    pub fn code(self) -> i32 {
+        match self {
+            TitleBarGlyphs::Lines => 0,
+            TitleBarGlyphs::Bold => 1,
+            TitleBarGlyphs::Classic => 2,
+            TitleBarGlyphs::Triangles => 3,
+        }
+    }
+
+    pub fn from_choice(value: i32) -> TitleBarGlyphs {
+        if value < 0 {
+            return TitleBarGlyphs::default();
+        }
+        Self::ALL.get(value as usize).copied().unwrap_or_default()
+    }
+}
+
+/// Where the title text sits in the custom title bar caption.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum TitleAlign {
+    #[default]
+    Left,
+    Center,
+}
+
+impl TitleAlign {
+    pub fn label(self) -> &'static str {
+        match self {
+            TitleAlign::Left => "Left",
+            TitleAlign::Center => "Centered",
+        }
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            TitleAlign::Left => "left",
+            TitleAlign::Center => "center",
+        }
+    }
+
+    pub fn code(self) -> i32 {
+        match self {
+            TitleAlign::Left => 0,
+            TitleAlign::Center => 1,
+        }
+    }
+
+    pub fn from_choice(value: i32) -> TitleAlign {
+        if value == 1 {
+            TitleAlign::Center
+        } else {
+            TitleAlign::Left
+        }
+    }
+}
+
+/// The side of the caption where the custom title bar buttons sit.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ButtonSide {
+    #[default]
+    Right,
+    Left,
+}
+
+impl ButtonSide {
+    pub fn label(self) -> &'static str {
+        match self {
+            ButtonSide::Right => "Right side",
+            ButtonSide::Left => "Left side",
+        }
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            ButtonSide::Right => "right",
+            ButtonSide::Left => "left",
+        }
+    }
+
+    pub fn code(self) -> i32 {
+        match self {
+            ButtonSide::Right => 0,
+            ButtonSide::Left => 1,
+        }
+    }
+
+    pub fn from_choice(value: i32) -> ButtonSide {
+        if value == 1 {
+            ButtonSide::Left
+        } else {
+            ButtonSide::Right
+        }
+    }
+}
+
+/// The look of the custom title bar buttons: boxes or round stop lights.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ButtonStyle {
+    #[default]
+    Box,
+    Lights,
+}
+
+impl ButtonStyle {
+    pub fn label(self) -> &'static str {
+        match self {
+            ButtonStyle::Box => "Box buttons",
+            ButtonStyle::Lights => "Stop lights",
+        }
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            ButtonStyle::Box => "box",
+            ButtonStyle::Lights => "lights",
+        }
+    }
+
+    pub fn code(self) -> i32 {
+        match self {
+            ButtonStyle::Box => 0,
+            ButtonStyle::Lights => 1,
+        }
+    }
+
+    pub fn from_choice(value: i32) -> ButtonStyle {
+        if value == 1 {
+            ButtonStyle::Lights
+        } else {
+            ButtonStyle::Box
+        }
+    }
+}
+
+/// The direction of the custom title bar color gradient.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum TitleBarGradient {
+    #[default]
+    None,
+    Horizontal,
+    Vertical,
+}
+
+impl TitleBarGradient {
+    pub fn label(self) -> &'static str {
+        match self {
+            TitleBarGradient::None => "Solid color",
+            TitleBarGradient::Horizontal => "Left to right",
+            TitleBarGradient::Vertical => "Top to bottom",
+        }
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            TitleBarGradient::None => "none",
+            TitleBarGradient::Horizontal => "horizontal",
+            TitleBarGradient::Vertical => "vertical",
+        }
+    }
+
+    pub fn code(self) -> i32 {
+        match self {
+            TitleBarGradient::None => 0,
+            TitleBarGradient::Horizontal => 1,
+            TitleBarGradient::Vertical => 2,
+        }
+    }
+
+    pub fn from_choice(value: i32) -> TitleBarGradient {
+        match value {
+            1 => TitleBarGradient::Horizontal,
+            2 => TitleBarGradient::Vertical,
+            _ => TitleBarGradient::None,
+        }
+    }
+}
+
+/// The tab shape of the custom title bar: full width, or a tab on one side
+/// with the rest of the top strip made transparent.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum TitleBarTab {
+    #[default]
+    None,
+    Left,
+    Right,
+}
+
+impl TitleBarTab {
+    pub fn label(self) -> &'static str {
+        match self {
+            TitleBarTab::None => "Full width",
+            TitleBarTab::Left => "Tab on left",
+            TitleBarTab::Right => "Tab on right",
+        }
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            TitleBarTab::None => "none",
+            TitleBarTab::Left => "left",
+            TitleBarTab::Right => "right",
+        }
+    }
+
+    pub fn code(self) -> i32 {
+        match self {
+            TitleBarTab::None => 0,
+            TitleBarTab::Left => 1,
+            TitleBarTab::Right => 2,
+        }
+    }
+
+    pub fn from_choice(value: i32) -> TitleBarTab {
+        match value {
+            1 => TitleBarTab::Left,
+            2 => TitleBarTab::Right,
+            _ => TitleBarTab::None,
+        }
+    }
+}
+
+/// The button orders the custom title bar offers, as config words and labels.
+pub const TITLEBAR_BUTTON_ORDERS: [(&str, &str); 6] = [
+    ("min,max,close", "Minimize, Maximize, Close"),
+    ("min,close,max", "Minimize, Close, Maximize"),
+    ("max,min,close", "Maximize, Minimize, Close"),
+    ("max,close,min", "Maximize, Close, Minimize"),
+    ("close,min,max", "Close, Minimize, Maximize"),
+    ("close,max,min", "Close, Maximize, Minimize"),
+];
+
+/// The place of a button order in TITLEBAR_BUTTON_ORDERS. Names may be short
+/// (min, max, close) or full (minimize, maximize, close), with commas or
+/// spaces between them. An unknown order is the Windows order.
+pub fn titlebar_button_order_index(order: &str) -> i32 {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in order.split(|c: char| c == ',' || c.is_whitespace()) {
+        let p = part.trim().to_lowercase();
+        let short = match p.as_str() {
+            "min" | "minimize" | "minimise" => "min",
+            "max" | "maximize" | "maximise" => "max",
+            "close" => "close",
+            _ => continue,
+        };
+        if !parts.contains(&short) {
+            parts.push(short);
+        }
+    }
+    for name in ["min", "max", "close"] {
+        if !parts.contains(&name) {
+            parts.push(name);
+        }
+    }
+    let joined = parts.join(",");
+    TITLEBAR_BUTTON_ORDERS
+        .iter()
+        .position(|(word, _)| *word == joined)
+        .unwrap_or(0) as i32
+}
+
+/// The fonts the custom title bar can use. The numbers match skins/custom.rs.
+pub const TITLEBAR_FONTS: [&str; 4] = ["Segoe UI", "Arial", "Tahoma", "Verdana"];
+
+/// The place of a font name in `TITLEBAR_FONTS`; an unknown name is Segoe UI.
+pub fn titlebar_font_index(name: &str) -> i32 {
+    TITLEBAR_FONTS
+        .iter()
+        .position(|f| f.eq_ignore_ascii_case(name.trim()))
+        .unwrap_or(0) as i32
+}
+
+/// The custom title bar skin: colors, sizes, title font, button glyphs,
+/// placement, gradient and tab shape. The config file keeps the current look,
+/// so it is saved with a layout. Saved looks live in the title bars folder,
+/// one file per name.
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct TitleBarCustomCfg {
+    pub caption: String,
+    pub caption_inactive: String,
+    pub text: String,
+    pub text_inactive: String,
+    pub border: String,
+    pub button: String,
+    pub glyph: String,
+    pub close: String,
+    pub close_glyph: String,
+    /// The second caption color of a gradient.
+    pub caption_end: String,
+    pub caption_end_inactive: String,
+    /// The colors of the stop light buttons: minimize, maximize, close.
+    pub light_min: String,
+    pub light_max: String,
+    pub light_close: String,
+    /// Caption height in logical pixels, 18 to 48.
+    pub height: i32,
+    /// Frame thickness in logical pixels, 1 to 4.
+    pub thickness: i32,
+    /// Title font: Segoe UI, Arial, Tahoma or Verdana.
+    pub font: String,
+    pub bold: bool,
+    pub glyphs: TitleBarGlyphs,
+    /// Title text: left side or centered.
+    pub title_align: TitleAlign,
+    /// Button side: right side or left side.
+    pub button_side: ButtonSide,
+    /// Button order, left to right: "min,max,close" and so on.
+    pub button_order: String,
+    /// Box buttons or round stop lights.
+    pub button_style: ButtonStyle,
+    /// False draws the glyphs directly on the caption, with no button box.
+    pub button_bg: bool,
+    /// Solid caption or a gradient left to right or top to bottom.
+    pub gradient: TitleBarGradient,
+    /// Full width caption, or a tab on the left or the right.
+    pub tab: TitleBarTab,
+}
+
+impl Default for TitleBarCustomCfg {
+    fn default() -> Self {
+        TitleBarCustomCfg {
+            caption: "#252A30".to_string(),
+            caption_inactive: "#20252A".to_string(),
+            text: "#FFFFFF".to_string(),
+            text_inactive: "#8D99A6".to_string(),
+            border: "#3A424B".to_string(),
+            button: "#2E353D".to_string(),
+            glyph: "#DBE3EB".to_string(),
+            close: "#C4423A".to_string(),
+            close_glyph: "#FFFFFF".to_string(),
+            caption_end: "#3A444F".to_string(),
+            caption_end_inactive: "#2A3138".to_string(),
+            light_min: "#FEBC2E".to_string(),
+            light_max: "#28C840".to_string(),
+            light_close: "#FF5F57".to_string(),
+            height: 29,
+            thickness: 1,
+            font: "Segoe UI".to_string(),
+            bold: true,
+            glyphs: TitleBarGlyphs::Lines,
+            title_align: TitleAlign::Left,
+            button_side: ButtonSide::Right,
+            button_order: "min,max,close".to_string(),
+            button_style: ButtonStyle::Box,
+            button_bg: true,
+            gradient: TitleBarGradient::None,
+            tab: TitleBarTab::None,
+        }
     }
 }
 
@@ -1125,6 +1526,8 @@ pub struct TitleBarCfg {
     pub skin: TitleBarSkin,
     /// Programs to leave as they are, by their .exe name. Shared by layouts.
     pub blacklist: Vec<String>,
+    /// The look of the "custom" skin. Shared by layouts.
+    pub custom: TitleBarCustomCfg,
 }
 
 impl Default for TitleBarCfg {
@@ -1133,6 +1536,7 @@ impl Default for TitleBarCfg {
             enabled: false,
             skin: TitleBarSkin::Win9x,
             blacklist: Vec::new(),
+            custom: TitleBarCustomCfg::default(),
         }
     }
 }
@@ -2049,6 +2453,134 @@ pub fn set_titlebar_blacklist(path: &Path, names: &[String]) -> Result<(), Strin
     let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let new = set_table_key(&old, "titlebar", "blacklist", &list_literal(names))?;
     write_config(path, &old, new)
+}
+
+/// Set one key of the custom title bar skin in `[titlebar.custom]`.
+pub fn set_titlebar_custom_value(path: &Path, key: &str, value: &str) -> Result<(), String> {
+    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let new = set_table_key(&old, "titlebar.custom", key, value)?;
+    write_config(path, &old, new)
+}
+
+/// Every field of a custom title bar as a config key and a TOML value.
+fn titlebar_custom_pairs(c: &TitleBarCustomCfg) -> Vec<(&'static str, String)> {
+    vec![
+        ("caption", toml_string(&c.caption)),
+        ("caption_inactive", toml_string(&c.caption_inactive)),
+        ("text", toml_string(&c.text)),
+        ("text_inactive", toml_string(&c.text_inactive)),
+        ("border", toml_string(&c.border)),
+        ("button", toml_string(&c.button)),
+        ("glyph", toml_string(&c.glyph)),
+        ("close", toml_string(&c.close)),
+        ("close_glyph", toml_string(&c.close_glyph)),
+        ("caption_end", toml_string(&c.caption_end)),
+        ("caption_end_inactive", toml_string(&c.caption_end_inactive)),
+        ("light_min", toml_string(&c.light_min)),
+        ("light_max", toml_string(&c.light_max)),
+        ("light_close", toml_string(&c.light_close)),
+        ("height", c.height.to_string()),
+        ("thickness", c.thickness.to_string()),
+        ("font", toml_string(&c.font)),
+        ("bold", c.bold.to_string()),
+        ("glyphs", toml_string(c.glyphs.word())),
+        ("title_align", toml_string(c.title_align.word())),
+        ("button_side", toml_string(c.button_side.word())),
+        ("button_order", toml_string(&c.button_order)),
+        ("button_style", toml_string(c.button_style.word())),
+        ("button_bg", c.button_bg.to_string()),
+        ("gradient", toml_string(c.gradient.word())),
+        ("tab", toml_string(c.tab.word())),
+    ]
+}
+
+/// Write a whole custom title bar look into the config file, replacing every
+/// field of `[titlebar.custom]`.
+pub fn set_titlebar_custom(path: &Path, cfg: &TitleBarCustomCfg) -> Result<(), String> {
+    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let mut new = old.clone();
+    for (key, value) in titlebar_custom_pairs(cfg) {
+        new = set_table_key(&new, "titlebar.custom", key, &value)?;
+    }
+    write_config(path, &old, new)
+}
+
+/// The folder that holds saved custom title bars: `titlebars`, next to the
+/// config file.
+pub fn titlebars_dir() -> PathBuf {
+    config_dir().join("titlebars")
+}
+
+/// The text of a saved custom title bar file.
+fn titlebar_custom_text(c: &TitleBarCustomCfg) -> String {
+    let mut out = String::new();
+    for (key, value) in titlebar_custom_pairs(c) {
+        out.push_str(&format!("{key} = {value}\n"));
+    }
+    out
+}
+
+/// The saved custom title bars, by name, sorted without case.
+pub fn titlebar_setup_names() -> Vec<String> {
+    titlebar_names_in(&titlebars_dir())
+}
+
+fn titlebar_names_in(dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("toml"))
+        })
+        .filter_map(|p| p.file_stem().map(|n| n.to_string_lossy().into_owned()))
+        .collect();
+    names.sort_by_key(|n| n.to_lowercase());
+    names
+}
+
+/// Save a custom title bar look under `name` in the title bars folder.
+pub fn save_titlebar_setup(name: &str, cfg: &TitleBarCustomCfg) -> Result<String, String> {
+    save_titlebar_in(&titlebars_dir(), name, cfg)
+}
+
+fn save_titlebar_in(dir: &Path, name: &str, cfg: &TitleBarCustomCfg) -> Result<String, String> {
+    let clean = clean_titlebar_name(name);
+    if clean.is_empty() {
+        return Err("a title bar needs a name".into());
+    }
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join(format!("{clean}.toml")), titlebar_custom_text(cfg))
+        .map_err(|e| e.to_string())?;
+    Ok(clean)
+}
+
+/// Read a saved custom title bar.
+pub fn titlebar_setup(name: &str) -> Result<TitleBarCustomCfg, String> {
+    load_titlebar_in(&titlebars_dir(), name)
+}
+
+fn load_titlebar_in(dir: &Path, name: &str) -> Result<TitleBarCustomCfg, String> {
+    let clean = clean_titlebar_name(name);
+    let file = dir.join(format!("{clean}.toml"));
+    let text =
+        std::fs::read_to_string(&file).map_err(|e| format!("could not read {clean}: {e}"))?;
+    toml::from_str(&text).map_err(|e| format!("{clean} does not read: {e}"))
+}
+
+/// Remove a saved custom title bar.
+pub fn remove_titlebar_setup(name: &str) -> Result<String, String> {
+    remove_titlebar_in(&titlebars_dir(), name)
+}
+
+fn remove_titlebar_in(dir: &Path, name: &str) -> Result<String, String> {
+    let clean = clean_titlebar_name(name);
+    let file = dir.join(format!("{clean}.toml"));
+    std::fs::remove_file(&file).map_err(|e| e.to_string())?;
+    Ok(clean)
 }
 
 /// Keep the shared title bar blacklist when another layout becomes the config.
@@ -3008,9 +3540,9 @@ pub fn load_layout(name: &str) -> Result<String, String> {
         std::fs::read_to_string(&file).map_err(|e| format!("could not read {clean}: {e}"))?;
     Config::parse(&text).map_err(|e| format!("{clean} does not read: {e}"))?;
     // The weather is the same on every layout, so it stays as it is now. The
-    // title bar switch and skin come from the layout; only its blacklist is
-    // shared with the other layouts. The wallpaper and the mouse pointer set
-    // belong to the layout too, so they come from the saved file.
+    // title bar switch, skin and custom look come from the layout; only its
+    // blacklist is shared with the other layouts. The wallpaper and the mouse
+    // pointer set belong to the layout too, so they come from the saved file.
     let old = Config::load(&config_path()).ok();
     invalidate_config_cache();
     std::fs::write(config_path(), text).map_err(|e| e.to_string())?;
@@ -3406,7 +3938,7 @@ const BUILTIN_WALLPAPER_OVERRIDES: &[(&str, WallpaperMode, &str, WallpaperStyle)
 
 /// The name as a file name: the characters Windows does not allow are left
 /// out, and so are the spaces at the ends.
-fn clean_layout_name(name: &str) -> String {
+fn clean_file_name(name: &str) -> String {
     name.trim()
         .chars()
         .filter(|c| !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
@@ -3414,6 +3946,14 @@ fn clean_layout_name(name: &str) -> String {
         .collect::<String>()
         .trim()
         .to_string()
+}
+
+fn clean_layout_name(name: &str) -> String {
+    clean_file_name(name)
+}
+
+fn clean_titlebar_name(name: &str) -> String {
+    clean_file_name(name)
 }
 
 /// The layouts that come with the program. Loading one keeps the user's pins
@@ -3769,8 +4309,71 @@ mod tests {
     }
 
     #[test]
+    fn custom_title_bar_settings_are_saved_and_kept() {
+        let path = temp_config(
+            "officiumsera_test_titlebar_custom.toml",
+            "[[bar]]\n\n[titlebar]\nenabled = true\nskin = \"custom\"\nblacklist = []\n",
+        );
+        let c = Config::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(c.titlebar.skin, TitleBarSkin::Custom);
+        assert_eq!(c.titlebar.custom, TitleBarCustomCfg::default());
+        set_titlebar_custom_value(&path, "caption", "\"#112233\"").unwrap();
+        set_titlebar_custom_value(&path, "height", "34").unwrap();
+        set_titlebar_custom_value(&path, "glyphs", "\"triangles\"").unwrap();
+        let c = Config::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(c.titlebar.skin, TitleBarSkin::Custom);
+        assert_eq!(c.titlebar.custom.caption, "#112233");
+        assert_eq!(c.titlebar.custom.height, 34);
+        assert_eq!(c.titlebar.custom.glyphs, TitleBarGlyphs::Triangles);
+        // The rest of the custom look takes its defaults.
+        assert_eq!(c.titlebar.custom.caption_inactive, "#20252A");
+        assert!(c.titlebar.custom.bold);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_saved_title_bar_can_be_used_again() {
+        let dir =
+            std::env::temp_dir().join(format!("officiumsera-titlebars-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut cfg = TitleBarCustomCfg::default();
+        cfg.caption = "#ABCDEF".into();
+        cfg.height = 40;
+        cfg.thickness = 3;
+        cfg.bold = false;
+        cfg.glyphs = TitleBarGlyphs::Triangles;
+        let clean = save_titlebar_in(&dir, "My Bar", &cfg).unwrap();
+        assert_eq!(clean, "My Bar");
+        assert_eq!(titlebar_names_in(&dir), vec!["My Bar".to_string()]);
+        assert_eq!(load_titlebar_in(&dir, &clean).unwrap(), cfg);
+        // A second name sorts without case.
+        save_titlebar_in(&dir, "another", &TitleBarCustomCfg::default()).unwrap();
+        assert_eq!(
+            titlebar_names_in(&dir),
+            vec!["another".to_string(), "My Bar".to_string()]
+        );
+        // Writing the look into the config replaces every field.
+        let path = temp_config(
+            "officiumsera_test_titlebar_named.toml",
+            "[[bar]]\n\n[titlebar]\nenabled = true\nskin = \"custom\"\n",
+        );
+        set_titlebar_custom_value(&path, "caption", "\"#000000\"").unwrap();
+        set_titlebar_custom(&path, &cfg).unwrap();
+        let c = Config::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(c.titlebar.custom, cfg);
+        let _ = std::fs::remove_file(&path);
+        remove_titlebar_in(&dir, &clean).unwrap();
+        assert_eq!(titlebar_names_in(&dir), vec!["another".to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn every_title_bar_skin_has_a_builtin_layout() {
         for skin in TitleBarSkin::ALL {
+            // The custom skin is the user's own look, not a built-in layout.
+            if skin == TitleBarSkin::Custom {
+                continue;
+            }
             let found = BUILTIN_LAYOUTS
                 .iter()
                 .any(|(_, text)| Config::parse(text).is_ok_and(|c| c.titlebar.skin == skin));

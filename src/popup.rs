@@ -899,6 +899,10 @@ pub fn init() {
     values.on_set_launcher_label(|text| launcher_label(&text));
     values.on_set_titlebar_blacklist(|text| titlebar_blacklist(&text));
     values.on_remove_titlebar_blacklist(remove_titlebar_blacklist);
+    values.on_save_titlebar_setup(|name| titlebar_setup_save(&name));
+    values.on_remove_titlebar_setup(titlebar_setup_remove);
+    values.on_use_titlebar_setup(titlebar_setup_use);
+    values.on_scroll_side(scroll_side);
     values.on_save_layout(|name| layout_save(&name));
     values.on_save_over(layout_save_over);
     values.on_load_layout(layout_load);
@@ -1750,6 +1754,7 @@ pub fn show_settings() {
     s.surface.resize(w, h, dpi);
     push_values();
     s.ui.global::<SettingsState>().set_page_scroll_y(0.0);
+    s.ui.global::<SettingsState>().set_side_scroll_y(0.0);
     s.surface.pump();
     unsafe {
         let _ = SetWindowPos(
@@ -1915,14 +1920,64 @@ fn push_values() {
     g.set_update_auto(all.update.automatic);
     g.set_titlebar_enabled(all.titlebar.enabled);
     g.set_titlebar_skin(all.titlebar.skin.code());
-    // The names of the skins, in the same order as TitleBarSkin::ALL.
+    // The built-in skins, in the same order as TitleBarSkin::ALL. The Custom
+    // skin has its own choice beside the saved title bars.
     g.set_titlebar_skins(strings(
         crate::config::TitleBarSkin::ALL
             .iter()
+            .filter(|s| **s != crate::config::TitleBarSkin::Custom)
             .map(|s| s.label().to_string()),
     ));
+    g.set_titlebar_setups(strings(crate::config::titlebar_setup_names().into_iter()));
     g.set_titlebar_blacklist("".into());
     g.set_titlebar_blocked(strings(all.titlebar.blacklist.iter().cloned()));
+    // The Custom skin: its colors, sizes, title font and button glyph style.
+    let custom = &all.titlebar.custom;
+    let color = |text: &str, fallback: (u8, u8, u8)| {
+        let (r, g, b) = crate::config::parse_color(text).unwrap_or(fallback);
+        slint::Color::from_rgb_u8(r, g, b)
+    };
+    g.set_titlebar_caption(color(&custom.caption, (0x25, 0x2A, 0x30)));
+    g.set_titlebar_caption_inactive(color(&custom.caption_inactive, (0x20, 0x25, 0x2A)));
+    g.set_titlebar_text(color(&custom.text, (0xFF, 0xFF, 0xFF)));
+    g.set_titlebar_text_inactive(color(&custom.text_inactive, (0x8D, 0x99, 0xA6)));
+    g.set_titlebar_border(color(&custom.border, (0x3A, 0x42, 0x4B)));
+    g.set_titlebar_button(color(&custom.button, (0x2E, 0x35, 0x3D)));
+    g.set_titlebar_glyph(color(&custom.glyph, (0xDB, 0xE3, 0xEB)));
+    g.set_titlebar_close(color(&custom.close, (0xC4, 0x42, 0x3A)));
+    g.set_titlebar_close_glyph(color(&custom.close_glyph, (0xFF, 0xFF, 0xFF)));
+    g.set_titlebar_height(custom.height.clamp(18, 48));
+    g.set_titlebar_thickness(custom.thickness.clamp(1, 4));
+    g.set_titlebar_font(crate::config::titlebar_font_index(&custom.font));
+    g.set_titlebar_bold(custom.bold);
+    g.set_titlebar_glyphs(custom.glyphs.code());
+    g.set_titlebar_title_align(custom.title_align.code());
+    g.set_titlebar_button_side(custom.button_side.code());
+    g.set_titlebar_button_order(crate::config::titlebar_button_order_index(
+        &custom.button_order,
+    ));
+    g.set_titlebar_button_style(custom.button_style.code());
+    g.set_titlebar_button_bg(custom.button_bg);
+    g.set_titlebar_gradient(custom.gradient.code());
+    g.set_titlebar_caption_end(color(&custom.caption_end, (0x3A, 0x44, 0x4F)));
+    g.set_titlebar_caption_end_inactive(color(&custom.caption_end_inactive, (0x2A, 0x31, 0x38)));
+    g.set_titlebar_light_min(color(&custom.light_min, (0xFE, 0xBC, 0x2E)));
+    g.set_titlebar_light_max(color(&custom.light_max, (0x28, 0xC8, 0x40)));
+    g.set_titlebar_light_close(color(&custom.light_close, (0xFF, 0x5F, 0x57)));
+    g.set_titlebar_tab(custom.tab.code());
+    g.set_titlebar_fonts(strings(
+        crate::config::TITLEBAR_FONTS.iter().map(|f| f.to_string()),
+    ));
+    g.set_titlebar_glyph_styles(strings(
+        crate::config::TitleBarGlyphs::ALL
+            .iter()
+            .map(|s| s.label().to_string()),
+    ));
+    g.set_titlebar_button_orders(strings(
+        crate::config::TITLEBAR_BUTTON_ORDERS
+            .iter()
+            .map(|(_, label)| label.to_string()),
+    ));
     // The layouts that can be loaded. The name typed in the box stays as it is.
     g.set_layout_names(strings(crate::config::layout_names().into_iter()));
     g.set_builtin_layouts(strings(
@@ -1958,9 +2013,9 @@ fn push_values() {
     g.set_module_kinds(slint::ModelRc::new(slint::VecModel::from(kinds)));
     // A page that no longer exists (a module was removed) goes back to the bar.
     // Page 0 is the program options, 1 the bar, 2 the layouts, 3 the title
-    // bars, 4 the mouse cursors, 5 the wallpaper, 6 the about page, then one
-    // page per module.
-    if g.get_page() < 0 || g.get_page() > g.get_modules().row_count() as i32 + 6 {
+    // bars, 4 the mouse cursors, 5 the wallpaper, 6 the about page, 7 the
+    // custom title bar, then one page per module.
+    if g.get_page() < 0 || g.get_page() > g.get_modules().row_count() as i32 + 7 {
         g.set_page(1);
     }
     // The About page's version and update state.
@@ -2100,7 +2155,7 @@ fn push_values() {
 
     // Long lists belong to their pages. Build them only while one is open.
     let page = g.get_page();
-    if page >= 7 {
+    if page >= 8 {
         fill_lists(&all);
     }
     if page == 5 {
@@ -2247,6 +2302,18 @@ fn scroll_page(lines: i32) {
     let x = ((150.0 + SETTINGS_W as f32) / 2.0 * scale) as i32;
     let y = (SETTINGS_H as f32 / 2.0 * scale) as i32;
     // A positive count scrolls up, as the wheel does.
+    s.surface.pointer_scrolled(x, y, lines);
+}
+
+/// Scroll the sidebar list by a few lines. The arrows of its scroll bar call
+/// this. The point is in the list below the search box, inside the sidebar.
+fn scroll_side(lines: i32) {
+    let Some(s) = current_settings() else {
+        return;
+    };
+    let scale = s.surface.dpi().max(96) as f32 / 96.0;
+    let x = (75.0 * scale) as i32;
+    let y = ((40.0 + (SETTINGS_H as f32 - 40.0) / 2.0) * scale) as i32;
     s.surface.pointer_scrolled(x, y, lines);
 }
 
@@ -3412,7 +3479,7 @@ fn open_module(kind: &str) {
     let kinds = g.get_module_kinds();
     for i in 0..kinds.row_count() {
         if kinds.row_data(i).is_some_and(|k| k.as_str() == kind) {
-            g.set_page(i as i32 + 7);
+            g.set_page(i as i32 + 8);
             refresh_lists();
             return;
         }
@@ -3590,7 +3657,7 @@ fn refresh_lists() {
             4 => fill_cursor_list(false),
             5 => fill_wallpaper(&cfg.wallpaper),
             6 => push_about(),
-            page if page >= 7 => fill_lists(&cfg),
+            page if page >= 8 => fill_lists(&cfg),
             _ => {}
         }
     }
@@ -4067,6 +4134,20 @@ fn write_panel_option(key: &str, value: &str) {
 
 /// A number went up or down. The limits are the ones the bar clamps to.
 fn step_option(key: &str, delta: i32) {
+    // The custom title bar skin belongs to the program, not to a bar.
+    if key == "titlebar.height" || key == "titlebar.thickness" {
+        let c = file_config().titlebar.custom;
+        let (value, min, max, field) = if key == "titlebar.height" {
+            (c.height, 18, 48, "height")
+        } else {
+            (c.thickness, 1, 4, "thickness")
+        };
+        let next = (value + delta).clamp(min, max);
+        if next != value {
+            write_titlebar_custom(field, &next.to_string());
+        }
+        return;
+    }
     let cfg = settings_bar_cfg(&file_config());
     // Module options: their own sections of the file.
     if key == "tasks.spacing" {
@@ -4170,6 +4251,61 @@ fn remove_titlebar_blacklist(index: i32) {
     }
 }
 
+/// Save the current custom title bar look under the typed name.
+fn titlebar_setup_save(name: &str) {
+    let cfg = file_config().titlebar.custom;
+    match crate::config::save_titlebar_setup(name, &cfg) {
+        Ok(clean) => {
+            push_values();
+            note(&format!("Saved the title bar \"{clean}\"."));
+        }
+        Err(e) => note(&format!("Could not save the title bar: {e}")),
+    }
+}
+
+/// Remove one saved custom title bar.
+fn titlebar_setup_remove(index: i32) {
+    let names = crate::config::titlebar_setup_names();
+    let Some(name) = names.get(index.max(0) as usize) else {
+        return;
+    };
+    match crate::config::remove_titlebar_setup(name) {
+        Ok(clean) => {
+            push_values();
+            note(&format!("Removed the title bar \"{clean}\"."));
+        }
+        Err(e) => note(&format!("Could not remove the title bar: {e}")),
+    }
+}
+
+/// Use a saved custom title bar: its look becomes the current custom look,
+/// and the title bar skin switches to Custom. The layout keeps both, so a
+/// saved layout brings the title bar it was saved with.
+fn titlebar_setup_use(index: i32) {
+    let names = crate::config::titlebar_setup_names();
+    let Some(name) = names.get(index.max(0) as usize) else {
+        return;
+    };
+    let cfg = match crate::config::titlebar_setup(name) {
+        Ok(c) => c,
+        Err(e) => {
+            note(&format!("Could not use the title bar: {e}"));
+            return;
+        }
+    };
+    let path = config_path();
+    if let Err(e) = crate::config::set_titlebar_custom(&path, &cfg) {
+        note(&format!("Could not use the title bar: {e}"));
+        return;
+    }
+    if let Err(e) = crate::config::set_titlebar_value(&path, "skin", "\"custom\"") {
+        note(&format!("Could not use the title bar: {e}"));
+        return;
+    }
+    push_values();
+    note(&format!("Using the title bar \"{name}\"."));
+}
+
 /// A choice was picked: write the key and the word the config file uses.
 fn choose_option(key: &str, value: i32) {
     // The title bar skin belongs to the program, not to a bar.
@@ -4183,13 +4319,69 @@ fn choose_option(key: &str, value: i32) {
         return;
     }
     if key == "titlebar.skin" {
-        let word = crate::config::TitleBarSkin::from_choice(value).word();
-        let value = format!("\"{word}\"");
+        let skin = crate::config::TitleBarSkin::from_choice(value);
+        let value = format!("\"{}\"", skin.word());
         let path = config_path();
         if let Err(e) = crate::config::set_titlebar_value(&path, "skin", &value) {
             note(&format!("Could not save the title bar skin: {e}"));
         }
         push_values();
+        // The Custom skin has its own page; picking it opens that page.
+        if skin == crate::config::TitleBarSkin::Custom {
+            if let Some(s) = current_settings() {
+                s.ui.global::<SettingsState>().set_page(7);
+            }
+        }
+        return;
+    }
+    if key == "titlebar.font" {
+        let index = value.clamp(0, 3) as usize;
+        let face = crate::config::TITLEBAR_FONTS[index];
+        write_titlebar_custom("font", &format!("\"{face}\""));
+        return;
+    }
+    if key == "titlebar.glyphs" {
+        let glyphs = crate::config::TitleBarGlyphs::from_choice(value);
+        write_titlebar_custom("glyphs", &format!("\"{}\"", glyphs.word()));
+        return;
+    }
+    if key == "titlebar.bold" {
+        write_titlebar_custom("bold", if value == 0 { "false" } else { "true" });
+        return;
+    }
+    if key == "titlebar.title_align" {
+        let align = crate::config::TitleAlign::from_choice(value);
+        write_titlebar_custom("title_align", &format!("\"{}\"", align.word()));
+        return;
+    }
+    if key == "titlebar.button_side" {
+        let side = crate::config::ButtonSide::from_choice(value);
+        write_titlebar_custom("button_side", &format!("\"{}\"", side.word()));
+        return;
+    }
+    if key == "titlebar.button_order" {
+        let index = value.clamp(0, 5) as usize;
+        let order = crate::config::TITLEBAR_BUTTON_ORDERS[index].0;
+        write_titlebar_custom("button_order", &format!("\"{order}\""));
+        return;
+    }
+    if key == "titlebar.button_style" {
+        let style = crate::config::ButtonStyle::from_choice(value);
+        write_titlebar_custom("button_style", &format!("\"{}\"", style.word()));
+        return;
+    }
+    if key == "titlebar.button_bg" {
+        write_titlebar_custom("button_bg", if value == 0 { "false" } else { "true" });
+        return;
+    }
+    if key == "titlebar.gradient" {
+        let gradient = crate::config::TitleBarGradient::from_choice(value);
+        write_titlebar_custom("gradient", &format!("\"{}\"", gradient.word()));
+        return;
+    }
+    if key == "titlebar.tab" {
+        let tab = crate::config::TitleBarTab::from_choice(value);
+        write_titlebar_custom("tab", &format!("\"{}\"", tab.word()));
         return;
     }
     // The Windows key choice belongs to the program, not to a bar.
@@ -4510,6 +4702,17 @@ fn choose_color(owner: HWND, current: &str) -> Option<String> {
     ))
 }
 
+/// Save one value of the shared custom title bar skin, then show the values
+/// the file now holds.
+fn write_titlebar_custom(key: &str, value: &str) {
+    let path = config_path();
+    if let Err(e) = crate::config::set_titlebar_custom_value(&path, key, value) {
+        note(&format!("Could not save the title bar skin: {e}"));
+        return;
+    }
+    push_values();
+}
+
 /// A colour from Windows' own colour picker, for the background, the text or
 /// the wallpaper.
 fn pick_color(key: &str) {
@@ -4521,6 +4724,31 @@ fn pick_color(key: &str) {
         Some((section, field)) => (section, field),
         None => ("panel", key),
     };
+    if section == "titlebar" {
+        let cfg = file_config().titlebar.custom;
+        let current = match field {
+            "caption" => cfg.caption,
+            "caption_inactive" => cfg.caption_inactive,
+            "text" => cfg.text,
+            "text_inactive" => cfg.text_inactive,
+            "border" => cfg.border,
+            "button" => cfg.button,
+            "glyph" => cfg.glyph,
+            "close" => cfg.close,
+            "close_glyph" => cfg.close_glyph,
+            "caption_end" => cfg.caption_end,
+            "caption_end_inactive" => cfg.caption_end_inactive,
+            "light_min" => cfg.light_min,
+            "light_max" => cfg.light_max,
+            "light_close" => cfg.light_close,
+            _ => return,
+        };
+        if let Some(picked) = choose_color(s.surface.hwnd, &current) {
+            write_titlebar_custom(field, &format!("\"{picked}\""));
+        }
+        s.surface.pump();
+        return;
+    }
     if section == "wallpaper" {
         let cfg = file_config().wallpaper;
         let target = wallpaper_target();
@@ -4601,7 +4829,7 @@ unsafe extern "system" fn settings_wnd_proc(
             // behind the pointer.
             let g = s.ui.global::<SettingsState>();
             let dragging = !g.get_drag_kind().is_empty();
-            let scrolling = g.get_page_scroll_drag();
+            let scrolling = g.get_page_scroll_drag() || g.get_side_scroll_drag();
             if dragging {
                 let p = surface.logical(x, y);
                 g.set_drag_x(p.x);
@@ -4674,6 +4902,7 @@ unsafe extern "system" fn settings_wnd_proc(
                 surface.pointer_button(x, y, PointerEventButton::Left, false);
             }
             s.ui.global::<SettingsState>().set_page_scroll_drag(false);
+            s.ui.global::<SettingsState>().set_side_scroll_drag(false);
             surface.release_capture();
             LRESULT(0)
         }
@@ -4700,6 +4929,7 @@ unsafe extern "system" fn settings_wnd_proc(
                     g.set_drag_kind("".into());
                     g.set_drag_moved(false);
                     g.set_page_scroll_drag(false);
+                    g.set_side_scroll_drag(false);
                 }
             }
             LRESULT(0)
@@ -4961,6 +5191,18 @@ fn search_hits(g: &SettingsState, text: &str) -> Vec<SearchHit> {
             "slate line default windows 9x 95 98 xp 7 10 dark light vista mac os x aqua system 7 elementary gnome gtk ubuntu mate beos nextstep 3.1 cde amiga kde platinum titlebar frame",
         ),
         opt(
+            "Custom title bar",
+            "Title bars",
+            7,
+            "custom colors border caption height font glyph buttons style titlebar preview gradient tab center left right lights order",
+        ),
+        opt(
+            "Save custom title bar",
+            "Title bars",
+            7,
+            "save name preset store custom titlebar skin",
+        ),
+        opt(
             "Leave title bars alone",
             "Title bars",
             3,
@@ -5033,7 +5275,7 @@ fn search_hits(g: &SettingsState, text: &str) -> Vec<SearchHit> {
         };
         let kind = kind.as_str();
         let name = module_title(kind);
-        let target = i as i32 + 7;
+        let target = i as i32 + 8;
         let words = module_words(kind);
         // The page itself is a result too.
         options.push(opt(&name, &name, target, words));
@@ -5073,7 +5315,7 @@ fn open_search_hit(target: i32) {
         return;
     };
     let g = s.ui.global::<SettingsState>();
-    let last = g.get_modules().row_count() as i32 + 6;
+    let last = g.get_modules().row_count() as i32 + 7;
     g.set_page(target.clamp(0, last));
     g.set_search_text("".into());
     g.set_search_hits(ModelRc::new(slint::VecModel::from(Vec::<SearchHit>::new())));

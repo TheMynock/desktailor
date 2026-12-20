@@ -2,6 +2,7 @@ mod amiga;
 mod aqua;
 mod beos;
 mod cde;
+mod custom;
 mod elementary;
 mod gnome;
 mod gtk;
@@ -43,6 +44,7 @@ pub fn list() -> &'static [Box<dyn Skin>] {
             Box::new(kde1::Kde1),
             Box::new(platinum::Platinum),
             Box::new(vista::Vista),
+            Box::new(custom::Custom),
         ]
     })
 }

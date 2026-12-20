@@ -690,9 +690,16 @@ fn process_path(hwnd: HWND) -> Option<PathBuf> {
 }
 
 fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
+    // The icon worker version at the start of this refresh. A batch that
+    // finishes during the refresh bumps it again, so the next poll looks
+    // once more and no icon is left waiting.
+    let icon_version = icons::shell_image_version();
     // The bar's own settings, not whichever bar happens to be active while
     // its timer runs.
-    let cfg = state.borrow().cfg.clone();
+    let (cfg, worker_icons_changed) = {
+        let st = state.borrow();
+        (st.cfg.clone(), st.icon_version != icon_version)
+    };
     let current = enumerate();
     let (fg, fg_root) = unsafe {
         let fg = GetForegroundWindow();
@@ -776,6 +783,9 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
                 .unwrap_or_else(|| fallback.clone())
         })
         .collect();
+    // True when this pass takes in a finished or a given-up window icon, so
+    // the buttons are pushed again even if the window list did not change.
+    let mut icons_added = false;
     for e in entries.iter_mut() {
         let hwnd = HWND(e.hwnd as *mut c_void);
         e.title = window_title(hwnd);
@@ -789,11 +799,15 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
         if slot.image.is_none() && slot.attempts < MAX_ICON_ATTEMPTS {
             let last_try = slot.attempts + 1 >= MAX_ICON_ATTEMPTS;
             match icons::window_icon_async(e.icon_token, hwnd, px, last_try) {
-                icons::WindowIcon::Ready(image) => slot.image = Some(image),
+                icons::WindowIcon::Ready(image) => {
+                    slot.image = Some(image);
+                    icons_added = true;
+                }
                 icons::WindowIcon::Failed => {
                     slot.attempts += 1;
                     if slot.attempts == MAX_ICON_ATTEMPTS {
                         slot.image = Some(fallback.clone());
+                        icons_added = true;
                     }
                 }
                 icons::WindowIcon::Pending => {}
@@ -882,7 +896,7 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
             }
         })
         .collect();
-    let changed = snapshot != last || layout_dirty;
+    let changed = snapshot != last || layout_dirty || worker_icons_changed || icons_added;
 
     // Geometry for this list: button sizes along the main axis, then their
     // offsets. Dragging uses the same numbers.
@@ -977,7 +991,7 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
         st.pinned = pinned;
         st.pinned_icons = pinned_icons;
         st.default_icon = default_icon;
-        st.icon_version = icons::shell_image_version();
+        st.icon_version = icon_version;
         st.order = order;
         st.widths = widths;
         st.offsets = offsets;

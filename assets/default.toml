@@ -98,6 +98,39 @@ skin = "slate"            # "slate" | "win9x" | "system7" | "winxp" | "win7" | "
                           # "beos" | "nextstep" | "win31" | "cde" | "amiga" | "kde1" | "platinum" | "vista"
 blacklist = []
 
+# The "custom" skin: the user's own colors, caption height (18-48), border
+# thickness (1-4), title font, button glyphs (lines, bold, classic, triangles),
+# title and button placement, button order and style, gradient and tab shape.
+# The current look is saved with each layout; saved looks live in the
+# titlebars folder beside the config file.
+[titlebar.custom]
+caption = "#252A30"
+caption_inactive = "#20252A"
+text = "#FFFFFF"
+text_inactive = "#8D99A6"
+border = "#3A424B"
+button = "#2E353D"
+glyph = "#DBE3EB"
+close = "#C4423A"
+close_glyph = "#FFFFFF"
+caption_end = "#3A444F"
+caption_end_inactive = "#2A3138"
+light_min = "#FEBC2E"
+light_max = "#28C840"
+light_close = "#FF5F57"
+height = 29
+thickness = 1
+font = "Segoe UI"
+bold = true
+glyphs = "lines"
+title_align = "left"           # "left" | "center"
+button_side = "right"          # "right" | "left"
+button_order = "min,max,close" # left to right: min, max, close in any order
+button_style = "box"           # "box" | "lights"
+button_bg = true               # false = glyphs directly on the caption
+gradient = "none"              # "none" | "horizontal" | "vertical"
+tab = "none"                   # "none" | "left" | "right"
+
 [[bar]]
 
 [bar.panel]

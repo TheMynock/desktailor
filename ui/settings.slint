@@ -53,11 +53,55 @@ export global SettingsState {
     in property <int> titlebar-skin: 0;
     // The names of the skins, in skin order.
     in property <[string]> titlebar-skins: [];
+    // The saved custom title bars, by name, and the name typed to save one.
+    in property <[string]> titlebar-setups: [];
+    in-out property <string> titlebar-setup-name: "";
+    callback save-titlebar-setup(string);
+    callback remove-titlebar-setup(int);
+    callback use-titlebar-setup(int);
     // The name typed in the box, and the saved programs to leave alone.
     in-out property <string> titlebar-blacklist: "";
     in property <[string]> titlebar-blocked: [];
     callback set-titlebar-blacklist(string);
     callback remove-titlebar-blacklist(int);
+    // The Custom skin: colors, caption height, border, title font and glyph
+    // style. They belong to the program, like the blacklist.
+    in property <color> titlebar-caption: #252a30;
+    in property <color> titlebar-caption-inactive: #20252a;
+    in property <color> titlebar-text: #ffffff;
+    in property <color> titlebar-text-inactive: #8d99a6;
+    in property <color> titlebar-border: #3a424b;
+    in property <color> titlebar-button: #2e353d;
+    in property <color> titlebar-glyph: #dbe3eb;
+    in property <color> titlebar-close: #c4423a;
+    in property <color> titlebar-close-glyph: #ffffff;
+    in property <int> titlebar-height: 29;
+    in property <int> titlebar-thickness: 1;
+    in property <int> titlebar-font: 0;
+    in property <bool> titlebar-bold: true;
+    in property <int> titlebar-glyphs: 0;
+    in property <[string]> titlebar-fonts: [];
+    in property <[string]> titlebar-glyph-styles: [];
+    in property <[string]> titlebar-button-orders: [];
+    // 0 left, 1 centered.
+    in property <int> titlebar-title-align: 0;
+    // 0 right side, 1 left side.
+    in property <int> titlebar-button-side: 0;
+    // Place in titlebar-button-orders: 0 to 5.
+    in property <int> titlebar-button-order: 0;
+    // 0 box buttons, 1 round stop lights.
+    in property <int> titlebar-button-style: 0;
+    // False draws glyphs directly on the caption, without button boxes.
+    in property <bool> titlebar-button-bg: true;
+    // 0 solid, 1 left to right, 2 top to bottom.
+    in property <int> titlebar-gradient: 0;
+    in property <color> titlebar-caption-end: #3a444f;
+    in property <color> titlebar-caption-end-inactive: #2a3138;
+    in property <color> titlebar-light-min: #febc2e;
+    in property <color> titlebar-light-max: #28c840;
+    in property <color> titlebar-light-close: #ff5f57;
+    // 0 full width, 1 tab on the left, 2 tab on the right.
+    in property <int> titlebar-tab: 0;
 
     // Saved layouts, by name, and the layouts that come with the program.
     in property <[string]> layout-names: [];
@@ -86,8 +130,8 @@ export global SettingsState {
     // The module kind of each row: "launcher", "clock", ...
     in property <[string]> module-kinds: [];
     // 0 = program options, 1 = the bar, 2 = layouts, 3 = title bars,
-    // 4 = mouse cursors, 5 = wallpaper, 6 = about, 7 and up = the module
-    // pages in sidebar order.
+    // 4 = mouse cursors, 5 = wallpaper, 6 = about, 7 = the custom title
+    // bar, 8 and up = the module pages in sidebar order.
     in-out property <int> page: 1;
     // The About page: the program name and version, and the update state.
     in property <string> app-name: "Desktailor";
@@ -103,6 +147,10 @@ export global SettingsState {
     in-out property <length> page-scroll-y: 0px;
     // True while the pointer drags the settings page scroll bar.
     in-out property <bool> page-scroll-drag: false;
+    // The scroll place of the sidebar list, from 0 at the top to a negative
+    // value at the bottom, and true while the pointer drags its scroll bar.
+    in-out property <length> side-scroll-y: 0px;
+    in-out property <bool> side-scroll-drag: false;
     // The search box: the words typed, and the options that match them.
     in-out property <string> search-text: "";
     in property <[SearchHit]> search-hits: [];
@@ -305,6 +353,8 @@ export global SettingsState {
     // the page's scroll bar use it, because the page itself only scrolls with
     // the wheel and with a drag.
     callback scroll-page(int);
+    // Scroll the sidebar list by that many lines: +1 up, -1 down.
+    callback scroll-side(int);
 }
 
 // A number with a minus and a plus button.
@@ -418,7 +468,7 @@ component PickGrid inherits Rectangle {
     in property <int> selected: 0;
     callback picked(int);
 
-    property <int> cols: 3;
+    in property <int> cols: 3;
     property <length> cell: 26px;
     property <length> gap: 2px;
     property <int> rows: Math.ceil(root.options.length / root.cols);
@@ -491,13 +541,16 @@ component Check inherits Rectangle {
     check-ta := TouchArea { clicked => { root.toggled(!root.checked); } }
 }
 
-// The scroll bar of a settings page. The page scrolls with the wheel and with
-// a drag, but nothing showed that more options wait below: the page just
-// stopped. This bar shows how much is left, with an arrow at each end.
+// The scroll bar of a settings page or the sidebar list. The view scrolls
+// with the wheel and with a drag, but nothing showed that more options wait
+// below: the view just stopped. This bar shows how much is left, with an
+// arrow at each end. The caller binds viewport-y and dragging two-way to the
+// scroll place and drag flag of the view.
 component PageScroll inherits Rectangle {
     in property <length> content-height: 0px;
     in property <length> page-height: 0px;
-    in property <length> viewport-y: 0px;
+    in-out property <length> viewport-y: 0px;
+    in-out property <bool> dragging: false;
     callback scroll-lines(int);
 
     width: 12px;
@@ -516,7 +569,7 @@ component PageScroll inherits Rectangle {
         let top = Math.min(travel, Math.max(0px, y - grab));
         let target = -(top / travel) * root.spare;
         if (Math.abs(target - root.viewport-y) > 0.5px) {
-            SettingsState.page-scroll-y = target;
+            root.viewport-y = target;
         }
     }
 
@@ -582,7 +635,7 @@ component PageScroll inherits Rectangle {
 
         pointer-event(event) => {
             if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
-                SettingsState.page-scroll-drag = true;
+                root.dragging = true;
                 let y = self.mouse-y;
                 let thumb-top = root.thumb-y - root.arrow;
                 if (y >= thumb-top && y <= thumb-top + root.thumb-h) {
@@ -593,7 +646,7 @@ component PageScroll inherits Rectangle {
                 }
             }
             if (event.kind == PointerEventKind.up) {
-                SettingsState.page-scroll-drag = false;
+                root.dragging = false;
             }
         }
         moved => {
@@ -993,6 +1046,8 @@ component PageTitle inherits Text {
 component SideRow inherits Rectangle {
     in property <string> label;
     in property <bool> selected;
+    // True for a subcategory row, such as Custom under Title bars.
+    in property <bool> child: false;
     callback clicked();
 
     height: 26px;
@@ -1000,8 +1055,8 @@ component SideRow inherits Rectangle {
     background: root.selected ? PopupTheme.hover : (row-ta.has-hover ? PopupTheme.faint : transparent);
 
     Text {
-        x: 8px;
-        width: parent.width - 16px;
+        x: root.child ? 20px : 8px;
+        width: parent.width - (root.child ? 28px : 16px);
         height: 100%;
         text: root.label;
         color: PopupTheme.text;
@@ -1154,6 +1209,289 @@ component SettingRow inherits Rectangle {
     @children
 }
 
+// A button glyph drawn with the same shapes as the custom title bar skin:
+// flat lines, thick bold lines, Windows 9x boxes, or triangles.
+component PreviewGlyph inherits Rectangle {
+    // 0 minimize, 1 maximize (or restore), 2 close.
+    in property <int> kind: 0;
+    // 0 lines, 1 bold, 2 classic, 3 triangles.
+    in property <int> style: 0;
+    in property <color> ink: #ffffff;
+
+    width: 12px;
+    height: 12px;
+    background: transparent;
+
+    property <bool> bold: root.style == 1;
+    property <bool> classic: root.style == 2;
+    property <bool> flat-shape: root.style == 0 || root.style == 1;
+    property <length> t: root.bold || root.classic ? 2px : 1px;
+    // The box or stroke size of the flat shapes: 10 px thin, 8 px bold.
+    property <length> g: root.bold ? 8px : 10px;
+    property <length> l: 6px - root.g / 2;
+    property <length> rr: 6px + root.g / 2;
+
+    // Minimize.
+    if root.kind == 0 : Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: transparent;
+        if root.flat-shape : Rectangle {
+            x: root.l + root.t;
+            y: 5px;
+            width: root.g - root.t * 2;
+            height: root.t;
+            background: root.ink;
+        }
+        if root.classic : Rectangle {
+            x: root.l;
+            y: root.rr - 4px;
+            width: root.g;
+            height: 4px;
+            background: root.ink;
+        }
+        if root.style == 3 : Text {
+            width: 100%;
+            height: 100%;
+            text: "▼";
+            color: root.ink;
+            font-size: 9px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    // Maximize.
+    if root.kind == 1 : Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: transparent;
+        if root.flat-shape : Rectangle {
+            x: root.l;
+            y: root.l;
+            width: root.g;
+            height: root.g;
+            border-width: root.t;
+            border-color: root.ink;
+            background: transparent;
+        }
+        if root.classic : Rectangle {
+            x: root.l;
+            y: root.l;
+            width: root.g;
+            height: root.g;
+            border-width: 2px;
+            border-color: root.ink;
+            background: transparent;
+        }
+        if root.classic : Rectangle {
+            x: root.l;
+            y: root.l;
+            width: root.g;
+            height: 4px;
+            background: root.ink;
+        }
+        if root.style == 3 : Text {
+            width: 100%;
+            height: 100%;
+            text: "▲";
+            color: root.ink;
+            font-size: 9px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    // Close: a cross in the chosen stroke weight. The multiplication sign
+    // is in every font, so it always draws in the preview.
+    if root.kind == 2 : Text {
+        width: 100%;
+        height: 100%;
+        text: "×";
+        color: root.ink;
+        font-size: 14px;
+        font-weight: root.style == 0 ? 400 : 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// One button in the Custom title bar preview: its fill and its glyph. A stop
+// light is a round button in its own color instead of a box.
+component PreviewButton inherits Rectangle {
+    in property <int> kind: 0;
+    in property <int> style: 0;
+    // 0 box, 1 stop light.
+    in property <int> mode: 0;
+    in property <bool> show-bg: true;
+    in property <color> tone: transparent;
+    in property <color> light: transparent;
+    in property <color> ink: #ffffff;
+
+    property <length> dot: Math.min(12px, Math.max(8px, self.height - 12px));
+
+    // The box behind the glyph, unless boxes are off or the button is a light.
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        background: root.mode == 0 && root.show-bg ? root.tone : transparent;
+    }
+    if root.mode == 1 : Rectangle {
+        x: (parent.width - root.dot) / 2;
+        y: (parent.height - root.dot) / 2;
+        width: root.dot;
+        height: root.dot;
+        border-radius: root.dot / 2;
+        background: root.light;
+    }
+
+    PreviewGlyph {
+        x: (parent.width - 12px) / 2;
+        y: (parent.height - 12px) / 2;
+        kind: root.kind;
+        style: root.style;
+        ink: root.mode == 1 ? root.light.mix(#000000, 0.62) : root.ink;
+    }
+}
+
+// A picture of the Custom title bar: the frame, the caption or tab with its
+// gradient, the title in the chosen font, and the buttons with their chosen
+// order, side, style and colors.
+component TitleBarPreview inherits Rectangle {
+    height: 128px;
+    border-radius: 4px;
+    background: PopupTheme.faint;
+    property <int> thick: Math.max(1, SettingsState.titlebar-thickness);
+    property <int> glyphs: SettingsState.titlebar-glyphs;
+    property <int> order: SettingsState.titlebar-button-order;
+    property <length> win-x: 16px;
+    property <length> win-y: 14px;
+    property <length> win-w: self.width - 32px;
+    property <length> win-h: 100px;
+    property <length> bar-h: SettingsState.titlebar-height * 1px;
+    property <bool> tabbed: SettingsState.titlebar-tab != 0;
+    property <length> tab-w: Math.min(root.win-w, 260px);
+    property <length> cap-x: SettingsState.titlebar-tab == 2 ? root.win-x + root.win-w - root.tab-w : root.win-x;
+    property <length> cap-w: root.tabbed ? root.tab-w : root.win-w;
+    property <length> btn-w: 132px;
+    property <length> btn-x: SettingsState.titlebar-button-side == 1 ? root.cap-x : root.cap-x + root.cap-w - root.btn-w;
+    property <length> btn-y: root.tabbed ? root.win-y : root.win-y + root.thick * 1px;
+    property <length> btn-h: root.tabbed ? root.bar-h : root.bar-h - root.thick * 2px;
+    property <length> text-x: SettingsState.titlebar-button-side == 1 ? root.btn-x + root.btn-w + 4px : root.cap-x + 10px;
+    property <length> text-right: SettingsState.titlebar-button-side == 1 ? root.cap-x + root.cap-w - 6px : root.btn-x - 4px;
+    property <length> text-w: Math.max(0px, root.text-right - root.text-x);
+    // The place of each button, left to right, for the six button orders.
+    property <int> min-slot: root.order == 2 || root.order == 4 ? 1 : (root.order == 3 || root.order == 5 ? 2 : 0);
+    property <int> max-slot: root.order == 2 || root.order == 3 ? 0 : (root.order == 1 || root.order == 4 ? 2 : 1);
+    property <int> close-slot: root.order == 1 || root.order == 3 ? 1 : (root.order == 4 || root.order == 5 ? 0 : 2);
+
+    // The window body, below the caption (or below the tab row).
+    Rectangle {
+        x: root.win-x;
+        y: root.tabbed ? root.win-y + root.bar-h : root.win-y;
+        width: root.win-w;
+        height: root.win-h - (root.tabbed ? root.bar-h : 0px);
+        background: SettingsState.titlebar-caption;
+        border-width: root.thick * 1px;
+        border-color: SettingsState.titlebar-border;
+    }
+    // The window's content below the caption.
+    Rectangle {
+        x: root.win-x + root.thick * 1px;
+        y: root.win-y + (root.thick + SettingsState.titlebar-height) * 1px;
+        width: root.win-w - 2 * root.thick * 1px;
+        height: root.win-h - (root.thick * 2 + SettingsState.titlebar-height) * 1px;
+        background: #e8eaed;
+    }
+    // The caption, or the tab when a tab is picked: solid or a gradient.
+    Rectangle {
+        x: root.cap-x;
+        y: root.win-y;
+        width: root.cap-w;
+        height: root.bar-h;
+        background: SettingsState.titlebar-gradient == 1
+            ? @linear-gradient(90deg, SettingsState.titlebar-caption 0%, SettingsState.titlebar-caption-end 100%)
+            : (SettingsState.titlebar-gradient == 2
+                ? @linear-gradient(180deg, SettingsState.titlebar-caption 0%, SettingsState.titlebar-caption-end 100%)
+                : SettingsState.titlebar-caption);
+    }
+    // The frame around the whole window, or around the tab when there is one.
+    if !root.tabbed : Rectangle {
+        x: root.win-x;
+        y: root.win-y;
+        width: root.win-w;
+        height: root.win-h;
+        border-width: root.thick * 1px;
+        border-color: SettingsState.titlebar-border;
+        background: transparent;
+    }
+    if root.tabbed : Rectangle {
+        x: root.cap-x;
+        y: root.win-y;
+        width: root.cap-w;
+        height: root.bar-h;
+        border-width: root.thick * 1px;
+        border-color: SettingsState.titlebar-border;
+        background: transparent;
+    }
+
+    Text {
+        x: root.text-x;
+        y: root.btn-y;
+        width: root.text-w;
+        height: root.btn-h;
+        text: "Window title";
+        color: SettingsState.titlebar-text;
+        font-size: Math.max(8px, ((SettingsState.titlebar-height * 46) / 100) * 1px);
+        font-family: SettingsState.titlebar-font == 1 ? "Arial" : (SettingsState.titlebar-font == 2 ? "Tahoma" : (SettingsState.titlebar-font == 3 ? "Verdana" : "Segoe UI"));
+        font-weight: SettingsState.titlebar-bold ? 700 : 400;
+        horizontal-alignment: SettingsState.titlebar-title-align == 1 ? TextHorizontalAlignment.center : TextHorizontalAlignment.left;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    // The three buttons, in the chosen order, on the chosen side.
+    PreviewButton {
+        x: root.btn-x + root.min-slot * 44px;
+        y: root.btn-y;
+        width: 44px;
+        height: root.btn-h;
+        kind: 0;
+        style: root.glyphs;
+        mode: SettingsState.titlebar-button-style;
+        show-bg: SettingsState.titlebar-button-bg;
+        tone: SettingsState.titlebar-button;
+        light: SettingsState.titlebar-light-min;
+        ink: SettingsState.titlebar-glyph;
+    }
+    PreviewButton {
+        x: root.btn-x + root.max-slot * 44px;
+        y: root.btn-y;
+        width: 44px;
+        height: root.btn-h;
+        kind: 1;
+        style: root.glyphs;
+        mode: SettingsState.titlebar-button-style;
+        show-bg: SettingsState.titlebar-button-bg;
+        tone: SettingsState.titlebar-button;
+        light: SettingsState.titlebar-light-max;
+        ink: SettingsState.titlebar-glyph;
+    }
+    PreviewButton {
+        x: root.btn-x + root.close-slot * 44px;
+        y: root.btn-y;
+        width: 44px;
+        height: root.btn-h;
+        kind: 2;
+        style: root.glyphs;
+        mode: SettingsState.titlebar-button-style;
+        show-bg: SettingsState.titlebar-button-bg;
+        tone: SettingsState.titlebar-close;
+        light: SettingsState.titlebar-light-close;
+        ink: SettingsState.titlebar-close-glyph;
+    }
+}
+
 export component SettingsWindow inherits Window {
     width: WindowSizes.settings-w;
     height: WindowSizes.settings-h;
@@ -1167,7 +1505,9 @@ export component SettingsWindow inherits Window {
     changed shown-search => { SettingsState.page-scroll-y = 0px; SettingsState.page-scroll-drag = false; SettingsState.unhover-module(-1); }
 
     // The sidebar: the program's own options, the bars, then the modules of the
-    // bar. A row picks the page.
+    // bar. A row picks the page. The search box stays at the top; the list
+    // below scrolls with the wheel and with its bar when it is taller than
+    // the window.
     Rectangle {
         x: 0px;
         y: 0px;
@@ -1175,175 +1515,213 @@ export component SettingsWindow inherits Window {
         height: parent.height;
         background: PopupTheme.faint;
 
-        VerticalLayout {
-            padding: 10px;
-            spacing: 2px;
-            alignment: start;
-
-            // Search box: find an option by its name.
-            Rectangle {
-                height: 26px;
-                width: 100%;
-                border-radius: 4px;
-                background: PopupTheme.faint;
-                if SettingsState.search-text == "" : Text {
-                    x: 7px;
-                    y: 0px;
-                    width: parent.width - 14px;
+        // Search box: find an option by its name.
+        Rectangle {
+            x: 10px;
+            y: 10px;
+            width: parent.width - 20px;
+            height: 26px;
+            border-radius: 4px;
+            background: PopupTheme.faint;
+            if SettingsState.search-text == "" : Text {
+                x: 7px;
+                y: 0px;
+                width: parent.width - 14px;
+                height: 100%;
+                text: "Search options";
+                color: PopupTheme.dim;
+                font-size: 11px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            settings-search := TextInput {
+                x: 7px;
+                y: 4px;
+                width: SettingsState.search-text == "" ? parent.width - 14px : parent.width - 30px;
+                height: 18px;
+                text <=> SettingsState.search-text;
+                color: PopupTheme.text;
+                font-size: 11px;
+                single-line: true;
+                edited() => { SettingsState.search-changed(self.text); }
+            }
+            if SettingsState.search-text != "" : Rectangle {
+                x: parent.width - 24px;
+                y: 2px;
+                width: 22px;
+                height: 22px;
+                border-radius: 3px;
+                background: clear-search.has-hover ? PopupTheme.hover : transparent;
+                Text {
+                    width: 100%;
                     height: 100%;
-                    text: "Search options";
+                    text: "×";
+                    color: clear-search.has-hover ? PopupTheme.text : PopupTheme.dim;
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                clear-search := TouchArea {
+                    clicked => {
+                        SettingsState.search-text = "";
+                        SettingsState.search-changed("");
+                        settings-search.focus();
+                    }
+                }
+            }
+        }
+
+        side-view := Flickable {
+            x: 0px;
+            y: 40px;
+            width: parent.width;
+            height: parent.height - 40px;
+            content-y <=> SettingsState.side-scroll-y;
+            interactive: false;
+            content-width: self.width;
+            content-height: side-list.preferred-height + 10px;
+
+            side-list := VerticalLayout {
+                padding-left: 10px;
+                padding-right: 16px;
+                padding-top: 4px;
+                padding-bottom: 10px;
+                spacing: 2px;
+                alignment: start;
+
+                Text {
+                    text: "Program";
+                    height: 20px;
                     color: PopupTheme.dim;
                     font-size: 11px;
                     vertical-alignment: center;
-                    overflow: elide;
                 }
-                settings-search := TextInput {
-                    x: 7px;
-                    y: 4px;
-                    width: SettingsState.search-text == "" ? parent.width - 14px : parent.width - 30px;
-                    height: 18px;
-                    text <=> SettingsState.search-text;
-                    color: PopupTheme.text;
+                SideRow {
+                    label: "Options";
+                    selected: SettingsState.page == 0;
+                    clicked => { SettingsState.page = 0; SettingsState.search-text = ""; SettingsState.search-changed(""); SettingsState.refresh-lists(); }
+                }
+                SideRow {
+                    label: "About";
+                    selected: SettingsState.page == 6;
+                    clicked => { SettingsState.page = 6; SettingsState.search-text = ""; SettingsState.search-changed(""); SettingsState.refresh-lists(); }
+                }
+                Text {
+                    text: "Customization";
+                    height: 20px;
+                    color: PopupTheme.dim;
                     font-size: 11px;
-                    single-line: true;
-                    edited() => { SettingsState.search-changed(self.text); }
+                    vertical-alignment: center;
                 }
-                if SettingsState.search-text != "" : Rectangle {
-                    x: parent.width - 24px;
-                    y: 2px;
-                    width: 22px;
-                    height: 22px;
-                    border-radius: 3px;
-                    background: clear-search.has-hover ? PopupTheme.hover : transparent;
-                    Text {
-                        width: 100%;
-                        height: 100%;
-                        text: "×";
-                        color: clear-search.has-hover ? PopupTheme.text : PopupTheme.dim;
-                        font-size: 13px;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
+                SideRow {
+                    label: "Title bars";
+                    selected: SettingsState.page == 3;
+                    clicked => { SettingsState.page = 3; SettingsState.search-text = ""; SettingsState.search-changed(""); SettingsState.refresh-lists(); }
+                }
+                // The editor of the Custom title bar shows under Title bars
+                // while a custom title bar is in use.
+                if SettingsState.titlebar-skin == 18 : SideRow {
+                    label: "Custom";
+                    child: true;
+                    selected: SettingsState.page == 7;
+                    clicked => { SettingsState.page = 7; SettingsState.search-text = ""; SettingsState.search-changed(""); SettingsState.refresh-lists(); }
+                }
+                SideRow {
+                    label: "Layouts";
+                    selected: SettingsState.page == 2;
+                    clicked => { SettingsState.page = 2; SettingsState.search-text = ""; SettingsState.search-changed(""); SettingsState.refresh-lists(); }
+                }
+                SideRow {
+                    label: "Mouse cursors";
+                    selected: SettingsState.page == 4;
+                    clicked => { SettingsState.page = 4; SettingsState.search-text = ""; SettingsState.search-changed(""); SettingsState.refresh-lists(); SettingsState.refresh-cursors(); }
+                }
+                SideRow {
+                    label: "Wallpaper";
+                    selected: SettingsState.page == 5;
+                    clicked => { SettingsState.page = 5; SettingsState.search-text = ""; SettingsState.search-changed(""); SettingsState.refresh-lists(); }
+                }
+                Text {
+                    text: "Bars";
+                    height: 26px;
+                    color: PopupTheme.dim;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+                for name[i] in SettingsState.bar-names : SideRow {
+                    label: SettingsState.bar-names[i];
+                    selected: SettingsState.bar == i && SettingsState.page == 1;
+                    clicked => {
+                        SettingsState.select-bar(i);
+                        SettingsState.page = 1;
+                        SettingsState.search-text = "";
+                        SettingsState.search-changed("");
+                        SettingsState.refresh-lists();
                     }
-                    clear-search := TouchArea {
-                        clicked => {
-                            SettingsState.search-text = "";
-                            SettingsState.search-changed("");
-                            settings-search.focus();
-                        }
-                    }
                 }
-            }
-
-            Text {
-                text: "Program";
-                height: 20px;
-                color: PopupTheme.dim;
-                font-size: 11px;
-                vertical-alignment: center;
-            }
-            SideRow {
-                label: "Options";
-                selected: SettingsState.page == 0;
-                clicked => { SettingsState.page = 0; SettingsState.search-text = ""; SettingsState.search-changed(""); SettingsState.refresh-lists(); }
-            }
-            SideRow {
-                label: "About";
-                selected: SettingsState.page == 6;
-                clicked => { SettingsState.page = 6; SettingsState.search-text = ""; SettingsState.search-changed(""); SettingsState.refresh-lists(); }
-            }
-            Text {
-                text: "Customization";
-                height: 20px;
-                color: PopupTheme.dim;
-                font-size: 11px;
-                vertical-alignment: center;
-            }
-            SideRow {
-                label: "Title bars";
-                selected: SettingsState.page == 3;
-                clicked => { SettingsState.page = 3; SettingsState.search-text = ""; SettingsState.search-changed(""); SettingsState.refresh-lists(); }
-            }
-            SideRow {
-                label: "Layouts";
-                selected: SettingsState.page == 2;
-                clicked => { SettingsState.page = 2; SettingsState.search-text = ""; SettingsState.search-changed(""); SettingsState.refresh-lists(); }
-            }
-            SideRow {
-                label: "Mouse cursors";
-                selected: SettingsState.page == 4;
-                clicked => { SettingsState.page = 4; SettingsState.search-text = ""; SettingsState.search-changed(""); SettingsState.refresh-lists(); SettingsState.refresh-cursors(); }
-            }
-            SideRow {
-                label: "Wallpaper";
-                selected: SettingsState.page == 5;
-                clicked => { SettingsState.page = 5; SettingsState.search-text = ""; SettingsState.search-changed(""); SettingsState.refresh-lists(); }
-            }
-            Text {
-                text: "Bars";
-                height: 26px;
-                color: PopupTheme.dim;
-                font-size: 11px;
-                vertical-alignment: center;
-            }
-            for name[i] in SettingsState.bar-names : SideRow {
-                label: SettingsState.bar-names[i];
-                selected: SettingsState.bar == i && SettingsState.page == 1;
-                clicked => {
-                    SettingsState.select-bar(i);
-                    SettingsState.page = 1;
-                    SettingsState.search-text = "";
-                    SettingsState.search-changed("");
-                    SettingsState.refresh-lists();
-                }
-            }
-            // One button across the sidebar. Removing a bar is on the bar's
-            // own page: a Remove button here took whichever bar was chosen,
-            // and the chosen bar is easy to lose track of.
-            Rectangle {
-                height: 24px;
-                width: 100%;
-
+                // One button across the sidebar. Removing a bar is on the bar's
+                // own page: a Remove button here took whichever bar was chosen,
+                // and the chosen bar is easy to lose track of.
                 Rectangle {
-                    x: 0px;
-                    y: 1px;
-                    width: parent.width;
-                    height: 22px;
-                    border-radius: 4px;
-                    background: add-bar.has-hover ? PopupTheme.hover : PopupTheme.faint;
+                    height: 24px;
+                    width: 100%;
 
-                    Text {
-                        width: 100%;
-                        height: 100%;
-                        text: "Add bar";
-                        color: PopupTheme.text;
-                        font-size: 10px;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
+                    Rectangle {
+                        x: 0px;
+                        y: 1px;
+                        width: parent.width;
+                        height: 22px;
+                        border-radius: 4px;
+                        background: add-bar.has-hover ? PopupTheme.hover : PopupTheme.faint;
+
+                        Text {
+                            width: 100%;
+                            height: 100%;
+                            text: "Add bar";
+                            color: PopupTheme.text;
+                            font-size: 10px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+
+                        add-bar := TouchArea { clicked => { SettingsState.add-bar(); } }
                     }
-
-                    add-bar := TouchArea { clicked => { SettingsState.add-bar(); } }
+                }
+                if SettingsState.bar-note != "" : Text {
+                    height: 60px;
+                    text: SettingsState.bar-note;
+                    color: PopupTheme.dim;
+                    font-size: 10px;
+                    wrap: word-wrap;
+                    vertical-alignment: top;
+                }
+                Text {
+                    text: "Modules";
+                    height: 26px;
+                    color: PopupTheme.dim;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+                for kind[i] in SettingsState.module-kinds : SideRow {
+                    label: SettingsState.modules[i];
+                    selected: SettingsState.page == i + 8 && SettingsState.page >= 8;
+                    clicked => { SettingsState.page = i + 8; SettingsState.search-text = ""; SettingsState.search-changed(""); SettingsState.refresh-lists(); }
                 }
             }
-            if SettingsState.bar-note != "" : Text {
-                height: 60px;
-                text: SettingsState.bar-note;
-                color: PopupTheme.dim;
-                font-size: 10px;
-                wrap: word-wrap;
-                vertical-alignment: top;
-            }
-            Text {
-                text: "Modules";
-                height: 26px;
-                color: PopupTheme.dim;
-                font-size: 11px;
-                vertical-alignment: center;
-            }
-            for kind[i] in SettingsState.module-kinds : SideRow {
-                label: SettingsState.modules[i];
-                selected: SettingsState.page == i + 7 && SettingsState.page >= 7;
-                clicked => { SettingsState.page = i + 7; SettingsState.search-text = ""; SettingsState.search-changed(""); SettingsState.refresh-lists(); }
-            }
+        }
+
+        // The sidebar scroll bar: the list below the search box rolls with the
+        // wheel, its arrows and a drag of its thumb.
+        if side-view.content-height > side-view.height : PageScroll {
+            x: parent.width - 12px;
+            y: 40px;
+            width: 12px;
+            height: parent.height - 40px;
+            content-height: side-view.content-height;
+            page-height: side-view.height;
+            viewport-y <=> SettingsState.side-scroll-y;
+            dragging <=> SettingsState.side-scroll-drag;
+            scroll-lines(lines) => { SettingsState.scroll-side(lines); }
         }
     }
 
@@ -1443,7 +1821,8 @@ export component SettingsWindow inherits Window {
         height: parent.height;
         content-height: program-view.content-height;
         page-height: program-view.height;
-        viewport-y: program-view.content-y;
+        viewport-y <=> SettingsState.page-scroll-y;
+        dragging <=> SettingsState.page-scroll-drag;
         scroll-lines(lines) => { SettingsState.scroll-page(lines); }
     }
     }
@@ -1488,15 +1867,13 @@ export component SettingsWindow inherits Window {
         }
 
         Text {
-            text: "When on, the bar redraws the title bar and borders of other windows in an old style. The switch and the skin are saved with each layout. Games with anti-cheat software, the desktop, UWP apps and programs that draw their own title bar are always left alone. The hook DLL officiumsera_hook.dll must sit beside the bar program.";
+            text: "When on, the bar redraws the title bar and borders of other windows in an old style. The switch, the skin and the Custom look are saved with each layout. Games with anti-cheat software, the desktop, UWP apps and programs that draw their own title bar are always left alone. The hook DLL officiumsera_hook.dll must sit beside the bar program.";
             color: PopupTheme.dim;
             font-size: 11px;
             wrap: word-wrap;
         }
 
-        SettingRow {
-            label: "Title bar skin";
-        }
+        SubTitle { text: "Built-in title bars"; }
 
         Rectangle {
             height: Math.max(1, Math.ceil(SettingsState.titlebar-skins.length / 3)) * 32px - 4px;
@@ -1510,6 +1887,39 @@ export component SettingsWindow inherits Window {
                 text: name;
                 selected: SettingsState.titlebar-skin == i;
                 hit() => { SettingsState.choose("titlebar.skin", i); }
+            }
+        }
+
+        SubTitle { text: "Custom title bars"; }
+
+        Text {
+            text: "Pick Custom to make your own title bar. Set it up on the Custom page under Title bars in the side bar, and save it under a name there. Saved title bars show here; a click uses one, and a saved layout brings back the look it was saved with.";
+            color: PopupTheme.dim;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+
+        Rectangle {
+            height: Math.max(1, Math.ceil((SettingsState.titlebar-setups.length + 1) / 3)) * 32px - 4px;
+            width: 100%;
+
+            ChoiceButton {
+                x: 0px;
+                y: 0px;
+                width: (parent.width - 8px) / 3;
+                height: 28px;
+                text: "Custom";
+                selected: SettingsState.titlebar-skin == 18;
+                hit() => { SettingsState.choose("titlebar.skin", 18); }
+            }
+            for name[i] in SettingsState.titlebar-setups : ChoiceButton {
+                x: Math.mod(i + 1, 3) * ((parent.width - 8px) / 3 + 4px);
+                y: Math.floor((i + 1) / 3) * 32px;
+                width: (parent.width - 8px) / 3;
+                height: 28px;
+                text: name;
+                selected: false;
+                hit() => { SettingsState.use-titlebar-setup(i); }
             }
         }
 
@@ -1573,7 +1983,471 @@ export component SettingsWindow inherits Window {
         height: parent.height;
         content-height: titlebar-view.content-height;
         page-height: titlebar-view.height;
-        viewport-y: titlebar-view.content-y;
+        viewport-y <=> SettingsState.page-scroll-y;
+        dragging <=> SettingsState.page-scroll-drag;
+        scroll-lines(lines) => { SettingsState.scroll-page(lines); }
+    }
+    }
+
+    // The Custom title bar: the preview, saving the look under a name, and
+    // every setting the Custom skin uses.
+    if SettingsState.page == 7 && SettingsState.search-text == "" : Rectangle {
+        x: 150px;
+        y: 0px;
+        width: parent.width - 150px;
+        height: parent.height;
+        background: transparent;
+
+    // The title and the preview stay in place; only the options below scroll.
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: 180px;
+        background: PopupTheme.background;
+
+        VerticalLayout {
+            padding: 12px;
+            spacing: 2px;
+            alignment: start;
+
+            PageTitle { text: "Custom title bar"; }
+
+            TitleBarPreview { }
+        }
+    }
+
+    custom-view := Flickable {
+        content-y <=> SettingsState.page-scroll-y;
+        x: 0px;
+        y: 180px;
+        width: parent.width;
+        height: parent.height - 180px;
+        interactive: false;
+        content-width: self.width;
+        content-height: custom-page.preferred-height + 16px;
+
+    custom-page := VerticalLayout {
+        padding: 12px;
+        spacing: 2px;
+        alignment: start;
+
+        SubTitle { text: "Saved title bars"; }
+
+        SettingRow {
+            label: "Save as";
+            Rectangle {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                height: 26px;
+                border-radius: 4px;
+                background: PopupTheme.faint;
+
+                TextInput {
+                    x: 8px;
+                    y: 4px;
+                    width: parent.width - 16px;
+                    height: 18px;
+                    text <=> SettingsState.titlebar-setup-name;
+                    color: PopupTheme.text;
+                    font-size: 13px;
+                    single-line: true;
+                    accepted() => { SettingsState.save-titlebar-setup(self.text); }
+                }
+            }
+        }
+
+        Text {
+            text: "Type a name above and press Enter to save the Custom look as it is now. A saved title bar with the same name is replaced. Saved title bars show on the Title bars page, and a click there uses one.";
+            color: PopupTheme.dim;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+
+        if SettingsState.titlebar-setups.length > 0 : VerticalLayout {
+            height: SettingsState.titlebar-setups.length * 24px + 2px;
+            alignment: start;
+            spacing: 0px;
+
+            for name[i] in SettingsState.titlebar-setups : ListRow {
+                label: name;
+                action: "Use";
+                action2: "Remove";
+                hit() => { SettingsState.use-titlebar-setup(i); }
+                hit2() => { SettingsState.remove-titlebar-setup(i); }
+            }
+        }
+
+        Text {
+            text: "The Custom skin redraws other windows with your own colors, caption height, border, title font and button glyphs. The look is saved with each layout, so a loaded layout brings its own Custom title bar back.";
+            color: PopupTheme.dim;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+
+        if SettingsState.titlebar-skin != 18 : Text {
+            text: "The Custom skin is not chosen now. Changes here apply when you pick Custom or a saved title bar on the Title bars page.";
+            color: PopupTheme.dim;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+
+        SubTitle { text: "Title"; }
+
+        SettingRow {
+            label: "Title align";
+            Pick {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                options: ["Left", "Centered"];
+                selected: SettingsState.titlebar-title-align;
+                picked(v) => { SettingsState.choose("titlebar.title_align", v); }
+            }
+        }
+        SettingRow {
+            label: "Title font";
+            Pick {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                options: SettingsState.titlebar-fonts;
+                selected: SettingsState.titlebar-font;
+                picked(i) => { SettingsState.choose("titlebar.font", i); }
+            }
+        }
+        SettingRow {
+            label: "Bold title";
+            Check {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                text: "Bold";
+                checked: SettingsState.titlebar-bold;
+                toggled(v) => { SettingsState.choose("titlebar.bold", v ? 1 : 0); }
+            }
+        }
+        SettingRow {
+            label: "Title color";
+            Swatch {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                height: 26px;
+                value: SettingsState.titlebar-text;
+                key: "titlebar.text";
+            }
+        }
+        SettingRow {
+            label: "Title (inactive)";
+            Swatch {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                height: 26px;
+                value: SettingsState.titlebar-text-inactive;
+                key: "titlebar.text_inactive";
+            }
+        }
+
+        SubTitle { text: "Title bar and shape"; }
+
+        SettingRow {
+            label: "Title bar color";
+            Swatch {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                height: 26px;
+                value: SettingsState.titlebar-caption;
+                key: "titlebar.caption";
+            }
+        }
+        SettingRow {
+            label: "Title bar (inactive)";
+            Swatch {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                height: 26px;
+                value: SettingsState.titlebar-caption-inactive;
+                key: "titlebar.caption_inactive";
+            }
+        }
+        SettingRow {
+            label: "Gradient";
+            Pick {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                options: ["Solid color", "Left to right", "Top to bottom"];
+                selected: SettingsState.titlebar-gradient;
+                picked(v) => { SettingsState.choose("titlebar.gradient", v); }
+            }
+        }
+        if SettingsState.titlebar-gradient != 0 : SettingRow {
+            label: "Gradient end";
+            Swatch {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                height: 26px;
+                value: SettingsState.titlebar-caption-end;
+                key: "titlebar.caption_end";
+            }
+        }
+        if SettingsState.titlebar-gradient != 0 : SettingRow {
+            label: "End (inactive)";
+            Swatch {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                height: 26px;
+                value: SettingsState.titlebar-caption-end-inactive;
+                key: "titlebar.caption_end_inactive";
+            }
+        }
+        Text {
+            text: "Solid color fills the title bar with the title bar color. Left to right starts with the title bar color at the left edge and ends with the gradient end color at the right edge. Top to bottom starts at the top edge and ends at the bottom edge. The preview above shows the active colors; inactive colors apply to windows without the focus.";
+            color: PopupTheme.dim;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+        SettingRow {
+            label: "Border color";
+            Swatch {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                height: 26px;
+                value: SettingsState.titlebar-border;
+                key: "titlebar.border";
+            }
+        }
+        SettingRow {
+            label: "Caption height";
+            Stepper {
+                x: 150px;
+                width: 250px;
+                y: 1px;
+                value: SettingsState.titlebar-height;
+                minus => { SettingsState.step("titlebar.height", -1); }
+                plus => { SettingsState.step("titlebar.height", 1); }
+            }
+        }
+        SettingRow {
+            label: "Border thickness";
+            Stepper {
+                x: 150px;
+                width: 250px;
+                y: 1px;
+                value: SettingsState.titlebar-thickness;
+                minus => { SettingsState.step("titlebar.thickness", -1); }
+                plus => { SettingsState.step("titlebar.thickness", 1); }
+            }
+        }
+        SettingRow {
+            label: "Tab shape";
+            Pick {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                options: ["Full width", "Tab on left", "Tab on right"];
+                selected: SettingsState.titlebar-tab;
+                picked(v) => { SettingsState.choose("titlebar.tab", v); }
+            }
+        }
+        Text {
+            text: "A tab keeps only the caption part beside the title; the rest of the top strip shows the desktop, as the BeOS title bar does. The caption height stays between 18 and 48, and the border thickness between 1 and 4.";
+            color: PopupTheme.dim;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+
+        SubTitle { text: "Buttons"; }
+
+        SettingRow {
+            label: "Button side";
+            Pick {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                options: ["Right side", "Left side"];
+                selected: SettingsState.titlebar-button-side;
+                picked(v) => { SettingsState.choose("titlebar.button_side", v); }
+            }
+        }
+
+        Text {
+            text: "Button order";
+            height: 22px;
+            color: PopupTheme.dim;
+            font-size: 13px;
+            vertical-alignment: center;
+        }
+        Rectangle {
+            height: 3 * 32px - 4px;
+            width: 100%;
+
+            for label[i] in SettingsState.titlebar-button-orders : ChoiceButton {
+                x: Math.mod(i, 2) * ((parent.width - 4px) / 2 + 4px);
+                y: Math.floor(i / 2) * 32px;
+                width: (parent.width - 4px) / 2;
+                height: 28px;
+                text: label;
+                selected: SettingsState.titlebar-button-order == i;
+                hit() => { SettingsState.choose("titlebar.button_order", i); }
+            }
+        }
+        Text {
+            text: "The buttons show in the same order from left to right, as in the preview above.";
+            color: PopupTheme.dim;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+
+        SettingRow {
+            label: "Button style";
+            Pick {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                options: ["Box buttons", "Stop lights"];
+                selected: SettingsState.titlebar-button-style;
+                picked(v) => { SettingsState.choose("titlebar.button_style", v); }
+            }
+        }
+
+        SubTitle { text: "Button glyphs"; }
+
+        PickGrid {
+            cols: 4;
+            options: SettingsState.titlebar-glyph-styles;
+            selected: SettingsState.titlebar-glyphs;
+            picked(i) => { SettingsState.choose("titlebar.glyphs", i); }
+        }
+        Text {
+            text: "Button glyphs are the marks on the buttons. Lines: thin strokes. Bold: thick strokes. Classic: a window box and a low bar. Triangles: up and down arrows, like Slate Line.";
+            color: PopupTheme.dim;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+
+        if SettingsState.titlebar-button-style == 0 : SettingRow {
+            label: "Button backgrounds";
+            Check {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                text: "Show button boxes";
+                checked: SettingsState.titlebar-button-bg;
+                toggled(v) => { SettingsState.choose("titlebar.button_bg", v ? 1 : 0); }
+            }
+        }
+        if SettingsState.titlebar-button-style == 0 : Text {
+            text: "Clear the box to draw the glyphs directly on the title bar color. With a gradient, the color behind a button is the color halfway along the gradient.";
+            color: PopupTheme.dim;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+        if SettingsState.titlebar-button-style == 0 && SettingsState.titlebar-button-bg : SettingRow {
+            label: "Button color";
+            Swatch {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                height: 26px;
+                value: SettingsState.titlebar-button;
+                key: "titlebar.button";
+            }
+        }
+        if SettingsState.titlebar-button-style == 0 && SettingsState.titlebar-button-bg : SettingRow {
+            label: "Close button color";
+            Swatch {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                height: 26px;
+                value: SettingsState.titlebar-close;
+                key: "titlebar.close";
+            }
+        }
+        if SettingsState.titlebar-button-style == 0 : SettingRow {
+            label: "Button glyph color";
+            Swatch {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                height: 26px;
+                value: SettingsState.titlebar-glyph;
+                key: "titlebar.glyph";
+            }
+        }
+        if SettingsState.titlebar-button-style == 0 : SettingRow {
+            label: "Close glyph color";
+            Swatch {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                height: 26px;
+                value: SettingsState.titlebar-close-glyph;
+                key: "titlebar.close_glyph";
+            }
+        }
+        if SettingsState.titlebar-button-style == 1 : SettingRow {
+            label: "Minimize light";
+            Swatch {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                height: 26px;
+                value: SettingsState.titlebar-light-min;
+                key: "titlebar.light_min";
+            }
+        }
+        if SettingsState.titlebar-button-style == 1 : SettingRow {
+            label: "Maximize light";
+            Swatch {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                height: 26px;
+                value: SettingsState.titlebar-light-max;
+                key: "titlebar.light_max";
+            }
+        }
+        if SettingsState.titlebar-button-style == 1 : SettingRow {
+            label: "Close light";
+            Swatch {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                height: 26px;
+                value: SettingsState.titlebar-light-close;
+                key: "titlebar.light_close";
+            }
+        }
+        if SettingsState.titlebar-button-style == 1 : Text {
+            text: "Stop lights are round buttons with their own colors. Each glyph takes a dark shade of its light color, so the button and glyph color boxes are not used.";
+            color: PopupTheme.dim;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+    }
+    }
+
+    // A long page says so with a bar and two arrows. It starts below the
+    // fixed preview.
+    if custom-view.content-height > custom-view.height : PageScroll {
+        x: parent.width - 12px;
+        y: 180px;
+        width: 12px;
+        height: parent.height - 180px;
+        content-height: custom-view.content-height;
+        page-height: custom-view.height;
+        viewport-y <=> SettingsState.page-scroll-y;
+        dragging <=> SettingsState.page-scroll-drag;
         scroll-lines(lines) => { SettingsState.scroll-page(lines); }
     }
     }
@@ -1657,7 +2531,7 @@ export component SettingsWindow inherits Window {
         }
 
         Text {
-            text: "Type a name above and press Enter to save the whole setup: every bar, the modules on them, their looks and their wallpaper. Your pins, task order and tray lists stay as they are. Saved layouts are files in the layouts folder beside config.toml.";
+            text: "Type a name above and press Enter to save the whole setup: every bar, the modules on them, their looks, their title bar and their wallpaper. Your pins, task order and tray lists stay as they are. Saved layouts are files in the layouts folder beside config.toml.";
             color: PopupTheme.dim;
             font-size: 11px;
             wrap: word-wrap;
@@ -1721,7 +2595,8 @@ export component SettingsWindow inherits Window {
         height: parent.height;
         content-height: layout-view.content-height;
         page-height: layout-view.height;
-        viewport-y: layout-view.content-y;
+        viewport-y <=> SettingsState.page-scroll-y;
+        dragging <=> SettingsState.page-scroll-drag;
         scroll-lines(lines) => { SettingsState.scroll-page(lines); }
     }
     }
@@ -2271,7 +3146,8 @@ export component SettingsWindow inherits Window {
         height: parent.height;
         content-height: bar-view.content-height;
         page-height: bar-view.height;
-        viewport-y: bar-view.content-y;
+        viewport-y <=> SettingsState.page-scroll-y;
+        dragging <=> SettingsState.page-scroll-drag;
         scroll-lines(lines) => { SettingsState.scroll-page(lines); }
     }
     }
@@ -2352,7 +3228,8 @@ export component SettingsWindow inherits Window {
         height: parent.height;
         content-height: search-view.content-height;
         page-height: search-view.height;
-        viewport-y: search-view.content-y;
+        viewport-y <=> SettingsState.page-scroll-y;
+        dragging <=> SettingsState.page-scroll-drag;
         scroll-lines(lines) => { SettingsState.scroll-page(lines); }
     }
     }
@@ -2469,7 +3346,8 @@ export component SettingsWindow inherits Window {
         height: parent.height;
         content-height: cursor-view.content-height;
         page-height: cursor-view.height;
-        viewport-y: cursor-view.content-y;
+        viewport-y <=> SettingsState.page-scroll-y;
+        dragging <=> SettingsState.page-scroll-drag;
         scroll-lines(lines) => { SettingsState.scroll-page(lines); }
     }
     }
@@ -2852,7 +3730,8 @@ export component SettingsWindow inherits Window {
         height: parent.height;
         content-height: wallpaper-view.content-height;
         page-height: wallpaper-view.height;
-        viewport-y: wallpaper-view.content-y;
+        viewport-y <=> SettingsState.page-scroll-y;
+        dragging <=> SettingsState.page-scroll-drag;
         scroll-lines(lines) => { SettingsState.scroll-page(lines); }
     }
     }
@@ -2964,7 +3843,8 @@ export component SettingsWindow inherits Window {
         height: parent.height;
         content-height: about-view.content-height;
         page-height: about-view.height;
-        viewport-y: about-view.content-y;
+        viewport-y <=> SettingsState.page-scroll-y;
+        dragging <=> SettingsState.page-scroll-drag;
         scroll-lines(lines) => { SettingsState.scroll-page(lines); }
     }
     }
@@ -2972,7 +3852,7 @@ export component SettingsWindow inherits Window {
     // ------------------------------------------------------- module pages ----
     // One page per module in use. The sidebar picks the page; the module's own
     // options are the ones the config file holds now.
-    if SettingsState.page > 6 && SettingsState.page <= SettingsState.module-kinds.length + 6 && SettingsState.search-text == "" : Rectangle {
+    if SettingsState.page >= 8 && SettingsState.page <= SettingsState.module-kinds.length + 7 && SettingsState.search-text == "" : Rectangle {
         x: 150px;
         y: 0px;
         width: parent.width - 150px;
@@ -2997,7 +3877,7 @@ export component SettingsWindow inherits Window {
             alignment: start;
 
             PageTitle {
-                text: SettingsState.modules[SettingsState.page - 7];
+                text: SettingsState.modules[SettingsState.page - 8];
             }
 
             SettingRow {
@@ -3015,7 +3895,7 @@ export component SettingsWindow inherits Window {
             }
 
             // Clock: the face.
-            if SettingsState.module-kinds[SettingsState.page - 7] == "clock" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "clock" : SettingRow {
                 label: "Face";
                 Pick {
                     x: 150px;
@@ -3026,14 +3906,14 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("clock.format", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "clock" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "clock" : Text {
                 height: 36px;
                 text: "12h shows am/pm beside the time. 24h shows the hours from 0 to 23.";
                 color: PopupTheme.dim;
                 font-size: 11px;
                 wrap: word-wrap;
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "clock" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "clock" : SettingRow {
                 label: "Box";
                 Pick {
                     x: 150px;
@@ -3044,14 +3924,14 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("clock.sunken", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "clock" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "clock" : Text {
                 height: 30px;
                 text: "Sunken draws a pressed-in box behind the time, as the Windows 95 clock sat.";
                 color: PopupTheme.dim;
                 font-size: 11px;
                 wrap: word-wrap;
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "clock" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "clock" : SettingRow {
                 label: "Date";
                 Pick {
                     x: 150px;
@@ -3062,7 +3942,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("clock.date", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "clock" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "clock" : Text {
                 height: 30px;
                 text: "Below puts the date on a second line. Beside puts it on the same line, with a small gap.";
                 color: PopupTheme.dim;
@@ -3071,7 +3951,7 @@ export component SettingsWindow inherits Window {
             }
 
             // Launcher: how many rows the app list shows.
-            if SettingsState.module-kinds[SettingsState.page - 7] == "launcher" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "launcher" : SettingRow {
                 label: "App rows";
                 Stepper {
                     x: 150px;
@@ -3082,14 +3962,14 @@ export component SettingsWindow inherits Window {
                     plus => { SettingsState.step("launcher.max_rows", 1); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "launcher" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "launcher" : Text {
                 height: 30px;
                 text: "The open app list shows this many rows before it scrolls.";
                 color: PopupTheme.dim;
                 font-size: 11px;
                 wrap: word-wrap;
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "launcher" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "launcher" : SettingRow {
                 label: "Recent";
                 Pick {
                     x: 150px;
@@ -3100,7 +3980,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("launcher.recent", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "launcher" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "launcher" : Text {
                 height: 44px;
                 text: "Recent shows the last apps you started and your latest documents in the open list. Pins: a single dash is a separator, \"Label|command\" sets a label, and \"@Folder|Label|command;...\" makes a folder. Drag a pinned tile to move it.";
                 color: PopupTheme.dim;
@@ -3109,7 +3989,7 @@ export component SettingsWindow inherits Window {
             }
 
             // The launcher button itself: a word, a picture, an edge.
-            if SettingsState.module-kinds[SettingsState.page - 7] == "launcher" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "launcher" : SettingRow {
                 label: "Button word";
                 Rectangle {
                     x: 150px;
@@ -3133,14 +4013,14 @@ export component SettingsWindow inherits Window {
                     }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "launcher" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "launcher" : Text {
                 height: 44px;
                 text: "A word beside the icon, as \"Start\". Press Enter to save it. The button grows to fit the word. Leave it empty for an icon only.";
                 color: PopupTheme.dim;
                 font-size: 11px;
                 wrap: word-wrap;
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "launcher" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "launcher" : SettingRow {
                 label: "Icon";
                 Pick {
                     x: 150px;
@@ -3151,7 +4031,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("launcher.icon", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "launcher" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "launcher" : SettingRow {
                 label: "Circle";
                 Pick {
                     x: 150px;
@@ -3162,7 +4042,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("launcher.orb", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "launcher" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "launcher" : SettingRow {
                 label: "Background";
                 Swatch {
                     x: 150px;
@@ -3173,7 +4053,7 @@ export component SettingsWindow inherits Window {
                     key: "launcher.background";
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "launcher" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "launcher" : SettingRow {
                 label: "Button";
                 Pick {
                     x: 150px;
@@ -3184,7 +4064,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("launcher.raised", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "launcher" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "launcher" : Text {
                 height: 30px;
                 text: "Flag draws four panes that look like a small waving flag. Raised puts a light and dark edge around the button.";
                 color: PopupTheme.dim;
@@ -3194,7 +4074,7 @@ export component SettingsWindow inherits Window {
 
             // Pinned apps, the apps that can still be pinned, and the
             // categories of your own.
-            if SettingsState.module-kinds[SettingsState.page - 7] == "launcher" : VerticalLayout {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "launcher" : VerticalLayout {
                 spacing: 2px;
 
                 SubTitle { text: "Pinned apps"; }
@@ -3277,7 +4157,7 @@ export component SettingsWindow inherits Window {
 
             // The tray icons: each one can be hidden or shown.
             // The frame under the icons, like the other modules.
-            if SettingsState.module-kinds[SettingsState.page - 7] == "tray" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "tray" : SettingRow {
                 label: "Style";
                 Pick {
                     x: 150px;
@@ -3288,7 +4168,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("tray.style", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "tray" : VerticalLayout {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "tray" : VerticalLayout {
                 spacing: 2px;
 
                 Text {
@@ -3311,7 +4191,7 @@ export component SettingsWindow inherits Window {
                 }
             }
 
-            if SettingsState.module-kinds[SettingsState.page - 7] == "tasks" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "tasks" : Text {
                 height: 44px;
                 text: "The task list shows one button per open window. Right-click a button to pin its program, so it stays at the front.";
                 color: PopupTheme.dim;
@@ -3320,7 +4200,7 @@ export component SettingsWindow inherits Window {
             }
 
             // How the task buttons look.
-            if SettingsState.module-kinds[SettingsState.page - 7] == "tasks" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "tasks" : SettingRow {
                 label: "Text";
                 Pick {
                     x: 150px;
@@ -3331,7 +4211,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("tasks.text", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "tasks" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "tasks" : SettingRow {
                 label: "Preview";
                 Pick {
                     x: 150px;
@@ -3342,7 +4222,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("tasks.preview", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "tasks" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "tasks" : SettingRow {
                 label: "Quick Launch";
                 Pick {
                     x: 150px;
@@ -3353,7 +4233,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("tasks.quick_launch", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "tasks" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "tasks" : SettingRow {
                 label: "Style";
                 Pick {
                     x: 150px;
@@ -3364,7 +4244,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("tasks.style", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "tasks" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "tasks" : SettingRow {
                 label: "Spacing";
                 Stepper {
                     x: 150px;
@@ -3375,7 +4255,7 @@ export component SettingsWindow inherits Window {
                     plus => { SettingsState.step("tasks.spacing", 2); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "tasks" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "tasks" : SettingRow {
                 label: "Center icons";
                 Pick {
                     x: 150px;
@@ -3388,7 +4268,7 @@ export component SettingsWindow inherits Window {
             }
 
             // The task buttons pinned to the front of the list.
-            if SettingsState.module-kinds[SettingsState.page - 7] == "tasks" : VerticalLayout {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "tasks" : VerticalLayout {
                 spacing: 2px;
 
                 SubTitle { text: "Pinned task buttons"; }
@@ -3406,7 +4286,7 @@ export component SettingsWindow inherits Window {
                 }
             }
 
-            if SettingsState.module-kinds[SettingsState.page - 7] == "desktops" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "desktops" : SettingRow {
                 label: "Names";
                 Rectangle {
                     x: 150px;
@@ -3429,14 +4309,14 @@ export component SettingsWindow inherits Window {
                     }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "desktops" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "desktops" : Text {
                 height: 44px;
                 text: "Names for the virtual desktops, in Windows' order, separated by commas. Leave one empty to show its number. Press Enter to save.";
                 color: PopupTheme.dim;
                 font-size: 11px;
                 wrap: word-wrap;
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "system" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "system" : SettingRow {
                 label: "Style";
                 Pick {
                     x: 150px;
@@ -3449,7 +4329,7 @@ export component SettingsWindow inherits Window {
             }
             // Show Desktop: the picture of the button, in two rows of three so
             // every name is readable, and its own colour.
-            if SettingsState.module-kinds[SettingsState.page - 7] == "showdesktop" : Rectangle {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "showdesktop" : Rectangle {
                 height: 56px;
                 width: 100%;
 
@@ -3472,14 +4352,14 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("showdesktop.icon", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "showdesktop" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "showdesktop" : Text {
                 height: 44px;
                 text: "None hides the button and leaves a thin, invisible click target at the end of the bar. A click hides every window; a second click brings them back. The other choices draw a visible Show Desktop button.";
                 color: PopupTheme.dim;
                 font-size: 11px;
                 wrap: word-wrap;
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "showdesktop" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "showdesktop" : SettingRow {
                 label: "Background";
                 Swatch {
                     x: 150px;
@@ -3490,7 +4370,7 @@ export component SettingsWindow inherits Window {
                     key: "showdesktop.background";
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "system" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "system" : Text {
                 height: 44px;
                 text: "The gear opens the system panel: network, Bluetooth, power, the settings window and the bar's own shutdown.";
                 color: PopupTheme.dim;
@@ -3501,7 +4381,7 @@ export component SettingsWindow inherits Window {
             // Every module can have a colour of its own. The swatch opens
             // Windows' colour picker; the bar's colour shows through when the
             // module has none.
-            if SettingsState.module-kinds[SettingsState.page - 7] == "tasks" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "tasks" : SettingRow {
                 label: "Background";
                 Swatch {
                     x: 150px;
@@ -3512,7 +4392,7 @@ export component SettingsWindow inherits Window {
                     key: "tasks.background";
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "tray" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "tray" : SettingRow {
                 label: "Background";
                 Swatch {
                     x: 150px;
@@ -3523,7 +4403,7 @@ export component SettingsWindow inherits Window {
                     key: "tray.background";
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "clock" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "clock" : SettingRow {
                 label: "Background";
                 Swatch {
                     x: 150px;
@@ -3534,7 +4414,7 @@ export component SettingsWindow inherits Window {
                     key: "clock.background";
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "system" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "system" : SettingRow {
                 label: "Background";
                 Swatch {
                     x: 150px;
@@ -3545,7 +4425,7 @@ export component SettingsWindow inherits Window {
                     key: "system.background";
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "title" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "title" : SettingRow {
                 label: "Background";
                 Swatch {
                     x: 150px;
@@ -3556,7 +4436,7 @@ export component SettingsWindow inherits Window {
                     key: "title.background";
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "title" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "title" : Text {
                 height: 44px;
                 text: "Shows the name of the focused window. A real menu bar belongs to the program that owns the window, so Windows gives no way to copy it.";
                 color: PopupTheme.dim;
@@ -3565,7 +4445,7 @@ export component SettingsWindow inherits Window {
             }
 
             // Volume: the wheel step, the frame and the colour.
-            if SettingsState.module-kinds[SettingsState.page - 7] == "volume" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "volume" : SettingRow {
                 label: "Wheel step";
                 Stepper {
                     x: 150px;
@@ -3576,14 +4456,14 @@ export component SettingsWindow inherits Window {
                     plus => { SettingsState.step("volume.steps", 1); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "volume" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "volume" : Text {
                 height: 36px;
                 text: "How many percent one notch of the mouse wheel changes. The wheel works over any bar that shows this module.";
                 color: PopupTheme.dim;
                 font-size: 11px;
                 wrap: word-wrap;
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "volume" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "volume" : SettingRow {
                 label: "Style";
                 Pick {
                     x: 150px;
@@ -3594,14 +4474,14 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("volume.style", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "volume" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "volume" : Text {
                 height: 30px;
                 text: "Sunken draws a pressed-in box behind the speaker, raised a box above the bar.";
                 color: PopupTheme.dim;
                 font-size: 11px;
                 wrap: word-wrap;
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "volume" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "volume" : SettingRow {
                 label: "Background";
                 Swatch {
                     x: 150px;
@@ -3612,7 +4492,7 @@ export component SettingsWindow inherits Window {
                     key: "volume.background";
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "volume" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "volume" : Text {
                 height: 30px;
                 text: "A click on the speaker mutes the sound, and turns the speaker red. A side bar shows the number beside the speaker, or below it when the bar is thin.";
                 color: PopupTheme.dim;
@@ -3621,7 +4501,7 @@ export component SettingsWindow inherits Window {
             }
 
             // Weather: the city, the units and the colour.
-            if SettingsState.module-kinds[SettingsState.page - 7] == "weather" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "weather" : SettingRow {
                 label: "City";
                 Rectangle {
                     x: 150px;
@@ -3645,7 +4525,7 @@ export component SettingsWindow inherits Window {
                     }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "weather" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "weather" : Text {
                 height: 30px;
                 text: "A city name, or a zip code in the United States. Press Enter to save it. Every weather module on every bar shows this place.";
                 color: PopupTheme.dim;
@@ -3654,7 +4534,7 @@ export component SettingsWindow inherits Window {
             }
             // The places the user saved: one click uses one, and the module's
             // right-click menu lists them too.
-            if SettingsState.module-kinds[SettingsState.page - 7] == "weather" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "weather" : SettingRow {
                 label: "Saved places";
                 Rectangle {
                     x: 150px;
@@ -3679,14 +4559,14 @@ export component SettingsWindow inherits Window {
                     }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "weather" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "weather" : Text {
                 height: 30px;
                 text: "Saved places show in the module's right-click menu. Changing the place changes it on every weather module.";
                 color: PopupTheme.dim;
                 font-size: 11px;
                 wrap: word-wrap;
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "weather" : VerticalLayout {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "weather" : VerticalLayout {
                 spacing: 2px;
 
                 if SettingsState.weather-locations.length == 0 : Text {
@@ -3704,7 +4584,7 @@ export component SettingsWindow inherits Window {
                     hit2 => { SettingsState.forget-weather-location(i); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "weather" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "weather" : SettingRow {
                 label: "Units";
                 Pick {
                     x: 150px;
@@ -3715,14 +4595,14 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("weather.units", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "weather" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "weather" : Text {
                 height: 36px;
                 text: "Imperial is Fahrenheit and miles per hour. Metric is Celsius and kilometres per hour. The weather comes from Open-Meteo, which needs no key.";
                 color: PopupTheme.dim;
                 font-size: 11px;
                 wrap: word-wrap;
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "weather" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "weather" : SettingRow {
                 label: "Refresh";
                 Pick {
                     x: 150px;
@@ -3733,14 +4613,14 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("weather.refresh", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "weather" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "weather" : Text {
                 height: 30px;
                 text: "The weather reads itself again after this time. The right-click menu of the module has \"Refresh now\".";
                 color: PopupTheme.dim;
                 font-size: 11px;
                 wrap: word-wrap;
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "weather" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "weather" : SettingRow {
                 label: "Style";
                 Pick {
                     x: 150px;
@@ -3751,7 +4631,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("weather.style", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "weather" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "weather" : SettingRow {
                 label: "Background";
                 Swatch {
                     x: 150px;
@@ -3764,14 +4644,14 @@ export component SettingsWindow inherits Window {
             }
 
             // System monitor: which parts show on the bar and in the panel.
-            if SettingsState.module-kinds[SettingsState.page - 7] == "monitor" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "monitor" : Text {
                 height: 44px;
                 text: "Choose the parts to show on the bar. A click on the module opens the detail panel. Battery shows only on a laptop. GPU needs Windows' GPU performance counters; it shows -- when Windows reports none.";
                 color: PopupTheme.dim;
                 font-size: 11px;
                 wrap: word-wrap;
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "monitor" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "monitor" : SettingRow {
                 label: "CPU";
                 Check {
                     x: 150px;
@@ -3782,7 +4662,7 @@ export component SettingsWindow inherits Window {
                     toggled(v) => { SettingsState.choose("monitor.cpu", v ? 1 : 0); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "monitor" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "monitor" : SettingRow {
                 label: "Memory";
                 Check {
                     x: 150px;
@@ -3793,7 +4673,7 @@ export component SettingsWindow inherits Window {
                     toggled(v) => { SettingsState.choose("monitor.memory", v ? 1 : 0); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "monitor" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "monitor" : SettingRow {
                 label: "Disk";
                 Check {
                     x: 150px;
@@ -3804,7 +4684,7 @@ export component SettingsWindow inherits Window {
                     toggled(v) => { SettingsState.choose("monitor.disk", v ? 1 : 0); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "monitor" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "monitor" : SettingRow {
                 label: "Network";
                 Check {
                     x: 150px;
@@ -3815,7 +4695,7 @@ export component SettingsWindow inherits Window {
                     toggled(v) => { SettingsState.choose("monitor.network", v ? 1 : 0); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "monitor" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "monitor" : SettingRow {
                 label: "GPU";
                 Check {
                     x: 150px;
@@ -3826,7 +4706,7 @@ export component SettingsWindow inherits Window {
                     toggled(v) => { SettingsState.choose("monitor.gpu", v ? 1 : 0); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "monitor" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "monitor" : SettingRow {
                 label: "Battery";
                 Check {
                     x: 150px;
@@ -3839,14 +4719,14 @@ export component SettingsWindow inherits Window {
             }
 
             // Media: the bar's own music player.
-            if SettingsState.module-kinds[SettingsState.page - 7] == "media" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "media" : Text {
                 height: 44px;
                 text: "Plays audio files from its own playlist: MP3, FLAC, WAV, OGG and M4A. A click on the module opens the playlist, where you can add music files or an .m3u, .m3u8 or .pls playlist, add a folder, save the list, or clear it.";
                 color: PopupTheme.dim;
                 font-size: 11px;
                 wrap: word-wrap;
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "media" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "media" : SettingRow {
                 label: "Style";
                 Pick {
                     x: 150px;
@@ -3857,7 +4737,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("media.style", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 7] == "media" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "media" : SettingRow {
                 label: "Background";
                 Swatch {
                     x: 150px;
@@ -3879,7 +4759,8 @@ export component SettingsWindow inherits Window {
         height: parent.height;
         content-height: module-view.content-height;
         page-height: module-view.height;
-        viewport-y: module-view.content-y;
+        viewport-y <=> SettingsState.page-scroll-y;
+        dragging <=> SettingsState.page-scroll-drag;
         scroll-lines(lines) => { SettingsState.scroll-page(lines); }
     }
     }
