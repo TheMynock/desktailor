@@ -100,9 +100,9 @@ blacklist = []
 
 # The "custom" skin: the user's own colors, caption height (18-48), border
 # thickness (1-4), title font, button glyphs (lines, bold, classic, triangles),
-# title and button placement, button order and style, gradient and tab shape.
-# The current look is saved with each layout; saved looks live in the
-# titlebars folder beside the config file.
+# button style and glyphs, gradient and tab shape. The current look is saved
+# with each layout; saved looks live in the titlebars folder beside the config
+# file.
 [titlebar.custom]
 caption = "#252A30"
 caption_inactive = "#20252A"
@@ -123,9 +123,12 @@ thickness = 1
 font = "Segoe UI"
 bold = true
 glyphs = "lines"
-title_align = "left"           # "left" | "center"
-button_side = "right"          # "right" | "left"
-button_order = "min,max,close" # left to right: min, max, close in any order
+# The parts of the title bar in each of its three areas. The parts are
+# "title", "min", "max" and "close". Drag them in the preview; "close" always
+# stays on the title bar.
+layout_left = ["title"]
+layout_center = []
+layout_right = ["min", "max", "close"]
 button_style = "box"           # "box" | "lights"
 button_bg = true               # false = glyphs directly on the caption
 gradient = "none"              # "none" | "horizontal" | "vertical"

@@ -9,12 +9,18 @@ use windows::Win32::Security::{
     AdjustTokenPrivileges, LookupPrivilegeValueW, LUID_AND_ATTRIBUTES, SE_PRIVILEGE_ENABLED,
     TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
 };
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+};
 use windows::Win32::System::Power::SetSuspendState;
 use windows::Win32::System::Shutdown::{
-    ExitWindowsEx, EWX_LOGOFF, EWX_POWEROFF, EWX_REBOOT, EWX_SHUTDOWN, EXIT_WINDOWS_FLAGS,
-    SHTDN_REASON_FLAG_PLANNED, SHTDN_REASON_MAJOR_OTHER, SHUTDOWN_REASON,
+    ExitWindowsEx, InitiateShutdownW, EWX_LOGOFF, EWX_POWEROFF, EWX_REBOOT, EWX_SHUTDOWN,
+    EXIT_WINDOWS_FLAGS, SHTDN_REASON_FLAG_PLANNED, SHTDN_REASON_MAJOR_OPERATINGSYSTEM,
+    SHTDN_REASON_MAJOR_OTHER, SHTDN_REASON_MINOR_UPGRADE, SHUTDOWN_INSTALL_UPDATES,
+    SHUTDOWN_POWEROFF, SHUTDOWN_REASON, SHUTDOWN_RESTART,
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::Win32::System::UpdateAgent::{ISystemInformation, SystemInformation};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -24,6 +30,10 @@ pub enum Power {
     Sleep,
     Restart,
     ShutDown,
+    /// Install pending updates, then restart.
+    UpdateRestart,
+    /// Install pending updates, then shut down.
+    UpdateShutDown,
     Lock,
 }
 
@@ -47,6 +57,8 @@ pub fn run(action: Power) -> Result<(), String> {
             enable_shutdown_privilege();
             exit(EWX_SHUTDOWN | EWX_POWEROFF)
         }
+        Power::UpdateRestart => update_shutdown(true),
+        Power::UpdateShutDown => update_shutdown(false),
         Power::Lock => {
             // The shell's own lock, so the lock screen behaves as it does from
             // the Start menu.
@@ -62,6 +74,45 @@ pub fn run(action: Power) -> Result<(), String> {
 
 fn exit(flags: EXIT_WINDOWS_FLAGS) -> Result<(), String> {
     unsafe { ExitWindowsEx(flags, reason()) }.map_err(|e| e.to_string())
+}
+
+/// True when Windows Update waits for a restart to finish installing updates,
+/// which is when Windows shows "Update and restart" in its power menu.
+pub fn update_pending() -> bool {
+    // The Windows Update Agent COM interface is in-process. A thread that is
+    // already initialized answers with an error; that is fine.
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let info: ISystemInformation =
+        match unsafe { CoCreateInstance(&SystemInformation, None, CLSCTX_INPROC_SERVER) } {
+            Ok(info) => info,
+            Err(_) => return false,
+        };
+    unsafe { info.RebootRequired() }
+        .map(|v| v.as_bool())
+        .unwrap_or(false)
+}
+
+/// Install pending updates, then restart or shut down. `InitiateShutdown`
+/// returns zero on success and a Windows error code on failure.
+fn update_shutdown(restart: bool) -> Result<(), String> {
+    enable_shutdown_privilege();
+    let flags = SHUTDOWN_INSTALL_UPDATES
+        | if restart {
+            SHUTDOWN_RESTART
+        } else {
+            SHUTDOWN_POWEROFF
+        };
+    let why = SHUTDOWN_REASON(
+        SHTDN_REASON_FLAG_PLANNED.0
+            | SHTDN_REASON_MAJOR_OPERATINGSYSTEM.0
+            | SHTDN_REASON_MINOR_UPGRADE.0,
+    );
+    let rc = unsafe { InitiateShutdownW(PCWSTR::null(), PCWSTR::null(), 0, flags, why) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(format!("InitiateShutdown failed with error {rc}"))
+    }
 }
 
 /// Best effort: `ExitWindowsEx` reports the failure if this did not work.

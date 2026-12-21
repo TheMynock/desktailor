@@ -122,6 +122,8 @@ fn custom_style(c: &crate::config::TitleBarCustomCfg) -> shared::CustomStyle {
             .map(|(r, g, b)| ((r as u32) << 16) | ((g as u32) << 8) | b as u32)
             .unwrap_or(fallback)
     };
+    let layout = c.layout();
+    let zone = |i: usize| shared::pack_zone(layout[i].iter().map(|s| s.as_str()));
     shared::CustomStyle {
         caption: color(&c.caption, d.caption),
         caption_inactive: color(&c.caption_inactive, d.caption_inactive),
@@ -137,11 +139,12 @@ fn custom_style(c: &crate::config::TitleBarCustomCfg) -> shared::CustomStyle {
         font: crate::config::titlebar_font_index(&c.font).clamp(0, 3) as u32,
         bold: c.bold,
         glyphs: c.glyphs.code().clamp(0, 3) as u32,
+        glyph_mode: c.glyph_mode.code().clamp(0, 2) as u32,
         title_align: c.title_align.code().clamp(0, 1) as u32,
         button_side: c.button_side.code().clamp(0, 1) as u32,
         button_order: crate::config::titlebar_button_order_index(&c.button_order).clamp(0, 5)
             as u32,
-        button_style: c.button_style.code().clamp(0, 1) as u32,
+        button_style: c.button_style.code().clamp(0, 2) as u32,
         button_bg: c.button_bg,
         gradient: c.gradient.code().clamp(0, 2) as u32,
         caption_end: color(&c.caption_end, d.caption_end),
@@ -150,6 +153,9 @@ fn custom_style(c: &crate::config::TitleBarCustomCfg) -> shared::CustomStyle {
         light_max: color(&c.light_max, d.light_max),
         light_close: color(&c.light_close, d.light_close),
         tab: c.tab.code().clamp(0, 2) as u32,
+        layout_left: zone(0),
+        layout_center: zone(1),
+        layout_right: zone(2),
     }
 }
 

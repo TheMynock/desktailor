@@ -504,6 +504,76 @@ pub fn default_icon(px: i32) -> Option<Image> {
     hicon_to_image(hicon, px)
 }
 
+/// The Windows Update icon for the tray: a blue circle with two white arrows
+/// in a ring. Windows shows its own update icon in Explorer's tray, which is
+/// not a normal tray icon, so the bar draws one when an update waits for a
+/// restart.
+pub fn update_icon(px: i32) -> Option<Image> {
+    let n = px.max(8) as u32;
+    let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(n, n);
+    let pixels = buf.make_mut_slice();
+    let c = n as f32 / 2.0;
+    let r = c - 0.5;
+    let blue = [0x0f, 0x6c, 0xbd];
+    let white = [0xff, 0xff, 0xff];
+    let arrow = |end_deg: f32| -> [(f32, f32); 3] {
+        let a = end_deg.to_radians();
+        let base_r = r * 0.65;
+        let half = r * 0.24;
+        let len = r * 0.62;
+        let (ux, uy) = (a.cos(), a.sin());
+        let (vx, vy) = (-a.sin(), a.cos());
+        let (bx, by) = (base_r * ux, base_r * uy);
+        [
+            (bx - ux * half, by - uy * half),
+            (bx + ux * half, by + uy * half),
+            (bx + vx * len, by + vy * len),
+        ]
+    };
+    let heads = [arrow(107.0), arrow(287.0)];
+    for y in 0..n {
+        for x in 0..n {
+            let dx = x as f32 + 0.5 - c;
+            let dy = y as f32 + 0.5 - c;
+            let d = (dx * dx + dy * dy).sqrt();
+            if d > r {
+                continue;
+            }
+            let mut col = blue;
+            let deg = dy.atan2(dx).to_degrees().rem_euclid(360.0);
+            let in_arc = |center: f32| {
+                let mut diff = (deg - center).abs();
+                if diff > 180.0 {
+                    diff = 360.0 - diff;
+                }
+                diff < 60.0
+            };
+            let ring = d > r * 0.50 && d < r * 0.78;
+            let mut ink = ring && (in_arc(45.0) || in_arc(225.0));
+            for [a, b, t] in heads {
+                let d1 = (dx - b.0) * (a.1 - b.1) - (a.0 - b.0) * (dy - b.1);
+                let d2 = (dx - t.0) * (b.1 - t.1) - (b.0 - t.0) * (dy - t.1);
+                let d3 = (dx - a.0) * (t.1 - a.1) - (t.0 - a.0) * (dy - a.1);
+                let neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
+                let pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
+                if !(neg && pos) {
+                    ink = true;
+                }
+            }
+            if ink {
+                col = white;
+            }
+            pixels[(y * n + x) as usize] = Rgba8Pixel {
+                r: col[0],
+                g: col[1],
+                b: col[2],
+                a: 255,
+            };
+        }
+    }
+    Some(Image::from_rgba8_premultiplied(buf))
+}
+
 fn hicon_to_image(hicon: HICON, px: i32) -> Option<Image> {
     hicon_to_raw(hicon, px).map(|raw| raw.to_image())
 }

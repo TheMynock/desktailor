@@ -20,12 +20,13 @@ use std::rc::Rc;
 use std::sync::Once;
 
 use slint::{ComponentHandle, Image, ModelRc, VecModel};
-use windows::core::w;
+use windows::core::{w, HSTRING};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::{icons, Module};
@@ -217,6 +218,7 @@ pub fn icons_for_settings() -> Vec<(String, String, bool)> {
     };
     st.icons
         .iter()
+        .filter(|icon| !icon.update)
         .map(|icon| (label(icon), icon.key.clone(), false))
         .chain(
             st.hidden
@@ -462,6 +464,11 @@ fn ask_programs_to_register() {
     });
 }
 
+/// Key of the tray icon the bar adds while Windows Update waits for a restart.
+const UPDATE_KEY: &str = "__windows_update__";
+/// How often to ask Windows Update whether a restart is waiting.
+const UPDATE_CHECK: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// One icon in our list.
 struct Icon {
     hwnd: isize,
@@ -477,6 +484,8 @@ struct Icon {
     /// One of the shell's own icons (network, volume, Bluetooth...). These stay
     /// together at the right end and do not move.
     system: bool,
+    /// The bar's own icon for a pending Windows Update restart.
+    update: bool,
     image: Option<Image>,
 }
 
@@ -722,6 +731,10 @@ pub struct TrayModule {
     again: slint::Timer,
     /// A last request, for the programs that answer late.
     late: slint::Timer,
+    /// When Windows Update was last asked about a waiting restart, and whether
+    /// one was waiting then.
+    update_checked: Option<std::time::Instant>,
+    update_on: bool,
     hwnd: Rc<std::cell::Cell<isize>>,
     /// Where the host put this module, in device pixels along the bar.
     slot_offset: i32,
@@ -761,6 +774,8 @@ impl TrayModule {
             raise: slint::Timer::default(),
             again: slint::Timer::default(),
             late: slint::Timer::default(),
+            update_checked: None,
+            update_on: false,
             hwnd: Rc::new(std::cell::Cell::new(0)),
             slot_offset: 0,
             slot_length: 0,
@@ -849,6 +864,19 @@ fn mouse_event(right: bool, pressed: bool) -> u32 {
         (true, false) => WM_RBUTTONUP,
         (false, true) => WM_LBUTTONDOWN,
         (false, false) => WM_LBUTTONUP,
+    }
+}
+
+/// True when the icon at `index` is the bar's own Windows Update icon.
+fn is_update(state: &Rc<RefCell<State>>, index: usize) -> bool {
+    state.borrow().icons.get(index).is_some_and(|i| i.update)
+}
+
+/// Open the Windows Update page of Settings.
+fn open_update_settings() {
+    let page = HSTRING::from("ms-settings:windowsupdate");
+    unsafe {
+        ShellExecuteW(None, w!("open"), &page, None, None, SW_SHOWNORMAL);
     }
 }
 
@@ -1089,6 +1117,11 @@ impl Module for TrayModule {
             let Some(i) = take_click(&clicked) else {
                 return;
             };
+            if is_update(&clicked, i) {
+                crate::tooltip::hide();
+                open_update_settings();
+                return;
+            }
             send_event(&clicked, i, mouse_event(false, true), false);
             send_event(&clicked, i, WM_LBUTTONUP, true);
         });
@@ -1097,6 +1130,11 @@ impl Module for TrayModule {
             let Some(i) = take_click(&context) else {
                 return;
             };
+            if is_update(&context, i) {
+                crate::tooltip::hide();
+                crate::menu::show_power();
+                return;
+            }
             send_event(&context, i, mouse_event(true, true), false);
             send_event(&context, i, WM_RBUTTONUP, true);
         });
@@ -1105,6 +1143,9 @@ impl Module for TrayModule {
             let Some(i) = take_click(&twice) else {
                 return;
             };
+            if is_update(&twice, i) {
+                return;
+            }
             send_event(&twice, i, WM_LBUTTONDBLCLK, false);
         });
 
@@ -1213,14 +1254,46 @@ impl Module for TrayModule {
         if more {
             crate::host::request_pump();
         }
+        // Ask Windows Update now and then whether a restart is waiting. The
+        // answer adds or removes the bar's own update icon.
+        let now = std::time::Instant::now();
+        let check_update = self
+            .update_checked
+            .is_none_or(|at| now.duration_since(at) >= UPDATE_CHECK);
+        let update_now = if check_update {
+            crate::power::update_pending()
+        } else {
+            self.update_on
+        };
+        let update_changed = update_now != self.update_on;
+
         let mut st = match self.state.try_borrow_mut() {
             Ok(st) => st,
             Err(_) => return, // a click is being read; next wake-up will do
         };
-
-        // An empty inbox is the usual case. The rest still runs: a drag may
-        // have moved icons, and the bar must show them move.
+        if check_update {
+            self.update_checked = Some(now);
+        }
+        self.update_on = update_now;
         let mut changed = false;
+        if update_changed {
+            st.icons.retain(|icon| !icon.update);
+            if update_now {
+                st.icons.push(Icon {
+                    hwnd: 0,
+                    id: 0,
+                    callback: 0,
+                    version: 0,
+                    handle: 0,
+                    tip: "Windows Update: restart to finish installing updates".into(),
+                    key: UPDATE_KEY.into(),
+                    system: true,
+                    update: true,
+                    image: icons::update_icon(self.px),
+                });
+            }
+            changed = true;
+        }
         for notice in arrived {
             match notice.code {
                 NIM_ADD | NIM_MODIFY => match find_mut(&mut st, notice.hwnd, notice.id) {
@@ -1284,6 +1357,7 @@ impl Module for TrayModule {
                             tip: notice.tip,
                             key,
                             system,
+                            update: false,
                             image,
                         };
                         // A key the user hid stays hidden when it comes back.
@@ -1320,9 +1394,10 @@ impl Module for TrayModule {
         }
 
         // A program that quits takes its icon with it. Entries whose window is
-        // gone are junk or leftovers.
+        // gone are junk or leftovers. The update icon has no window of its own.
         let alive = |icon: &Icon| {
-            icon.hwnd != 0 && unsafe { IsWindow(HWND(icon.hwnd as *mut _)) }.as_bool()
+            icon.update
+                || (icon.hwnd != 0 && unsafe { IsWindow(HWND(icon.hwnd as *mut _)) }.as_bool())
         };
         let before = st.icons.len() + st.hidden.len();
         st.icons.retain(|icon| alive(icon));

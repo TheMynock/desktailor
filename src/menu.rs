@@ -92,7 +92,9 @@ impl Target {
 
     /// A menu for an app that is not running: "Open" starts `path`.
     pub fn app(title: String, path: PathBuf) -> Target {
-        let probe = apps::target(&path);
+        // Both lookups call the shell and are cached, so a right-click on a
+        // pinned app does not wait for it again.
+        let probe = Some(apps::program(&path));
         let id = jumplist::link_id(&path);
         Target {
             title,
@@ -341,9 +343,10 @@ pub fn show_wallpaper() {
 }
 
 /// The power menu of the launcher: sign out, sleep, restart, shut down and
-/// lock. The rows run the same actions the old power buttons did.
+/// lock. When Windows Update waits for a restart, it also offers to install
+/// the updates on restart or shut down, as the Windows Start menu does.
 pub fn show_power() {
-    let entries = vec![
+    let mut entries = vec![
         MenuEntry {
             label: "Power".into(),
             kind: 1,
@@ -368,20 +371,36 @@ pub fn show_power() {
             label: "Shut down".into(),
             kind: 0,
         },
-        MenuEntry {
-            label: "Lock".into(),
-            kind: 0,
-        },
     ];
-    let actions = vec![
+    let mut actions = vec![
         None,
         None,
         Some(Action::Power(crate::power::Power::LogOut)),
         Some(Action::Power(crate::power::Power::Sleep)),
         Some(Action::Power(crate::power::Power::Restart)),
         Some(Action::Power(crate::power::Power::ShutDown)),
-        Some(Action::Power(crate::power::Power::Lock)),
     ];
+    if crate::power::update_pending() {
+        entries.extend([
+            MenuEntry {
+                label: "Update and restart".into(),
+                kind: 0,
+            },
+            MenuEntry {
+                label: "Update and shut down".into(),
+                kind: 0,
+            },
+        ]);
+        actions.extend([
+            Some(Action::Power(crate::power::Power::UpdateRestart)),
+            Some(Action::Power(crate::power::Power::UpdateShutDown)),
+        ]);
+    }
+    entries.push(MenuEntry {
+        label: "Lock".into(),
+        kind: 0,
+    });
+    actions.push(Some(Action::Power(crate::power::Power::Lock)));
     MENU_BAR.with(|b| b.set(crate::active_bar()));
 
     let scale = dpi() as f32 / 96.0;

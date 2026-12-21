@@ -241,12 +241,29 @@ fn link_index() -> HashMap<String, String> {
 /// no program path at all (Explorer's, the Store apps'); for those this id is
 /// the only way to find the app's jump list.
 pub fn link_id(link: &Path) -> Option<String> {
+    // A right-click menu asks for this on every open. The shell call is slow
+    // the first time, so keep the answer for each shortcut.
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
+    let key = link.to_string_lossy().to_lowercase();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(map) = cache.lock() {
+        if let Some(found) = map.get(&key) {
+            return found.clone();
+        }
+    }
     init_com();
     let text = HSTRING::from(link.to_string_lossy().as_ref());
-    let item: IShellItem = unsafe { SHCreateItemFromParsingName(&text, None::<&IBindCtx>) }.ok()?;
-    let item: IShellItem2 = item.cast().ok()?;
-    let id = take_string(unsafe { item.GetString(&PKEY_APP_ID) }.ok()?);
-    (!id.is_empty()).then_some(id)
+    let id = (|| {
+        let item: IShellItem =
+            unsafe { SHCreateItemFromParsingName(&text, None::<&IBindCtx>) }.ok()?;
+        let item: IShellItem2 = item.cast().ok()?;
+        let id = take_string(unsafe { item.GetString(&PKEY_APP_ID) }.ok()?);
+        (!id.is_empty()).then_some(id)
+    })();
+    if let Ok(mut map) = cache.lock() {
+        map.insert(key, id.clone());
+    }
+    id
 }
 
 /// Target program and app id of one shortcut.

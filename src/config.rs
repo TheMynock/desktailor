@@ -1176,6 +1176,43 @@ impl TitleBarGlyphs {
     }
 }
 
+/// When the custom title bar buttons show their glyphs.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum TitleBarGlyphMode {
+    #[default]
+    Always,
+    Hover,
+    None,
+}
+
+impl TitleBarGlyphMode {
+    pub fn word(self) -> &'static str {
+        match self {
+            TitleBarGlyphMode::Always => "always",
+            TitleBarGlyphMode::Hover => "hover",
+            TitleBarGlyphMode::None => "none",
+        }
+    }
+
+    /// Index in the hook's glyph mode list.
+    pub fn code(self) -> i32 {
+        match self {
+            TitleBarGlyphMode::Always => 0,
+            TitleBarGlyphMode::Hover => 1,
+            TitleBarGlyphMode::None => 2,
+        }
+    }
+
+    pub fn from_choice(value: i32) -> TitleBarGlyphMode {
+        match value {
+            1 => TitleBarGlyphMode::Hover,
+            2 => TitleBarGlyphMode::None,
+            _ => TitleBarGlyphMode::Always,
+        }
+    }
+}
+
 /// Where the title text sits in the custom title bar caption.
 #[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -1256,13 +1293,15 @@ impl ButtonSide {
     }
 }
 
-/// The look of the custom title bar buttons: boxes or round stop lights.
+/// The look of the custom title bar buttons: full boxes, round stop lights or
+/// small square buttons.
 #[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum ButtonStyle {
     #[default]
     Box,
     Lights,
+    Squares,
 }
 
 impl ButtonStyle {
@@ -1270,6 +1309,7 @@ impl ButtonStyle {
         match self {
             ButtonStyle::Box => "Box buttons",
             ButtonStyle::Lights => "Stop lights",
+            ButtonStyle::Squares => "Squares",
         }
     }
 
@@ -1277,6 +1317,7 @@ impl ButtonStyle {
         match self {
             ButtonStyle::Box => "box",
             ButtonStyle::Lights => "lights",
+            ButtonStyle::Squares => "squares",
         }
     }
 
@@ -1284,14 +1325,15 @@ impl ButtonStyle {
         match self {
             ButtonStyle::Box => 0,
             ButtonStyle::Lights => 1,
+            ButtonStyle::Squares => 2,
         }
     }
 
     pub fn from_choice(value: i32) -> ButtonStyle {
-        if value == 1 {
-            ButtonStyle::Lights
-        } else {
-            ButtonStyle::Box
+        match value {
+            1 => ButtonStyle::Lights,
+            2 => ButtonStyle::Squares,
+            _ => ButtonStyle::Box,
         }
     }
 }
@@ -1424,6 +1466,54 @@ pub fn titlebar_button_order_index(order: &str) -> i32 {
         .unwrap_or(0) as i32
 }
 
+/// The parts a custom title bar can hold, as config words and labels.
+pub const TITLEBAR_PARTS: [(&str, &str); 6] = [
+    ("title", "Title"),
+    ("min", "Minimize"),
+    ("max", "Maximize"),
+    ("close", "Close"),
+    ("pin", "Pin"),
+    ("rollup", "Roll up"),
+];
+
+/// The config word of a title bar part, or empty for an unknown word.
+pub fn clean_titlebar_part(word: &str) -> &'static str {
+    match word.trim().to_lowercase().as_str() {
+        "title" => "title",
+        "min" | "minimize" | "minimise" => "min",
+        "max" | "maximize" | "maximise" => "max",
+        "close" => "close",
+        "pin" | "pinned" => "pin",
+        "rollup" | "roll-up" | "roll_up" | "shade" => "rollup",
+        _ => "",
+    }
+}
+
+/// Make the three title bar zones clean: known parts only, each part once,
+/// and the close button always present.
+pub fn clean_titlebar_layout(
+    left: &[String],
+    center: &[String],
+    right: &[String],
+) -> [Vec<String>; 3] {
+    let mut out: [Vec<String>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    let mut seen: Vec<&str> = Vec::new();
+    for (i, zone) in [left, center, right].iter().enumerate() {
+        for word in zone.iter() {
+            let part = clean_titlebar_part(word);
+            if part.is_empty() || seen.contains(&part) {
+                continue;
+            }
+            seen.push(part);
+            out[i].push(part.to_string());
+        }
+    }
+    if !seen.contains(&"close") {
+        out[2].push("close".to_string());
+    }
+    out
+}
+
 /// The fonts the custom title bar can use. The numbers match skins/custom.rs.
 pub const TITLEBAR_FONTS: [&str; 4] = ["Segoe UI", "Arial", "Tahoma", "Verdana"];
 
@@ -1466,13 +1556,20 @@ pub struct TitleBarCustomCfg {
     pub font: String,
     pub bold: bool,
     pub glyphs: TitleBarGlyphs,
-    /// Title text: left side or centered.
+    /// Show button glyphs always, only on hover, or not at all.
+    pub glyph_mode: TitleBarGlyphMode,
+    /// The title bar layout: parts in the left, center and right zones. None
+    /// in an older file, which set title_align, button_side and button_order.
+    pub layout_left: Option<Vec<String>>,
+    pub layout_center: Option<Vec<String>>,
+    pub layout_right: Option<Vec<String>>,
+    /// Older files: title on the left or centered.
     pub title_align: TitleAlign,
-    /// Button side: right side or left side.
+    /// Older files: buttons on the right side or the left side.
     pub button_side: ButtonSide,
-    /// Button order, left to right: "min,max,close" and so on.
+    /// Older files: button order, left to right.
     pub button_order: String,
-    /// Box buttons or round stop lights.
+    /// Box buttons, round stop lights or small square buttons.
     pub button_style: ButtonStyle,
     /// False draws the glyphs directly on the caption, with no button box.
     pub button_bg: bool,
@@ -1504,6 +1601,10 @@ impl Default for TitleBarCustomCfg {
             font: "Segoe UI".to_string(),
             bold: true,
             glyphs: TitleBarGlyphs::Lines,
+            glyph_mode: TitleBarGlyphMode::Always,
+            layout_left: None,
+            layout_center: None,
+            layout_right: None,
             title_align: TitleAlign::Left,
             button_side: ButtonSide::Right,
             button_order: "min,max,close".to_string(),
@@ -1512,6 +1613,47 @@ impl Default for TitleBarCustomCfg {
             gradient: TitleBarGradient::None,
             tab: TitleBarTab::None,
         }
+    }
+}
+
+impl TitleBarCustomCfg {
+    /// True when the look keeps the three-zone layout keys.
+    pub fn has_layout_keys(&self) -> bool {
+        self.layout_left.is_some() || self.layout_center.is_some() || self.layout_right.is_some()
+    }
+
+    /// The three zones of the title bar: left, center and right. New files
+    /// keep them in `layout_left`, `layout_center` and `layout_right`. Older
+    /// files keep a title alignment, a button side and a button order; those
+    /// read as a layout here.
+    pub fn layout(&self) -> [Vec<String>; 3] {
+        if self.has_layout_keys() {
+            return clean_titlebar_layout(
+                self.layout_left.as_deref().unwrap_or(&[]),
+                self.layout_center.as_deref().unwrap_or(&[]),
+                self.layout_right.as_deref().unwrap_or(&[]),
+            );
+        }
+        let mut order: Vec<String> = TITLEBAR_BUTTON_ORDERS
+            [titlebar_button_order_index(&self.button_order).clamp(0, 5) as usize]
+            .0
+            .split(',')
+            .map(|s| s.to_string())
+            .collect();
+        let (left, center, right) = match (self.button_side, self.title_align) {
+            (ButtonSide::Left, TitleAlign::Center) => {
+                (order, vec!["title".to_string()], Vec::new())
+            }
+            (ButtonSide::Left, TitleAlign::Left) => {
+                order.push("title".to_string());
+                (order, Vec::new(), Vec::new())
+            }
+            (ButtonSide::Right, TitleAlign::Center) => {
+                (Vec::new(), vec!["title".to_string()], order)
+            }
+            (ButtonSide::Right, TitleAlign::Left) => (vec!["title".to_string()], Vec::new(), order),
+        };
+        clean_titlebar_layout(&left, &center, &right)
     }
 }
 
@@ -2202,6 +2344,12 @@ struct ConfigCacheEntry {
 
 static CONFIG_CACHE: Mutex<Option<ConfigCacheEntry>> = Mutex::new(None);
 
+/// The file stamp `load_cached` uses: its length and modified time. The
+/// reload code compares it to skip a reload when the file has not changed.
+pub fn file_stamp_of(path: &Path) -> Option<(u64, u128)> {
+    file_stamp(path)
+}
+
 fn file_stamp(path: &Path) -> Option<(u64, u128)> {
     let meta = std::fs::metadata(path).ok()?;
     let modified = meta
@@ -2464,7 +2612,8 @@ pub fn set_titlebar_custom_value(path: &Path, key: &str, value: &str) -> Result<
 
 /// Every field of a custom title bar as a config key and a TOML value.
 fn titlebar_custom_pairs(c: &TitleBarCustomCfg) -> Vec<(&'static str, String)> {
-    vec![
+    let layout = c.layout();
+    let mut pairs: Vec<(&'static str, String)> = vec![
         ("caption", toml_string(&c.caption)),
         ("caption_inactive", toml_string(&c.caption_inactive)),
         ("text", toml_string(&c.text)),
@@ -2484,14 +2633,43 @@ fn titlebar_custom_pairs(c: &TitleBarCustomCfg) -> Vec<(&'static str, String)> {
         ("font", toml_string(&c.font)),
         ("bold", c.bold.to_string()),
         ("glyphs", toml_string(c.glyphs.word())),
-        ("title_align", toml_string(c.title_align.word())),
-        ("button_side", toml_string(c.button_side.word())),
-        ("button_order", toml_string(&c.button_order)),
+        ("glyph_mode", toml_string(c.glyph_mode.word())),
         ("button_style", toml_string(c.button_style.word())),
         ("button_bg", c.button_bg.to_string()),
         ("gradient", toml_string(c.gradient.word())),
         ("tab", toml_string(c.tab.word())),
-    ]
+    ];
+    if c.has_layout_keys() {
+        pairs.push(("layout_left", list_literal(&layout[0])));
+        pairs.push(("layout_center", list_literal(&layout[1])));
+        pairs.push(("layout_right", list_literal(&layout[2])));
+    } else {
+        // An older look keeps the three keys it knows.
+        pairs.push(("title_align", toml_string(c.title_align.word())));
+        pairs.push(("button_side", toml_string(c.button_side.word())));
+        pairs.push(("button_order", toml_string(&c.button_order)));
+    }
+    pairs
+}
+
+/// Write the three title bar layout zones into `[titlebar.custom]`.
+pub fn set_titlebar_layout(
+    path: &Path,
+    left: &[String],
+    center: &[String],
+    right: &[String],
+) -> Result<(), String> {
+    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let clean = clean_titlebar_layout(left, center, right);
+    let mut new = old.clone();
+    for (key, i) in [
+        ("layout_left", 0usize),
+        ("layout_center", 1),
+        ("layout_right", 2),
+    ] {
+        new = set_table_key(&new, "titlebar.custom", key, &list_literal(&clean[i]))?;
+    }
+    write_config(path, &old, new)
 }
 
 /// Write a whole custom title bar look into the config file, replacing every
@@ -2501,6 +2679,16 @@ pub fn set_titlebar_custom(path: &Path, cfg: &TitleBarCustomCfg) -> Result<(), S
     let mut new = old.clone();
     for (key, value) in titlebar_custom_pairs(cfg) {
         new = set_table_key(&new, "titlebar.custom", key, &value)?;
+    }
+    // An older saved look has no layout keys, so write the layout it derives
+    // here. Without this, the layout the config held before the load stays.
+    let layout = cfg.layout();
+    for (key, i) in [
+        ("layout_left", 0usize),
+        ("layout_center", 1),
+        ("layout_right", 2),
+    ] {
+        new = set_table_key(&new, "titlebar.custom", key, &list_literal(&layout[i]))?;
     }
     write_config(path, &old, new)
 }
@@ -2542,9 +2730,12 @@ fn titlebar_names_in(dir: &Path) -> Vec<String> {
     names
 }
 
-/// Save a custom title bar look under `name` in the title bars folder.
+/// Save a custom title bar look under `name` in the title bars folder. That
+/// saved title bar becomes the one in use, so it shows a Save button.
 pub fn save_titlebar_setup(name: &str, cfg: &TitleBarCustomCfg) -> Result<String, String> {
-    save_titlebar_in(&titlebars_dir(), name, cfg)
+    let clean = save_titlebar_in(&titlebars_dir(), name, cfg)?;
+    set_current_titlebar(Some(&clean));
+    Ok(clean)
 }
 
 fn save_titlebar_in(dir: &Path, name: &str, cfg: &TitleBarCustomCfg) -> Result<String, String> {
@@ -2571,9 +2762,41 @@ fn load_titlebar_in(dir: &Path, name: &str) -> Result<TitleBarCustomCfg, String>
     toml::from_str(&text).map_err(|e| format!("{clean} does not read: {e}"))
 }
 
-/// Remove a saved custom title bar.
+/// Remove a saved custom title bar. When it was the one in use, the Custom
+/// look no longer belongs to a saved title bar.
 pub fn remove_titlebar_setup(name: &str) -> Result<String, String> {
-    remove_titlebar_in(&titlebars_dir(), name)
+    let clean = remove_titlebar_in(&titlebars_dir(), name)?;
+    if current_titlebar().as_deref() == Some(clean.as_str()) {
+        set_current_titlebar(None);
+    }
+    Ok(clean)
+}
+
+/// Remember which saved title bar the Custom look came from, or clear it.
+pub fn set_current_titlebar(name: Option<&str>) {
+    let dir = titlebars_dir();
+    let path = dir.join("current");
+    match name {
+        Some(name) => {
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(&path, name);
+        }
+        None => {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+/// The saved title bar the Custom look came from, if it came from one. The
+/// settings window shows a Save button on that saved title bar, so a change
+/// can go back into it.
+pub fn current_titlebar() -> Option<String> {
+    let name = std::fs::read_to_string(titlebars_dir().join("current")).ok()?;
+    let name = name.trim().to_string();
+    if name.is_empty() || !titlebars_dir().join(format!("{name}.toml")).is_file() {
+        return None;
+    }
+    Some(name)
 }
 
 fn remove_titlebar_in(dir: &Path, name: &str) -> Result<String, String> {
@@ -2833,27 +3056,21 @@ fn set_bar_layout_in(
     Ok(join_lines(&lines, newline))
 }
 
-/// Copy bar `from` onto bar `to`: its modules and where they sit, and every
-/// setting that makes it look the way it does (mode, thickness, dock margin and
-/// limit, padding, spacing, colors, font, the taskbar mode). The edge stays:
-/// that is where the bar is, and no two bars may share it. The name stays too,
-/// so the sidebar can tell the bars apart. The tray works on one bar only, so it
-/// is left out of the copy: `true` says that happened.
-pub fn copy_bar(path: &Path, from: usize, to: usize) -> Result<bool, String> {
-    if from == to {
-        return Ok(false);
-    }
-    let cfg = Config::load(path)?;
-    let src = cfg
-        .bars
-        .get(from)
-        .ok_or_else(|| format!("the config file has no bar {from}"))?;
+/// Write a bar's look onto bar `to`: every panel option except its name,
+/// screen and edge, every module option, and its layout. `keep_tray` false
+/// leaves the tray out of the layout; the returned flag says it did.
+fn write_bar_look(
+    text: &str,
+    to: usize,
+    src: &BarCfg,
+    keep_tray: bool,
+) -> Result<(String, bool), String> {
     let (start, center, end) = layout_tables(src);
     let mut tray = false;
     let mut without_tray = |list: Vec<(String, String)>| -> Vec<(String, String)> {
         list.into_iter()
             .filter(|(name, _)| {
-                if name == "tray" {
+                if !keep_tray && name == "tray" {
                     tray = true;
                     false
                 } else {
@@ -2866,16 +3083,13 @@ pub fn copy_bar(path: &Path, from: usize, to: usize) -> Result<bool, String> {
     let center = without_tray(center);
     let end = without_tray(end);
 
-    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let mut text = old.clone();
+    let mut text = text.to_string();
     let p = &src.panel;
     let mode = match p.mode {
         Mode::Full => "full",
         Mode::Dock => "dock",
     };
     let taskbar = p.hide_native_taskbar.word();
-    // The screen and the edge belong to the bar, not to the copy: a bar keeps
-    // its place, so a bar on the second screen stays there.
     let values = [
         ("mode", toml_string(mode)),
         ("autohide", p.autohide.to_string()),
@@ -2890,16 +3104,17 @@ pub fn copy_bar(path: &Path, from: usize, to: usize) -> Result<bool, String> {
         ("radius", p.radius.to_string()),
         ("opacity", p.opacity.to_string()),
         ("transparency", toml_string(p.transparency.word())),
+        ("classic", p.classic.to_string()),
         ("hide_native_taskbar", toml_string(taskbar)),
     ];
     for (key, value) in values {
         text = set_bar_key_in(&text, to, "panel", key, &value)?;
     }
-    // The modules' own options too, so the copy is the same bar in every way
-    // that shows: the launcher's picture, word and button, the task list's
-    // style, the frames, and the clock's sunken box. The launcher's and the
-    // task list's pin lists are shared by the whole program, so only the
-    // per-bar options of a module are here.
+    // The modules' own options too, so the bar is the same in every way that
+    // shows: the launcher's picture, word and button, the task list's style,
+    // the frames, and the clock's sunken box. The launcher's and the task
+    // list's pin lists are shared by the whole program, so only the per-bar
+    // options are here.
     let clock = if src.clock.format.is_24h() {
         "24h"
     } else {
@@ -2936,6 +3151,7 @@ pub fn copy_bar(path: &Path, from: usize, to: usize) -> Result<bool, String> {
         ("launcher", "raised", src.launcher.raised.to_string()),
         ("launcher", "max_rows", src.launcher.max_rows.to_string()),
         ("launcher", "orb", src.launcher.orb.to_string()),
+        ("launcher", "recent", src.launcher.recent.to_string()),
         (
             "launcher",
             "background",
@@ -2946,21 +3162,114 @@ pub fn copy_bar(path: &Path, from: usize, to: usize) -> Result<bool, String> {
         ("system", "style", toml_string(src.system.style.word())),
         ("system", "background", toml_string(&src.system.background)),
         ("title", "background", toml_string(&src.title.background)),
+        ("command", "command", toml_string(&src.command.command)),
+        ("command", "interval", src.command.interval.to_string()),
+        ("command", "label", toml_string(&src.command.label)),
+        ("command", "style", toml_string(src.command.style.word())),
+        (
+            "command",
+            "background",
+            toml_string(&src.command.background),
+        ),
         ("media", "style", toml_string(src.media.style.word())),
         ("media", "background", toml_string(&src.media.background)),
+        ("volume", "steps", src.volume.steps.to_string()),
+        ("volume", "style", toml_string(src.volume.style.word())),
+        ("volume", "background", toml_string(&src.volume.background)),
+        ("weather", "style", toml_string(src.weather.style.word())),
+        (
+            "weather",
+            "background",
+            toml_string(&src.weather.background),
+        ),
         ("monitor", "cpu", src.monitor.cpu.to_string()),
         ("monitor", "memory", src.monitor.memory.to_string()),
         ("monitor", "disk", src.monitor.disk.to_string()),
         ("monitor", "network", src.monitor.network.to_string()),
         ("monitor", "gpu", src.monitor.gpu.to_string()),
         ("monitor", "battery", src.monitor.battery.to_string()),
+        (
+            "showdesktop",
+            "icon",
+            toml_string(src.showdesktop.icon.word()),
+        ),
+        (
+            "showdesktop",
+            "background",
+            toml_string(&src.showdesktop.background),
+        ),
     ];
     for (table, key, value) in modules {
         text = set_bar_key_in(&text, to, table, key, &value)?;
     }
+    text = set_bar_key_in(
+        &text,
+        to,
+        "desktops",
+        "names",
+        &list_literal(&src.desktops.names),
+    )?;
     text = set_bar_layout_in(&text, to, &start, &center, &end)?;
+    Ok((text, tray))
+}
+
+/// Copy bar `from` onto bar `to`: its modules and where they sit, and every
+/// setting that makes it look the way it does (mode, thickness, dock margin and
+/// limit, padding, spacing, colors, font, the taskbar mode). The edge stays:
+/// that is where the bar is, and no two bars may share it. The name stays too,
+/// so the sidebar can tell the bars apart. The tray works on one bar only, so it
+/// is left out of the copy: `true` says that happened.
+pub fn copy_bar(path: &Path, from: usize, to: usize) -> Result<bool, String> {
+    if from == to {
+        return Ok(false);
+    }
+    let cfg = Config::load(path)?;
+    let src = cfg
+        .bars
+        .get(from)
+        .ok_or_else(|| format!("the config file has no bar {from}"))?;
+    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let (text, tray) = write_bar_look(&old, to, src, false)?;
     write_config(path, &old, text)?;
     Ok(tray)
+}
+
+/// Reset the bar at `index` to the built-in default bar: its look, its modules
+/// and their options. The bar keeps its name and screen. Its edge goes back to
+/// the default edge when no other bar on its screen holds it, and a tray stays
+/// on one bar, so the default tray is left out when another bar already has
+/// one.
+pub fn reset_bar(path: &Path, index: usize) -> Result<(), String> {
+    let cfg = Config::load(path)?;
+    let current = cfg
+        .bars
+        .get(index)
+        .ok_or_else(|| format!("the config file has no bar {index}"))?;
+    let builtin = Config::builtin();
+    let mut src = builtin.bars.first().cloned().unwrap_or_default();
+    src.panel.name = current.panel.name.clone();
+    src.panel.monitor = current.panel.monitor;
+    let edge_taken = cfg.bars.iter().enumerate().any(|(i, b)| {
+        i != index && b.panel.monitor == src.panel.monitor && b.panel.edge == src.panel.edge
+    });
+    if edge_taken {
+        src.panel.edge = current.panel.edge;
+    }
+    let keep_tray = !cfg
+        .bars
+        .iter()
+        .enumerate()
+        .any(|(i, b)| i != index && b.shows("tray"));
+    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let (mut text, _) = write_bar_look(&old, index, &src, keep_tray)?;
+    for (key, value) in [
+        ("name", toml_string(&src.panel.name)),
+        ("monitor", src.panel.monitor.to_string()),
+        ("edge", toml_string(src.panel.edge.word())),
+    ] {
+        text = set_bar_key_in(&text, index, "panel", key, &value)?;
+    }
+    write_config(path, &old, text)
 }
 
 /// One region of a layout, as the file writes it: the module, then its size.
@@ -3564,6 +3873,7 @@ pub fn load_layout(name: &str) -> Result<String, String> {
         }
     }
     set_current_layout(Some(&clean));
+    set_current_titlebar(None);
     Ok(clean)
 }
 
@@ -3737,6 +4047,7 @@ pub fn load_builtin(index: usize) -> Result<String, String> {
     // A built-in is not a saved layout: the Layouts page shows its name, and
     // any later change shows as unsaved.
     set_current_builtin(name);
+    set_current_titlebar(None);
     Ok((*name).to_string())
 }
 
@@ -4320,15 +4631,84 @@ mod tests {
         set_titlebar_custom_value(&path, "caption", "\"#112233\"").unwrap();
         set_titlebar_custom_value(&path, "height", "34").unwrap();
         set_titlebar_custom_value(&path, "glyphs", "\"triangles\"").unwrap();
+        set_titlebar_custom_value(&path, "button_style", "\"squares\"").unwrap();
+        set_titlebar_custom_value(&path, "glyph_mode", "\"hover\"").unwrap();
         let c = Config::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(c.titlebar.skin, TitleBarSkin::Custom);
         assert_eq!(c.titlebar.custom.caption, "#112233");
         assert_eq!(c.titlebar.custom.height, 34);
         assert_eq!(c.titlebar.custom.glyphs, TitleBarGlyphs::Triangles);
+        assert_eq!(c.titlebar.custom.button_style, ButtonStyle::Squares);
+        assert_eq!(c.titlebar.custom.glyph_mode, TitleBarGlyphMode::Hover);
         // The rest of the custom look takes its defaults.
         assert_eq!(c.titlebar.custom.caption_inactive, "#20252A");
         assert!(c.titlebar.custom.bold);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn an_old_custom_title_bar_reads_as_a_layout() {
+        let text = "[[bar]]\n\n[titlebar]\nenabled = true\nskin = \"custom\"\n\n[titlebar.custom]\ntitle_align = \"center\"\nbutton_side = \"left\"\nbutton_order = \"close,min,max\"\n";
+        let c = Config::parse(text).unwrap();
+        let layout = c.titlebar.custom.layout();
+        assert_eq!(layout[0], vec!["close", "min", "max"]);
+        assert_eq!(layout[1], vec!["title"]);
+        assert!(layout[2].is_empty());
+        // The default look is the title on the left and the buttons on the right.
+        let d = TitleBarCustomCfg::default().layout();
+        assert_eq!(d[0], vec!["title"]);
+        assert!(d[1].is_empty());
+        assert_eq!(d[2], vec!["min", "max", "close"]);
+    }
+
+    #[test]
+    fn an_old_saved_look_replaces_the_layout_in_the_config() {
+        let path = temp_config(
+            "officiumsera_test_titlebar_old_apply.toml",
+            "[[bar]]\n\n[titlebar]\nenabled = true\nskin = \"custom\"\n\n[titlebar.custom]\nlayout_left = [\"title\"]\nlayout_center = []\nlayout_right = [\"min\", \"max\", \"close\"]\n",
+        );
+        let old_text =
+            "title_align = \"center\"\nbutton_side = \"left\"\nbutton_order = \"close,min,max\"\n";
+        let old: TitleBarCustomCfg = toml::from_str(old_text).unwrap();
+        set_titlebar_custom(&path, &old).unwrap();
+        let c = Config::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let layout = c.titlebar.custom.layout();
+        assert_eq!(layout[0], vec!["close", "min", "max"]);
+        assert_eq!(layout[1], vec!["title"]);
+        assert!(layout[2].is_empty());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_title_bar_layout_is_saved_and_keeps_close() {
+        let path = temp_config(
+            "officiumsera_test_titlebar_zones.toml",
+            "[[bar]]\n\n[titlebar]\nenabled = true\nskin = \"custom\"\n",
+        );
+        let left = vec!["min".to_string(), "pin".to_string()];
+        let center = vec!["title".to_string()];
+        let right = vec!["rollup".to_string(), "max".to_string()];
+        set_titlebar_layout(&path, &left, &center, &right).unwrap();
+        let c = Config::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let layout = c.titlebar.custom.layout();
+        assert_eq!(layout[0], vec!["min", "pin"]);
+        assert_eq!(layout[1], vec!["title"]);
+        assert_eq!(layout[2], vec!["rollup", "max", "close"]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn pin_and_rollup_title_bar_parts_are_clean_words() {
+        assert_eq!(clean_titlebar_part("Pin"), "pin");
+        assert_eq!(clean_titlebar_part("roll-up"), "rollup");
+        assert_eq!(clean_titlebar_part("rollup"), "rollup");
+        let left = vec!["title".to_string()];
+        let center = vec!["pin".to_string(), "pin".to_string()];
+        let right = vec!["close".to_string(), "rollup".to_string()];
+        let layout = clean_titlebar_layout(&left, &center, &right);
+        assert_eq!(layout[0], vec!["title"]);
+        assert_eq!(layout[1], vec!["pin"]);
+        assert_eq!(layout[2], vec!["close", "rollup"]);
     }
 
     #[test]
@@ -4342,6 +4722,8 @@ mod tests {
         cfg.thickness = 3;
         cfg.bold = false;
         cfg.glyphs = TitleBarGlyphs::Triangles;
+        cfg.button_style = ButtonStyle::Squares;
+        cfg.glyph_mode = TitleBarGlyphMode::None;
         let clean = save_titlebar_in(&dir, "My Bar", &cfg).unwrap();
         assert_eq!(clean, "My Bar");
         assert_eq!(titlebar_names_in(&dir), vec!["My Bar".to_string()]);
@@ -4360,7 +4742,11 @@ mod tests {
         set_titlebar_custom_value(&path, "caption", "\"#000000\"").unwrap();
         set_titlebar_custom(&path, &cfg).unwrap();
         let c = Config::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(c.titlebar.custom, cfg);
+        assert_eq!(c.titlebar.custom.caption, cfg.caption);
+        assert_eq!(c.titlebar.custom.height, cfg.height);
+        assert_eq!(c.titlebar.custom.layout(), cfg.layout());
+        assert_eq!(c.titlebar.custom.button_style, ButtonStyle::Squares);
+        assert_eq!(c.titlebar.custom.glyph_mode, TitleBarGlyphMode::None);
         let _ = std::fs::remove_file(&path);
         remove_titlebar_in(&dir, &clean).unwrap();
         assert_eq!(titlebar_names_in(&dir), vec!["another".to_string()]);
@@ -4996,6 +5382,71 @@ mod tests {
         assert!(c.bars[1].layout.end.is_empty());
         // The bar that gave the layout keeps its own.
         assert_eq!(c.bars[0].layout.end[0].module, "tray");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_bar_reset_brings_back_the_default_bar() {
+        let path = temp_config(
+            "officiumsera_test_reset_bar.toml",
+            "[[bar]]\n\n[bar.panel]\nname = \"Mine\"\nedge = \"top\"\nmonitor = 1\nmode = \"dock\"\nthickness = 80\nbackground = \"#112233\"\ntext_color = \"#FFCC00\"\nfont = \"Arial\"\nradius = 20\nopacity = 50\ntransparency = \"glass\"\nhide_native_taskbar = \"autohide\"\n\n[bar.clock]\nformat = \"24h\"\nsunken = true\n\n[bar.tasks]\ntext = \"never\"\nstyle = \"raised\"\n\n[bar.launcher]\nlabel = \"Start\"\nicon = \"flag\"\nrecent = true\n\n[bar.volume]\nsteps = 5\n\n[bar.showdesktop]\nicon = \"classic\"\n\n[bar.desktops]\nnames = [\"A\", \"B\"]\n\n[[bar.layout.start]]\nmodule = \"clock\"\nsize = 90\n",
+        );
+        reset_bar(&path, 0).unwrap();
+        let c = Config::load(&path).unwrap();
+        let bar = &c.bars[0];
+        // The name, screen and default edge stay; the rest is the built-in bar.
+        assert_eq!(bar.panel.name, "Mine");
+        assert_eq!(bar.panel.monitor, 1);
+        assert_eq!(bar.panel.edge, Edge::Bottom);
+        let p = &bar.panel;
+        assert_eq!(p.mode, Mode::Full);
+        assert_eq!(p.thickness, 48);
+        assert_eq!(p.background, "#252A30");
+        assert_eq!(p.text_color, "#FFFFFF");
+        assert_eq!(p.font, "Segoe UI");
+        assert_eq!(p.radius, 0);
+        assert_eq!(p.opacity, 100);
+        assert_eq!(p.transparency, Transparency::Off);
+        assert_eq!(p.hide_native_taskbar, TaskbarMode::Full);
+        assert!(!bar.clock.format.is_24h());
+        assert!(!bar.clock.sunken);
+        assert_eq!(bar.tasks.text, TasksText::Running);
+        assert_eq!(bar.tasks.style, TaskStyle::Flat);
+        assert_eq!(bar.launcher.icon, LauncherIcon::Grid);
+        assert_eq!(bar.launcher.label, "");
+        assert!(!bar.launcher.recent);
+        assert_eq!(bar.volume.steps, 1);
+        assert_eq!(bar.showdesktop.icon, ShowDesktopIcon::Window);
+        assert!(bar.desktops.names.is_empty());
+        // The default modules are back in their default places.
+        let start: Vec<&str> = bar.layout.start.iter().map(|i| i.module.as_str()).collect();
+        let center: Vec<&str> = bar
+            .layout
+            .center
+            .iter()
+            .map(|i| i.module.as_str())
+            .collect();
+        let end: Vec<&str> = bar.layout.end.iter().map(|i| i.module.as_str()).collect();
+        assert_eq!(start, vec!["launcher"]);
+        assert_eq!(center, vec!["tasks"]);
+        assert_eq!(end, vec!["tray", "volume", "clock", "system"]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_bar_reset_keeps_a_taken_edge_and_leaves_the_tray_alone() {
+        let path = temp_config(
+            "officiumsera_test_reset_bar_place.toml",
+            "[[bar]]\n\n[bar.panel]\nname = \"One\"\nedge = \"top\"\nmonitor = 1\n\n[[bar.layout.end]]\nmodule = \"clock\"\nsize = 90\n\n[[bar]]\n\n[bar.panel]\nname = \"Two\"\nedge = \"bottom\"\nmonitor = 1\n\n[[bar.layout.end]]\nmodule = \"tray\"\nsize = 120\n",
+        );
+        reset_bar(&path, 0).unwrap();
+        let c = Config::load(&path).unwrap();
+        // Bar 2 holds the default edge, so bar 1 keeps its own.
+        assert_eq!(c.bars[0].panel.edge, Edge::Top);
+        // The tray stays on bar 2 only, so the reset leaves it out.
+        assert!(!c.bars[0].shows("tray"));
+        assert!(c.bars[1].shows("tray"));
+        assert_eq!(c.bars[0].layout.start[0].module, "launcher");
         let _ = std::fs::remove_file(&path);
     }
 

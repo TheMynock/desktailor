@@ -13,6 +13,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Add the 32-bit Rust target
         run: rustup target add i686-pc-windows-msvc
@@ -33,4 +35,22 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${{ github.ref_name }}" "desktailor-${{ github.ref_name }}-windows-x64.zip" --title "Desktailor ${{ github.ref_name }}" --generate-notes
+          # release-notes/<tag>.md holds the short change log for the release.
+          # If it is missing, fall back to auto-generated notes.
+          $tag = "${{ github.ref_name }}"
+          $zip = "desktailor-$tag-windows-x64.zip"
+          $notesFile = "release-notes/$tag.md"
+          if (Test-Path $notesFile) {
+            $body = (Get-Content -Path $notesFile -Raw).Trim()
+            $prev = git describe --tags --abbrev=0 "$tag^" 2>$null
+            if ($LASTEXITCODE -eq 0 -and $prev) {
+              $link = "https://github.com/${{ github.repository }}/compare/$prev...$tag"
+            } else {
+              $link = "https://github.com/${{ github.repository }}/commits/$tag"
+            }
+            $body = "$body`n`n**Full change log:** $link"
+            Set-Content -Path "release-body.md" -Value $body -Encoding utf8
+            gh release create $tag $zip --title "Desktailor $tag" --notes-file release-body.md
+          } else {
+            gh release create $tag $zip --title "Desktailor $tag" --generate-notes
+          }

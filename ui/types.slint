@@ -33,3 +33,27 @@ export struct WallpaperChoice {
     image: image,
     selected: bool,
 }
+
+// One part of the custom title bar layout: the title or a window button.
+export struct TitlebarItem {
+    // The config word: "title", "min", "max", "close".
+    kind: string,
+    // The name to show: "Title", "Minimize", "Maximize", "Close".
+    label: string,
+    // The place in its zone, or -1 for a part not on the title bar yet.
+    index: int,
+}
+
+// One placed part of the custom title bar preview, in preview coordinates.
+export struct PreviewPart {
+    kind: string,
+    label: string,
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+    // Its zone: 0 left, 1 center, 2 right.
+    zone: int,
+    // Its place in the zone.
+    index: int,
+}

@@ -3,7 +3,7 @@
 
 import { PopupTheme } from "theme.slint";
 import { WindowSizes } from "window_sizes.slint";
-import { CursorRow, MiniItem, SearchHit, WallpaperChoice } from "types.slint";
+import { CursorRow, MiniItem, PreviewPart, SearchHit, TitlebarItem, WallpaperChoice } from "types.slint";
 
 // ------------------------------------------------------------ settings ----
 // The panel options from the config file, in a window of their own (see
@@ -53,12 +53,17 @@ export global SettingsState {
     in property <int> titlebar-skin: 0;
     // The names of the skins, in skin order.
     in property <[string]> titlebar-skins: [];
-    // The saved custom title bars, by name, and the name typed to save one.
+    // The saved custom title bars, by name, the one in use, and the name typed
+    // to save one.
     in property <[string]> titlebar-setups: [];
+    in property <string> current-titlebar: "";
     in-out property <string> titlebar-setup-name: "";
     callback save-titlebar-setup(string);
     callback remove-titlebar-setup(int);
     callback use-titlebar-setup(int);
+    callback save-titlebar-over(int);
+    // Put every Custom title bar setting back to the built-in default.
+    callback reset-titlebar();
     // The name typed in the box, and the saved programs to leave alone.
     in-out property <string> titlebar-blacklist: "";
     in property <[string]> titlebar-blocked: [];
@@ -80,16 +85,30 @@ export global SettingsState {
     in property <int> titlebar-font: 0;
     in property <bool> titlebar-bold: true;
     in property <int> titlebar-glyphs: 0;
+    // 0 always, 1 only on hover, 2 no glyph.
+    in property <int> titlebar-glyph-mode: 0;
     in property <[string]> titlebar-fonts: [];
     in property <[string]> titlebar-glyph-styles: [];
-    in property <[string]> titlebar-button-orders: [];
-    // 0 left, 1 centered.
-    in property <int> titlebar-title-align: 0;
-    // 0 right side, 1 left side.
-    in property <int> titlebar-button-side: 0;
-    // Place in titlebar-button-orders: 0 to 5.
-    in property <int> titlebar-button-order: 0;
-    // 0 box buttons, 1 round stop lights.
+    // The custom title bar layout: the parts in three zones (left, center,
+    // right), the parts not on the title bar yet, and where the preview draws
+    // the parts on the title bar.
+    in property <[TitlebarItem]> tb-left: [];
+    in property <[TitlebarItem]> tb-center: [];
+    in property <[TitlebarItem]> tb-right: [];
+    in property <[TitlebarItem]> tb-palette: [];
+    in property <[PreviewPart]> preview-parts: [];
+    // A title bar part drag in progress. It shares the pointer position with
+    // the module drag.
+    in-out property <string> tb-drag-kind: "";
+    in-out property <string> tb-drag-label: "";
+    in-out property <bool> tb-drag-moved: false;
+    // A part was dropped on the title bar preview: the part, its zone, the
+    // place in that zone, and where it came from (zone -1 for a part from the
+    // row below the preview).
+    callback tb-drop(string, int, int, int, int);
+    // A part was dragged off the title bar preview: its zone and place.
+    callback tb-remove(int, int);
+    // 0 box buttons, 1 round stop lights, 2 squares.
     in property <int> titlebar-button-style: 0;
     // False draws glyphs directly on the caption, without button boxes.
     in property <bool> titlebar-button-bg: true;
@@ -345,7 +364,8 @@ export global SettingsState {
     callback choose(string, int);
     // A colour button: the config key it sets.
     callback pick-color(string);
-    // Every option back to the value in the default config file.
+    // The bar back to the built-in default bar: its look, modules and module
+    // options.
     callback restore();
     // Copy the bar at that place in "copy-bars" onto this one.
     callback copy-bar(int);
@@ -657,40 +677,87 @@ component PageScroll inherits Rectangle {
     }
 }
 
-// A colour box and a button that opens Windows' colour picker.
+// A colour box that opens Windows' colour picker. The config key the picked
+// colour goes to is `key`. The whole box takes the click.
 component Swatch inherits Rectangle {
     in property <color> value;
-    // The config key the picked colour goes to.
     in property <string> key;
+
+    height: 26px;
 
     Rectangle {
         x: 0px;
-        y: 5px;
-        width: 40px;
-        height: 22px;
+        y: 2px;
+        width: parent.width;
+        height: parent.height - 4px;
         border-radius: 3px;
         border-width: 1px;
-        border-color: PopupTheme.dim;
+        border-color: sw-ta.has-hover ? PopupTheme.text : PopupTheme.dim;
         background: root.value;
     }
 
-    Rectangle {
-        x: 48px;
+    sw-ta := TouchArea {
+        clicked => { SettingsState.pick-color(root.key); }
+    }
+}
+
+// One labelled colour box, for rows that hold a few colours side by side.
+component LabelSwatch inherits Rectangle {
+    in property <string> text;
+    in property <color> value;
+    in property <string> key;
+    in property <length> label-width: 30px;
+
+    height: 26px;
+
+    Text {
+        x: 0px;
+        width: root.label-width;
+        height: 100%;
+        text: root.text;
+        color: PopupTheme.dim;
+        font-size: 11px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    Swatch {
+        x: root.label-width + 4px;
         y: 0px;
-        width: parent.width - 48px;
-        height: 26px;
-        border-radius: 4px;
-        background: sw-ta.has-hover ? PopupTheme.hover : PopupTheme.faint;
-        Text {
-            text: "Change...";
-            width: 100%;
-            height: 100%;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            color: PopupTheme.text;
-            font-size: 12px;
-        }
-        sw-ta := TouchArea { clicked => { SettingsState.pick-color(root.key); } }
+        width: parent.width - root.label-width - 4px;
+        value: root.value;
+        key: root.key;
+    }
+}
+
+// A colour pair on one row: the active and the inactive colour.
+component DualSwatch inherits Rectangle {
+    in property <color> first: transparent;
+    in property <string> first-key: "";
+    in property <color> second: transparent;
+    in property <string> second-key: "";
+
+    height: 26px;
+    width: 250px;
+
+    LabelSwatch {
+        x: 0px;
+        y: 0px;
+        width: 120px;
+        text: "Active";
+        label-width: 42px;
+        value: root.first;
+        key: root.first-key;
+    }
+
+    LabelSwatch {
+        x: 126px;
+        y: 0px;
+        width: 124px;
+        text: "Inactive";
+        label-width: 52px;
+        value: root.second;
+        key: root.second-key;
     }
 }
 
@@ -829,12 +896,29 @@ component WallpaperTile inherits Rectangle {
     tile-hit := TouchArea { clicked => { if (root.clickable) { root.hit(); } } }
 }
 
-// A small heading over a list on a module page.
-component SubTitle inherits Text {
-    height: 20px;
-    color: PopupTheme.dim;
-    font-size: 11px;
-    vertical-alignment: center;
+// A small heading over a list on a module page. A thin line runs from the
+// title to the right edge, so each section reads apart.
+component SubTitle inherits Rectangle {
+    in property <string> text;
+    height: 22px;
+    width: 100%;
+
+    t := Text {
+        x: 0px;
+        height: 100%;
+        text: root.text;
+        color: PopupTheme.dim;
+        font-size: 11px;
+        vertical-alignment: center;
+    }
+    Rectangle {
+        x: t.width + 8px;
+        y: parent.height / 2;
+        width: Math.max(0px, parent.width - t.width - 8px);
+        height: 1px;
+        background: PopupTheme.dim;
+        opacity: 0.35;
+    }
 }
 
 // One row of a settings list: a name, and a button that changes it. A second
@@ -1189,21 +1273,57 @@ component MiniModule inherits Rectangle {
 }
 
 // One settings row: a label on the left, the control on the right. The
-// control sets its own place: x: 150px, width: 250px.
+// control sets its own place: x: 150px, width: 250px. When `help` is set, a
+// small ? beside the label shows the explanation on hover.
 component SettingRow inherits Rectangle {
     in property <string> label;
+    in property <string> help: "";
+    // Tells one help tip from the next: each row with help has its own id.
+    in property <int> help-id: 0;
 
-        height: 28px;
+    height: 28px;
     width: 100%;
 
     Text {
         x: 0px;
-        width: 140px;
+        width: root.help != "" ? 118px : 140px;
         height: 100%;
         text: root.label;
         color: PopupTheme.dim;
         font-size: 13px;
         vertical-alignment: center;
+        overflow: elide;
+    }
+
+    if root.help != "" : Rectangle {
+        x: 122px;
+        y: 6px;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: help-ta.has-hover ? PopupTheme.text : PopupTheme.dim;
+        background: help-ta.has-hover ? PopupTheme.hover : transparent;
+
+        Text {
+            width: 100%;
+            height: 100%;
+            text: "?";
+            color: help-ta.has-hover ? PopupTheme.text : PopupTheme.dim;
+            font-size: 10px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        help-ta := TouchArea {
+            changed has-hover => {
+                if (self.has-hover) {
+                    SettingsState.hover-module(root.help, root.help-id, self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+                } else {
+                    SettingsState.unhover-module(root.help-id);
+                }
+            }
+        }
     }
 
     @children
@@ -1212,7 +1332,7 @@ component SettingRow inherits Rectangle {
 // A button glyph drawn with the same shapes as the custom title bar skin:
 // flat lines, thick bold lines, Windows 9x boxes, or triangles.
 component PreviewGlyph inherits Rectangle {
-    // 0 minimize, 1 maximize (or restore), 2 close.
+    // 0 minimize, 1 maximize (or restore), 2 close, 3 pin, 4 roll up.
     in property <int> kind: 0;
     // 0 lines, 1 bold, 2 classic, 3 triangles.
     in property <int> style: 0;
@@ -1314,21 +1434,56 @@ component PreviewGlyph inherits Rectangle {
         horizontal-alignment: center;
         vertical-alignment: center;
     }
+
+    // Pin: a pushpin.
+    if root.kind == 3 : Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: transparent;
+        Rectangle { x: 2px; y: 1px; width: 8px; height: 2px; background: root.ink; }
+        Rectangle { x: 4px; y: 3px; width: 4px; height: 4px; background: root.ink; }
+        Rectangle { x: 5px; y: 7px; width: 2px; height: 4px; background: root.ink; }
+    }
+
+    // Roll up: an up arrow under the top edge.
+    if root.kind == 4 : Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: transparent;
+        Rectangle { x: 2px; y: 1px; width: 8px; height: 2px; background: root.ink; }
+        Text {
+            x: 0px;
+            y: 2px;
+            width: 12px;
+            height: 10px;
+            text: "▲";
+            color: root.ink;
+            font-size: 8px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
 }
 
 // One button in the Custom title bar preview: its fill and its glyph. A stop
-// light is a round button in its own color instead of a box.
+// light is a round button in its own color instead of a box; squares are
+// small square buttons.
 component PreviewButton inherits Rectangle {
     in property <int> kind: 0;
     in property <int> style: 0;
-    // 0 box, 1 stop light.
+    // 0 box, 1 stop light, 2 squares.
     in property <int> mode: 0;
     in property <bool> show-bg: true;
+    in property <bool> show-glyph: true;
     in property <color> tone: transparent;
     in property <color> light: transparent;
     in property <color> ink: #ffffff;
+    // The part of the button cell covered by a tab's top border.
+    in property <length> top-inset: 0px;
 
     property <length> dot: Math.min(12px, Math.max(8px, self.height - 12px));
+    property <length> inner-h: Math.max(1px, self.height - root.top-inset);
+    property <length> side: Math.min(14px, Math.max(8px, self.inner-h - 8px));
 
     // The box behind the glyph, unless boxes are off or the button is a light.
     Rectangle {
@@ -1344,8 +1499,15 @@ component PreviewButton inherits Rectangle {
         border-radius: root.dot / 2;
         background: root.light;
     }
+    if root.mode == 2 : Rectangle {
+        x: (parent.width - root.side) / 2;
+        y: root.top-inset + (root.inner-h - root.side) / 2;
+        width: root.side;
+        height: root.side;
+        background: root.tone;
+    }
 
-    PreviewGlyph {
+    if root.show-glyph : PreviewGlyph {
         x: (parent.width - 12px) / 2;
         y: (parent.height - 12px) / 2;
         kind: root.kind;
@@ -1354,16 +1516,15 @@ component PreviewButton inherits Rectangle {
     }
 }
 
-// A picture of the Custom title bar: the frame, the caption or tab with its
-// gradient, the title in the chosen font, and the buttons with their chosen
-// order, side, style and colors.
+// A picture of the Custom title bar with its parts placed by the settings
+// window. Drag a part to move it between the left, center and right areas or
+// off the title bar; the row below holds the parts that are off.
 component TitleBarPreview inherits Rectangle {
-    height: 128px;
+    height: 158px;
     border-radius: 4px;
     background: PopupTheme.faint;
     property <int> thick: Math.max(1, SettingsState.titlebar-thickness);
     property <int> glyphs: SettingsState.titlebar-glyphs;
-    property <int> order: SettingsState.titlebar-button-order;
     property <length> win-x: 16px;
     property <length> win-y: 14px;
     property <length> win-w: self.width - 32px;
@@ -1373,26 +1534,35 @@ component TitleBarPreview inherits Rectangle {
     property <length> tab-w: Math.min(root.win-w, 260px);
     property <length> cap-x: SettingsState.titlebar-tab == 2 ? root.win-x + root.win-w - root.tab-w : root.win-x;
     property <length> cap-w: root.tabbed ? root.tab-w : root.win-w;
-    property <length> btn-w: 132px;
-    property <length> btn-x: SettingsState.titlebar-button-side == 1 ? root.cap-x : root.cap-x + root.cap-w - root.btn-w;
-    property <length> btn-y: root.tabbed ? root.win-y : root.win-y + root.thick * 1px;
-    property <length> btn-h: root.tabbed ? root.bar-h : root.bar-h - root.thick * 2px;
-    property <length> text-x: SettingsState.titlebar-button-side == 1 ? root.btn-x + root.btn-w + 4px : root.cap-x + 10px;
-    property <length> text-right: SettingsState.titlebar-button-side == 1 ? root.cap-x + root.cap-w - 6px : root.btn-x - 4px;
-    property <length> text-w: Math.max(0px, root.text-right - root.text-x);
-    // The place of each button, left to right, for the six button orders.
-    property <int> min-slot: root.order == 2 || root.order == 4 ? 1 : (root.order == 3 || root.order == 5 ? 2 : 0);
-    property <int> max-slot: root.order == 2 || root.order == 3 ? 0 : (root.order == 1 || root.order == 4 ? 2 : 1);
-    property <int> close-slot: root.order == 1 || root.order == 3 ? 1 : (root.order == 4 || root.order == 5 ? 0 : 2);
+    property <length> body-y: root.win-y + root.bar-h;
+    property <length> body-h: root.win-h - root.bar-h;
 
-    // The window body, below the caption (or below the tab row).
+    // Where the pointer is during a title bar part drag: over the caption,
+    // which zone, and the place in that zone under the pointer.
+    property <bool> over: SettingsState.tb-drag-kind != "" && SettingsState.tb-drag-moved
+        && SettingsState.drag-x >= self.absolute-position.x + root.cap-x
+        && SettingsState.drag-x <= self.absolute-position.x + root.cap-x + root.cap-w
+        && SettingsState.drag-y >= self.absolute-position.y + root.win-y
+        && SettingsState.drag-y <= self.absolute-position.y + root.win-y + root.bar-h;
+    property <length> zone-w: root.cap-w / 3;
+    property <int> hover-zone: Math.max(0, Math.min(2, Math.floor((SettingsState.drag-x - self.absolute-position.x - root.cap-x) / Math.max(root.zone-w, 1px))));
+    property <int> hover-count: root.hover-zone == 0 ? SettingsState.tb-left.length : (root.hover-zone == 1 ? SettingsState.tb-center.length : SettingsState.tb-right.length);
+    property <length> hover-slot: root.zone-w / Math.max(1, root.hover-count);
+    property <int> hover-at: root.hover-count == 0 ? 0 : Math.round(Math.max(0, Math.min(root.hover-count, (SettingsState.drag-x - self.absolute-position.x - root.cap-x - root.hover-zone * root.zone-w) / Math.max(root.hover-slot, 1px))));
+    property <length> hover-x: root.hover-zone * root.zone-w
+        + (root.hover-count == 0
+            ? (root.hover-zone == 1 ? root.zone-w / 2 : (root.hover-zone == 2 ? root.zone-w : 0px))
+            : root.hover-at * root.hover-slot);
+
+    // The window body, below the caption (or below the tab row). A tabbed
+    // window draws its own border lines, with no line under the tab.
     Rectangle {
         x: root.win-x;
-        y: root.tabbed ? root.win-y + root.bar-h : root.win-y;
+        y: root.tabbed ? root.body-y : root.win-y;
         width: root.win-w;
-        height: root.win-h - (root.tabbed ? root.bar-h : 0px);
+        height: root.tabbed ? root.body-h : root.win-h;
         background: SettingsState.titlebar-caption;
-        border-width: root.thick * 1px;
+        border-width: root.tabbed ? 0px : root.thick * 1px;
         border-color: SettingsState.titlebar-border;
     }
     // The window's content below the caption.
@@ -1415,7 +1585,7 @@ component TitleBarPreview inherits Rectangle {
                 ? @linear-gradient(180deg, SettingsState.titlebar-caption 0%, SettingsState.titlebar-caption-end 100%)
                 : SettingsState.titlebar-caption);
     }
-    // The frame around the whole window, or around the tab when there is one.
+    // The frame around the whole window.
     if !root.tabbed : Rectangle {
         x: root.win-x;
         y: root.win-y;
@@ -1425,70 +1595,222 @@ component TitleBarPreview inherits Rectangle {
         border-color: SettingsState.titlebar-border;
         background: transparent;
     }
+    // A tab has its own frame, open at the bottom where it joins the window:
+    // no line runs between the tab and the window body.
+    if root.tabbed : Rectangle {
+        x: root.win-x;
+        y: root.body-y;
+        width: root.thick * 1px;
+        height: root.body-h;
+        background: SettingsState.titlebar-border;
+    }
+    if root.tabbed : Rectangle {
+        x: root.win-x + root.win-w - root.thick * 1px;
+        y: root.body-y;
+        width: root.thick * 1px;
+        height: root.body-h;
+        background: SettingsState.titlebar-border;
+    }
+    if root.tabbed : Rectangle {
+        x: root.win-x;
+        y: root.win-y + root.win-h - root.thick * 1px;
+        width: root.win-w;
+        height: root.thick * 1px;
+        background: SettingsState.titlebar-border;
+    }
+    // The top edge of the body outside the tab.
+    if root.tabbed && SettingsState.titlebar-tab == 1 : Rectangle {
+        x: root.cap-x + root.cap-w - root.thick * 1px;
+        y: root.body-y;
+        width: root.win-x + root.win-w - root.cap-x - root.cap-w + root.thick * 1px;
+        height: root.thick * 1px;
+        background: SettingsState.titlebar-border;
+    }
+    if root.tabbed && SettingsState.titlebar-tab == 2 : Rectangle {
+        x: root.win-x;
+        y: root.body-y;
+        width: root.cap-x - root.win-x + root.thick * 1px;
+        height: root.thick * 1px;
+        background: SettingsState.titlebar-border;
+    }
+    // The tab's top and sides.
     if root.tabbed : Rectangle {
         x: root.cap-x;
         y: root.win-y;
         width: root.cap-w;
+        height: root.thick * 1px;
+        background: SettingsState.titlebar-border;
+    }
+    if root.tabbed : Rectangle {
+        x: root.cap-x;
+        y: root.win-y;
+        width: root.thick * 1px;
         height: root.bar-h;
-        border-width: root.thick * 1px;
-        border-color: SettingsState.titlebar-border;
+        background: SettingsState.titlebar-border;
+    }
+    if root.tabbed : Rectangle {
+        x: root.cap-x + root.cap-w - root.thick * 1px;
+        y: root.win-y;
+        width: root.thick * 1px;
+        height: root.bar-h;
+        background: SettingsState.titlebar-border;
+    }
+    // The area under the pointer during a drag.
+    if root.over : Rectangle {
+        x: root.cap-x + root.hover-zone * root.zone-w;
+        y: root.win-y;
+        width: root.zone-w;
+        height: root.bar-h;
+        background: #3daee930;
+    }
+
+    // The title and the buttons where the layout holds them.
+    for part in SettingsState.preview-parts : Rectangle {
+        x: part.x;
+        y: part.y;
+        width: part.width;
+        height: part.height;
         background: transparent;
+        opacity: SettingsState.tb-drag-kind == part.kind && SettingsState.tb-drag-moved ? 0.3 : 1.0;
+
+        if part.kind == "title" : Text {
+            x: 4px;
+            width: parent.width - 8px;
+            height: 100%;
+            text: "Window title";
+            color: SettingsState.titlebar-text;
+            font-size: Math.max(8px, ((SettingsState.titlebar-height * 46) / 100) * 1px);
+            font-family: SettingsState.titlebar-font == 1 ? "Arial" : (SettingsState.titlebar-font == 2 ? "Tahoma" : (SettingsState.titlebar-font == 3 ? "Verdana" : "Segoe UI"));
+            font-weight: SettingsState.titlebar-bold ? 700 : 400;
+            horizontal-alignment: part.zone == 1 ? TextHorizontalAlignment.center : (part.zone == 2 ? TextHorizontalAlignment.right : TextHorizontalAlignment.left);
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if part.kind != "title" : PreviewButton {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            kind: part.kind == "min" ? 0 : (part.kind == "max" ? 1 : (part.kind == "close" ? 2 : (part.kind == "pin" ? 3 : 4)));
+            style: root.glyphs;
+            mode: SettingsState.titlebar-button-style;
+            show-bg: SettingsState.titlebar-button-bg;
+            show-glyph: SettingsState.titlebar-glyph-mode == 0
+                || (SettingsState.titlebar-glyph-mode == 1 && part-ta.has-hover);
+            tone: part.kind == "close" ? SettingsState.titlebar-close : SettingsState.titlebar-button;
+            light: part.kind == "min" ? SettingsState.titlebar-light-min : (part.kind == "max" ? SettingsState.titlebar-light-max : (part.kind == "close" ? SettingsState.titlebar-light-close : SettingsState.titlebar-button));
+            ink: part.kind == "close" ? SettingsState.titlebar-close-glyph : SettingsState.titlebar-glyph;
+            top-inset: root.tabbed ? root.thick * 1px : 0px;
+        }
+
+        part-ta := TouchArea {
+            moved => {
+                if (SettingsState.tb-drag-kind != ""
+                    && (Math.abs(SettingsState.drag-x - SettingsState.drag-start-x) > 4px
+                        || Math.abs(SettingsState.drag-y - SettingsState.drag-start-y) > 4px)) {
+                    SettingsState.tb-drag-moved = true;
+                }
+            }
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down) {
+                    SettingsState.tb-drag-kind = part.kind;
+                    SettingsState.tb-drag-label = part.label;
+                    SettingsState.tb-drag-moved = false;
+                    SettingsState.drag-x = self.absolute-position.x + self.mouse-x;
+                    SettingsState.drag-y = self.absolute-position.y + self.mouse-y;
+                    SettingsState.drag-start-x = SettingsState.drag-x;
+                    SettingsState.drag-start-y = SettingsState.drag-y;
+                } else if (event.kind == PointerEventKind.up) {
+                    SettingsState.drag-x = self.absolute-position.x + self.mouse-x;
+                    SettingsState.drag-y = self.absolute-position.y + self.mouse-y;
+                    if (SettingsState.tb-drag-moved) {
+                        if (root.over) {
+                            SettingsState.tb-drop(part.kind, root.hover-zone, root.hover-at, part.zone, part.index);
+                        } else if (part.kind != "close"
+                            && SettingsState.drag-x >= 150px
+                            && SettingsState.drag-x <= WindowSizes.settings-w
+                            && SettingsState.drag-y >= 0px
+                            && SettingsState.drag-y <= WindowSizes.settings-h) {
+                            SettingsState.tb-remove(part.zone, part.index);
+                        }
+                    }
+                    SettingsState.tb-drag-kind = "";
+                    SettingsState.tb-drag-moved = false;
+                }
+            }
+        }
     }
 
-    Text {
-        x: root.text-x;
-        y: root.btn-y;
-        width: root.text-w;
-        height: root.btn-h;
-        text: "Window title";
-        color: SettingsState.titlebar-text;
-        font-size: Math.max(8px, ((SettingsState.titlebar-height * 46) / 100) * 1px);
-        font-family: SettingsState.titlebar-font == 1 ? "Arial" : (SettingsState.titlebar-font == 2 ? "Tahoma" : (SettingsState.titlebar-font == 3 ? "Verdana" : "Segoe UI"));
-        font-weight: SettingsState.titlebar-bold ? 700 : 400;
-        horizontal-alignment: SettingsState.titlebar-title-align == 1 ? TextHorizontalAlignment.center : TextHorizontalAlignment.left;
+    // The place the part will land.
+    if root.over : Rectangle {
+        x: Math.max(root.cap-x, Math.min(root.cap-x + root.cap-w - 3px, root.cap-x + root.hover-x - 1.5px));
+        y: root.win-y;
+        width: 3px;
+        height: root.bar-h;
+        border-radius: 1.5px;
+        background: #3daee9;
+    }
+
+    // The parts that are not on the title bar. Drag one onto the preview.
+    if SettingsState.tb-palette.length == 0 : Text {
+        x: 4px;
+        y: 131px;
+        width: parent.width - 8px;
+        height: 24px;
+        text: "All parts are on the title bar.";
+        color: PopupTheme.dim;
+        font-size: 11px;
         vertical-alignment: center;
-        overflow: elide;
     }
+    for item[i] in SettingsState.tb-palette : Rectangle {
+        x: i * 70px;
+        y: 131px;
+        width: 66px;
+        height: 24px;
+        border-radius: 4px;
+        border-width: 1px;
+        border-color: PopupTheme.dim;
+        background: pal-ta.has-hover ? PopupTheme.hover : PopupTheme.faint;
 
-    // The three buttons, in the chosen order, on the chosen side.
-    PreviewButton {
-        x: root.btn-x + root.min-slot * 44px;
-        y: root.btn-y;
-        width: 44px;
-        height: root.btn-h;
-        kind: 0;
-        style: root.glyphs;
-        mode: SettingsState.titlebar-button-style;
-        show-bg: SettingsState.titlebar-button-bg;
-        tone: SettingsState.titlebar-button;
-        light: SettingsState.titlebar-light-min;
-        ink: SettingsState.titlebar-glyph;
-    }
-    PreviewButton {
-        x: root.btn-x + root.max-slot * 44px;
-        y: root.btn-y;
-        width: 44px;
-        height: root.btn-h;
-        kind: 1;
-        style: root.glyphs;
-        mode: SettingsState.titlebar-button-style;
-        show-bg: SettingsState.titlebar-button-bg;
-        tone: SettingsState.titlebar-button;
-        light: SettingsState.titlebar-light-max;
-        ink: SettingsState.titlebar-glyph;
-    }
-    PreviewButton {
-        x: root.btn-x + root.close-slot * 44px;
-        y: root.btn-y;
-        width: 44px;
-        height: root.btn-h;
-        kind: 2;
-        style: root.glyphs;
-        mode: SettingsState.titlebar-button-style;
-        show-bg: SettingsState.titlebar-button-bg;
-        tone: SettingsState.titlebar-close;
-        light: SettingsState.titlebar-light-close;
-        ink: SettingsState.titlebar-close-glyph;
+        Text {
+            width: 100%;
+            height: 100%;
+            text: item.label;
+            color: PopupTheme.text;
+            font-size: 10px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        pal-ta := TouchArea {
+            moved => {
+                if (SettingsState.tb-drag-kind != ""
+                    && (Math.abs(SettingsState.drag-x - SettingsState.drag-start-x) > 4px
+                        || Math.abs(SettingsState.drag-y - SettingsState.drag-start-y) > 4px)) {
+                    SettingsState.tb-drag-moved = true;
+                }
+            }
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down) {
+                    SettingsState.tb-drag-kind = item.kind;
+                    SettingsState.tb-drag-label = item.label;
+                    SettingsState.tb-drag-moved = false;
+                    SettingsState.drag-x = self.absolute-position.x + self.mouse-x;
+                    SettingsState.drag-y = self.absolute-position.y + self.mouse-y;
+                    SettingsState.drag-start-x = SettingsState.drag-x;
+                    SettingsState.drag-start-y = SettingsState.drag-y;
+                } else if (event.kind == PointerEventKind.up) {
+                    SettingsState.drag-x = self.absolute-position.x + self.mouse-x;
+                    SettingsState.drag-y = self.absolute-position.y + self.mouse-y;
+                    if (SettingsState.tb-drag-moved && root.over) {
+                        SettingsState.tb-drop(item.kind, root.hover-zone, root.hover-at, -1, -1);
+                    }
+                    SettingsState.tb-drag-kind = "";
+                    SettingsState.tb-drag-moved = false;
+                }
+            }
+        }
     }
 }
 
@@ -1755,6 +2077,8 @@ export component SettingsWindow inherits Window {
 
         SettingRow {
             label: "Start with Windows";
+            help: "Yes starts the bar when you sign in to Windows. Windows keeps this setting, not the config file, and it starts every bar.";
+            help-id: 4001;
             Pick {
                 x: 150px;
                 width: 250px;
@@ -1765,15 +2089,10 @@ export component SettingsWindow inherits Window {
             }
         }
 
-        Text {
-            text: "Yes starts the bar when you sign in to Windows. Windows keeps this setting, not the config file, and it starts every bar.";
-            color: PopupTheme.dim;
-            font-size: 11px;
-            wrap: word-wrap;
-        }
-
         SettingRow {
             label: "Windows taskbar";
+            help: "This choice belongs to the program: every bar uses it. \"Hide it\" keeps the Windows taskbar out of the way for as long as a bar is open.";
+            help-id: 4002;
             Pick {
                 x: 150px;
                 width: 250px;
@@ -1784,15 +2103,10 @@ export component SettingsWindow inherits Window {
             }
         }
 
-        Text {
-            text: "This choice belongs to the program: every bar uses it. \"Hide it\" keeps the Windows taskbar out of the way for as long as a bar is open.";
-            color: PopupTheme.dim;
-            font-size: 11px;
-            wrap: word-wrap;
-        }
-
         SettingRow {
             label: "Windows key";
+            help: "A tap of the Windows key opens the launcher. Clear the box to let Windows open its Start menu on that key. Ctrl+Alt+Space opens the launcher either way, and a right click on the launcher button opens the Start menu.";
+            help-id: 4003;
             Check {
                 x: 150px;
                 y: 1px;
@@ -1801,13 +2115,6 @@ export component SettingsWindow inherits Window {
                 checked: SettingsState.windows-key;
                 toggled(v) => { SettingsState.choose("keys.windows_key", v ? 1 : 0); }
             }
-        }
-
-        Text {
-            text: "A tap of the Windows key opens the launcher. Clear the box to let Windows open its Start menu on that key. Ctrl+Alt+Space opens the launcher either way, and a right click on the launcher button opens the Start menu.";
-            color: PopupTheme.dim;
-            font-size: 11px;
-            wrap: word-wrap;
         }
 
     }
@@ -1856,6 +2163,8 @@ export component SettingsWindow inherits Window {
 
         SettingRow {
             label: "Window title bars";
+            help: "When on, the bar redraws the title bar and borders of other windows in an old style. The switch, the skin and the Custom look are saved with each layout. Games with anti-cheat software, the desktop, UWP apps and programs that draw their own title bar are always left alone. The hook DLL officiumsera_hook.dll must sit beside the bar program.";
+            help-id: 4004;
             Check {
                 x: 150px;
                 y: 1px;
@@ -1864,13 +2173,6 @@ export component SettingsWindow inherits Window {
                 checked: SettingsState.titlebar-enabled;
                 toggled(v) => { SettingsState.choose("titlebar.enabled", v ? 1 : 0); }
             }
-        }
-
-        Text {
-            text: "When on, the bar redraws the title bar and borders of other windows in an old style. The switch, the skin and the Custom look are saved with each layout. Games with anti-cheat software, the desktop, UWP apps and programs that draw their own title bar are always left alone. The hook DLL officiumsera_hook.dll must sit beside the bar program.";
-            color: PopupTheme.dim;
-            font-size: 11px;
-            wrap: word-wrap;
         }
 
         SubTitle { text: "Built-in title bars"; }
@@ -1893,7 +2195,7 @@ export component SettingsWindow inherits Window {
         SubTitle { text: "Custom title bars"; }
 
         Text {
-            text: "Pick Custom to make your own title bar. Set it up on the Custom page under Title bars in the side bar, and save it under a name there. Saved title bars show here; a click uses one, and a saved layout brings back the look it was saved with.";
+            text: "Pick Custom to make your own title bar. Open Custom in the side bar to set it up and save it under a name. Saved title bars show here; a click uses one, and a saved layout brings back the look it was saved with.";
             color: PopupTheme.dim;
             font-size: 11px;
             wrap: word-wrap;
@@ -1925,6 +2227,8 @@ export component SettingsWindow inherits Window {
 
         SettingRow {
             label: "Leave alone";
+            help: "Type a program name, for example game.exe or game, and press Enter to add it to the list. The list is shared by every layout whenever skinning is on. Programs with game anti-cheat software are always left alone.";
+            help-id: 4028;
             Rectangle {
                 x: 150px;
                 y: 1px;
@@ -1947,12 +2251,6 @@ export component SettingsWindow inherits Window {
             }
         }
 
-        Text {
-            text: "Type a program name, for example game.exe or game, and press Enter to add it to the list. The list is shared by every layout whenever skinning is on. Programs with game anti-cheat software are always left alone.";
-            color: PopupTheme.dim;
-            font-size: 11px;
-            wrap: word-wrap;
-        }
 
         VerticalLayout {
             spacing: 2px;
@@ -2003,7 +2301,7 @@ export component SettingsWindow inherits Window {
         x: 0px;
         y: 0px;
         width: parent.width;
-        height: 180px;
+        height: 210px;
         background: PopupTheme.background;
 
         VerticalLayout {
@@ -2015,14 +2313,36 @@ export component SettingsWindow inherits Window {
 
             TitleBarPreview { }
         }
+
+        // Put every Custom title bar setting back to its default.
+        Rectangle {
+            x: parent.width - 124px;
+            y: 13px;
+            width: 112px;
+            height: 24px;
+            border-radius: 4px;
+            background: tb-reset.has-hover ? PopupTheme.hover : PopupTheme.faint;
+
+            Text {
+                width: 100%;
+                height: 100%;
+                text: "Reset to defaults";
+                color: PopupTheme.text;
+                font-size: 10px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            tb-reset := TouchArea { clicked => { SettingsState.reset-titlebar(); } }
+        }
     }
 
     custom-view := Flickable {
         content-y <=> SettingsState.page-scroll-y;
         x: 0px;
-        y: 180px;
+        y: 210px;
         width: parent.width;
-        height: parent.height - 180px;
+        height: parent.height - 210px;
         interactive: false;
         content-width: self.width;
         content-height: custom-page.preferred-height + 16px;
@@ -2032,10 +2352,26 @@ export component SettingsWindow inherits Window {
         spacing: 2px;
         alignment: start;
 
+        Text {
+            text: "Drag a part to another area or off the title bar. Drag a part from the row below the preview back to add it. Close always stays.";
+            color: PopupTheme.dim;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+
+        if SettingsState.titlebar-skin != 18 : Text {
+            text: "Custom is not the chosen skin. Pick Custom or a saved title bar on the Title bars page to use this look.";
+            color: PopupTheme.dim;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+
         SubTitle { text: "Saved title bars"; }
 
         SettingRow {
             label: "Save as";
+            help: "Press Enter to save the current look under this name. A saved title bar with the same name is replaced. Use loads a saved title bar; Save writes the current look back into the saved title bar it came from. Saved title bars show on the Title bars page.";
+            help-id: 4005;
             Rectangle {
                 x: 150px;
                 y: 1px;
@@ -2058,13 +2394,6 @@ export component SettingsWindow inherits Window {
             }
         }
 
-        Text {
-            text: "Type a name above and press Enter to save the Custom look as it is now. A saved title bar with the same name is replaced. Saved title bars show on the Title bars page, and a click there uses one.";
-            color: PopupTheme.dim;
-            font-size: 11px;
-            wrap: word-wrap;
-        }
-
         if SettingsState.titlebar-setups.length > 0 : VerticalLayout {
             height: SettingsState.titlebar-setups.length * 24px + 2px;
             alignment: start;
@@ -2074,38 +2403,17 @@ export component SettingsWindow inherits Window {
                 label: name;
                 action: "Use";
                 action2: "Remove";
+                // Only the saved title bar in use has a Save button: a change
+                // goes back into the saved title bar it came from.
+                action3: SettingsState.current-titlebar == name ? "Save" : "";
                 hit() => { SettingsState.use-titlebar-setup(i); }
                 hit2() => { SettingsState.remove-titlebar-setup(i); }
+                hit3() => { SettingsState.save-titlebar-over(i); }
             }
-        }
-
-        Text {
-            text: "The Custom skin redraws other windows with your own colors, caption height, border, title font and button glyphs. The look is saved with each layout, so a loaded layout brings its own Custom title bar back.";
-            color: PopupTheme.dim;
-            font-size: 11px;
-            wrap: word-wrap;
-        }
-
-        if SettingsState.titlebar-skin != 18 : Text {
-            text: "The Custom skin is not chosen now. Changes here apply when you pick Custom or a saved title bar on the Title bars page.";
-            color: PopupTheme.dim;
-            font-size: 11px;
-            wrap: word-wrap;
         }
 
         SubTitle { text: "Title"; }
 
-        SettingRow {
-            label: "Title align";
-            Pick {
-                x: 150px;
-                y: 1px;
-                width: 250px;
-                options: ["Left", "Centered"];
-                selected: SettingsState.titlebar-title-align;
-                picked(v) => { SettingsState.choose("titlebar.title_align", v); }
-            }
-        }
         SettingRow {
             label: "Title font";
             Pick {
@@ -2130,49 +2438,55 @@ export component SettingsWindow inherits Window {
         }
         SettingRow {
             label: "Title color";
-            Swatch {
+            DualSwatch {
                 x: 150px;
                 y: 1px;
-                width: 250px;
-                height: 26px;
-                value: SettingsState.titlebar-text;
-                key: "titlebar.text";
-            }
-        }
-        SettingRow {
-            label: "Title (inactive)";
-            Swatch {
-                x: 150px;
-                y: 1px;
-                width: 250px;
-                height: 26px;
-                value: SettingsState.titlebar-text-inactive;
-                key: "titlebar.text_inactive";
+                first: SettingsState.titlebar-text;
+                first-key: "titlebar.text";
+                second: SettingsState.titlebar-text-inactive;
+                second-key: "titlebar.text_inactive";
             }
         }
 
         SubTitle { text: "Title bar and shape"; }
 
         SettingRow {
-            label: "Title bar color";
-            Swatch {
+            label: "Tab shape";
+            help: "A tab keeps only the caption beside the title; the rest of the top strip shows the desktop.";
+            help-id: 4006;
+            Pick {
                 x: 150px;
                 y: 1px;
                 width: 250px;
-                height: 26px;
-                value: SettingsState.titlebar-caption;
-                key: "titlebar.caption";
+                options: ["Full width", "Tab on left", "Tab on right"];
+                selected: SettingsState.titlebar-tab;
+                picked(v) => { SettingsState.choose("titlebar.tab", v); }
             }
         }
         SettingRow {
-            label: "Title bar (inactive)";
-            Swatch {
+            label: "Caption height";
+            help: "Height of the title bar caption, 18 to 48 px.";
+            help-id: 4007;
+            Stepper {
                 x: 150px;
-                y: 1px;
                 width: 250px;
-                height: 26px;
-                value: SettingsState.titlebar-caption-inactive;
-                key: "titlebar.caption_inactive";
+                y: 1px;
+                value: SettingsState.titlebar-height;
+                minus => { SettingsState.step("titlebar.height", -1); }
+                plus => { SettingsState.step("titlebar.height", 1); }
+            }
+        }
+        SettingRow {
+            label: "Border thickness";
+            help: "Thickness of the border around the window, 1 to 4 px.";
+            help-id: 4008;
+            Stepper {
+                x: 150px;
+                width: 250px;
+                y: 1px;
+                value: SettingsState.titlebar-thickness;
+                minus => { SettingsState.step("titlebar.thickness", -1); }
+                plus => { SettingsState.step("titlebar.thickness", 1); }
             }
         }
         SettingRow {
@@ -2181,38 +2495,32 @@ export component SettingsWindow inherits Window {
                 x: 150px;
                 y: 1px;
                 width: 250px;
-                options: ["Solid color", "Left to right", "Top to bottom"];
+                options: ["Solid", "Left to right", "Top to bottom"];
                 selected: SettingsState.titlebar-gradient;
                 picked(v) => { SettingsState.choose("titlebar.gradient", v); }
             }
         }
-        if SettingsState.titlebar-gradient != 0 : SettingRow {
-            label: "Gradient end";
-            Swatch {
+        SettingRow {
+            label: SettingsState.titlebar-gradient == 1 ? "Left color" : (SettingsState.titlebar-gradient == 2 ? "Top color" : "Title bar color");
+            DualSwatch {
                 x: 150px;
                 y: 1px;
-                width: 250px;
-                height: 26px;
-                value: SettingsState.titlebar-caption-end;
-                key: "titlebar.caption_end";
+                first: SettingsState.titlebar-caption;
+                first-key: "titlebar.caption";
+                second: SettingsState.titlebar-caption-inactive;
+                second-key: "titlebar.caption_inactive";
             }
         }
         if SettingsState.titlebar-gradient != 0 : SettingRow {
-            label: "End (inactive)";
-            Swatch {
+            label: SettingsState.titlebar-gradient == 1 ? "Right color" : "Bottom color";
+            DualSwatch {
                 x: 150px;
                 y: 1px;
-                width: 250px;
-                height: 26px;
-                value: SettingsState.titlebar-caption-end-inactive;
-                key: "titlebar.caption_end_inactive";
+                first: SettingsState.titlebar-caption-end;
+                first-key: "titlebar.caption_end";
+                second: SettingsState.titlebar-caption-end-inactive;
+                second-key: "titlebar.caption_end_inactive";
             }
-        }
-        Text {
-            text: "Solid color fills the title bar with the title bar color. Left to right starts with the title bar color at the left edge and ends with the gradient end color at the right edge. Top to bottom starts at the top edge and ends at the bottom edge. The preview above shows the active colors; inactive colors apply to windows without the focus.";
-            color: PopupTheme.dim;
-            font-size: 11px;
-            wrap: word-wrap;
         }
         SettingRow {
             label: "Border color";
@@ -2225,117 +2533,39 @@ export component SettingsWindow inherits Window {
                 key: "titlebar.border";
             }
         }
-        SettingRow {
-            label: "Caption height";
-            Stepper {
-                x: 150px;
-                width: 250px;
-                y: 1px;
-                value: SettingsState.titlebar-height;
-                minus => { SettingsState.step("titlebar.height", -1); }
-                plus => { SettingsState.step("titlebar.height", 1); }
-            }
-        }
-        SettingRow {
-            label: "Border thickness";
-            Stepper {
-                x: 150px;
-                width: 250px;
-                y: 1px;
-                value: SettingsState.titlebar-thickness;
-                minus => { SettingsState.step("titlebar.thickness", -1); }
-                plus => { SettingsState.step("titlebar.thickness", 1); }
-            }
-        }
-        SettingRow {
-            label: "Tab shape";
-            Pick {
-                x: 150px;
-                y: 1px;
-                width: 250px;
-                options: ["Full width", "Tab on left", "Tab on right"];
-                selected: SettingsState.titlebar-tab;
-                picked(v) => { SettingsState.choose("titlebar.tab", v); }
-            }
-        }
-        Text {
-            text: "A tab keeps only the caption part beside the title; the rest of the top strip shows the desktop, as the BeOS title bar does. The caption height stays between 18 and 48, and the border thickness between 1 and 4.";
-            color: PopupTheme.dim;
-            font-size: 11px;
-            wrap: word-wrap;
-        }
 
         SubTitle { text: "Buttons"; }
 
         SettingRow {
-            label: "Button side";
-            Pick {
-                x: 150px;
-                y: 1px;
-                width: 250px;
-                options: ["Right side", "Left side"];
-                selected: SettingsState.titlebar-button-side;
-                picked(v) => { SettingsState.choose("titlebar.button_side", v); }
-            }
-        }
-
-        Text {
-            text: "Button order";
-            height: 22px;
-            color: PopupTheme.dim;
-            font-size: 13px;
-            vertical-alignment: center;
-        }
-        Rectangle {
-            height: 3 * 32px - 4px;
-            width: 100%;
-
-            for label[i] in SettingsState.titlebar-button-orders : ChoiceButton {
-                x: Math.mod(i, 2) * ((parent.width - 4px) / 2 + 4px);
-                y: Math.floor(i / 2) * 32px;
-                width: (parent.width - 4px) / 2;
-                height: 28px;
-                text: label;
-                selected: SettingsState.titlebar-button-order == i;
-                hit() => { SettingsState.choose("titlebar.button_order", i); }
-            }
-        }
-        Text {
-            text: "The buttons show in the same order from left to right, as in the preview above.";
-            color: PopupTheme.dim;
-            font-size: 11px;
-            wrap: word-wrap;
-        }
-
-        SettingRow {
             label: "Button style";
+            help: "Box buttons fill the whole button. Stop lights are round colored dots. Squares are small square buttons in the button colors.";
+            help-id: 4041;
             Pick {
                 x: 150px;
                 y: 1px;
                 width: 250px;
-                options: ["Box buttons", "Stop lights"];
+                options: ["Box buttons", "Stop lights", "Squares"];
                 selected: SettingsState.titlebar-button-style;
                 picked(v) => { SettingsState.choose("titlebar.button_style", v); }
             }
         }
-
-        SubTitle { text: "Button glyphs"; }
-
-        PickGrid {
-            cols: 4;
-            options: SettingsState.titlebar-glyph-styles;
-            selected: SettingsState.titlebar-glyphs;
-            picked(i) => { SettingsState.choose("titlebar.glyphs", i); }
+        SettingRow {
+            label: "Glyphs";
+            help: "Always shows the button glyphs. On hover shows a glyph only while the mouse is over its button. No glyph hides the glyphs.";
+            help-id: 4040;
+            Pick {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                options: ["Always", "On hover", "No glyph"];
+                selected: SettingsState.titlebar-glyph-mode;
+                picked(v) => { SettingsState.choose("titlebar.glyph_mode", v); }
+            }
         }
-        Text {
-            text: "Button glyphs are the marks on the buttons. Lines: thin strokes. Bold: thick strokes. Classic: a window box and a low bar. Triangles: up and down arrows, like Slate Line.";
-            color: PopupTheme.dim;
-            font-size: 11px;
-            wrap: word-wrap;
-        }
-
         if SettingsState.titlebar-button-style == 0 : SettingRow {
             label: "Button backgrounds";
+            help: "Clear the box to draw the glyphs directly on the title bar.";
+            help-id: 4009;
             Check {
                 x: 150px;
                 y: 1px;
@@ -2345,13 +2575,7 @@ export component SettingsWindow inherits Window {
                 toggled(v) => { SettingsState.choose("titlebar.button_bg", v ? 1 : 0); }
             }
         }
-        if SettingsState.titlebar-button-style == 0 : Text {
-            text: "Clear the box to draw the glyphs directly on the title bar color. With a gradient, the color behind a button is the color halfway along the gradient.";
-            color: PopupTheme.dim;
-            font-size: 11px;
-            wrap: word-wrap;
-        }
-        if SettingsState.titlebar-button-style == 0 && SettingsState.titlebar-button-bg : SettingRow {
+        if (SettingsState.titlebar-button-style == 0 && SettingsState.titlebar-button-bg) || SettingsState.titlebar-button-style == 2 : SettingRow {
             label: "Button color";
             Swatch {
                 x: 150px;
@@ -2362,7 +2586,7 @@ export component SettingsWindow inherits Window {
                 key: "titlebar.button";
             }
         }
-        if SettingsState.titlebar-button-style == 0 && SettingsState.titlebar-button-bg : SettingRow {
+        if (SettingsState.titlebar-button-style == 0 && SettingsState.titlebar-button-bg) || SettingsState.titlebar-button-style == 2 : SettingRow {
             label: "Close button color";
             Swatch {
                 x: 150px;
@@ -2373,63 +2597,69 @@ export component SettingsWindow inherits Window {
                 key: "titlebar.close";
             }
         }
-        if SettingsState.titlebar-button-style == 0 : SettingRow {
-            label: "Button glyph color";
-            Swatch {
+        if SettingsState.titlebar-button-style != 1 && SettingsState.titlebar-glyph-mode != 2 : SettingRow {
+            label: "Glyph color";
+            LabelSwatch {
                 x: 150px;
                 y: 1px;
-                width: 250px;
-                height: 26px;
+                width: 130px;
+                text: "Min/Max";
+                label-width: 48px;
                 value: SettingsState.titlebar-glyph;
                 key: "titlebar.glyph";
             }
-        }
-        if SettingsState.titlebar-button-style == 0 : SettingRow {
-            label: "Close glyph color";
-            Swatch {
-                x: 150px;
+            LabelSwatch {
+                x: 286px;
                 y: 1px;
-                width: 250px;
-                height: 26px;
+                width: 114px;
+                text: "Close";
+                label-width: 36px;
                 value: SettingsState.titlebar-close-glyph;
                 key: "titlebar.close_glyph";
             }
         }
         if SettingsState.titlebar-button-style == 1 : SettingRow {
-            label: "Minimize light";
-            Swatch {
+            label: "Light colors";
+            help: "Round lights in their own colors. Each glyph is a dark shade of its light.";
+            help-id: 4010;
+            LabelSwatch {
                 x: 150px;
                 y: 1px;
-                width: 250px;
-                height: 26px;
+                width: 80px;
+                text: "Min";
+                label-width: 28px;
                 value: SettingsState.titlebar-light-min;
                 key: "titlebar.light_min";
             }
-        }
-        if SettingsState.titlebar-button-style == 1 : SettingRow {
-            label: "Maximize light";
-            Swatch {
-                x: 150px;
+            LabelSwatch {
+                x: 234px;
                 y: 1px;
-                width: 250px;
-                height: 26px;
+                width: 80px;
+                text: "Max";
+                label-width: 28px;
                 value: SettingsState.titlebar-light-max;
                 key: "titlebar.light_max";
             }
-        }
-        if SettingsState.titlebar-button-style == 1 : SettingRow {
-            label: "Close light";
-            Swatch {
-                x: 150px;
+            LabelSwatch {
+                x: 318px;
                 y: 1px;
-                width: 250px;
-                height: 26px;
+                width: 82px;
+                text: "Close";
+                label-width: 32px;
                 value: SettingsState.titlebar-light-close;
                 key: "titlebar.light_close";
             }
         }
-        if SettingsState.titlebar-button-style == 1 : Text {
-            text: "Stop lights are round buttons with their own colors. Each glyph takes a dark shade of its light color, so the button and glyph color boxes are not used.";
+        if SettingsState.titlebar-glyph-mode != 2 : SubTitle { text: "Button glyphs"; }
+
+        if SettingsState.titlebar-glyph-mode != 2 : PickGrid {
+            cols: 4;
+            options: SettingsState.titlebar-glyph-styles;
+            selected: SettingsState.titlebar-glyphs;
+            picked(i) => { SettingsState.choose("titlebar.glyphs", i); }
+        }
+        if SettingsState.titlebar-glyph-mode != 2 : Text {
+            text: "Lines and Bold: thin or thick strokes. Classic: Windows 9x boxes. Triangles: arrows.";
             color: PopupTheme.dim;
             font-size: 11px;
             wrap: word-wrap;
@@ -2441,9 +2671,9 @@ export component SettingsWindow inherits Window {
     // fixed preview.
     if custom-view.content-height > custom-view.height : PageScroll {
         x: parent.width - 12px;
-        y: 180px;
+        y: 210px;
         width: 12px;
-        height: parent.height - 180px;
+        height: parent.height - 210px;
         content-height: custom-view.content-height;
         page-height: custom-view.height;
         viewport-y <=> SettingsState.page-scroll-y;
@@ -2507,6 +2737,8 @@ export component SettingsWindow inherits Window {
         // Type a name and press Enter to keep the whole setup under it.
         SettingRow {
             label: "Save as";
+            help: "Type a name above and press Enter to save the whole setup: every bar, the modules on them, their looks, their title bar and their wallpaper. Your pins, task order and tray lists stay as they are. Saved layouts are files in the layouts folder beside config.toml. Save writes the current setup back into the layout it came from. It shows on that layout only, and not while a built-in layout is in use.";
+            help-id: 4029;
             Rectangle {
                 x: 150px;
                 y: 1px;
@@ -2528,20 +2760,6 @@ export component SettingsWindow inherits Window {
                     accepted() => { SettingsState.save-layout(self.text); }
                 }
             }
-        }
-
-        Text {
-            text: "Type a name above and press Enter to save the whole setup: every bar, the modules on them, their looks, their title bar and their wallpaper. Your pins, task order and tray lists stay as they are. Saved layouts are files in the layouts folder beside config.toml.";
-            color: PopupTheme.dim;
-            font-size: 11px;
-            wrap: word-wrap;
-        }
-
-        Text {
-            text: "Save writes the current setup back into the layout it came from. It shows on that layout only, and not while a built-in layout is in use.";
-            color: PopupTheme.dim;
-            font-size: 11px;
-            wrap: word-wrap;
         }
 
         if SettingsState.layout-names.length > 0 : VerticalLayout {
@@ -2628,17 +2846,39 @@ export component SettingsWindow inherits Window {
         spacing: 2px;
         alignment: start;
 
-        // The bar's name, with the one way to remove this bar beside it: the
-        // page shows which bar the button removes.
+        // The bar's name, with Reset to defaults and the one way to remove
+        // this bar beside it: the page shows which bar the buttons change.
         Rectangle {
             height: 26px;
             width: 100%;
 
             PageTitle {
                 x: 0px;
-                width: parent.width - 120px;
+                width: parent.width - 236px;
                 text: SettingsState.bar-name;
                 overflow: elide;
+            }
+
+            // Back to the default look, modules and options of this bar.
+            Rectangle {
+                x: parent.width - 230px;
+                y: 1px;
+                width: 112px;
+                height: 24px;
+                border-radius: 4px;
+                background: bar-reset.has-hover ? PopupTheme.hover : PopupTheme.faint;
+
+                Text {
+                    width: 100%;
+                    height: 100%;
+                    text: "Reset to defaults";
+                    color: PopupTheme.text;
+                    font-size: 10px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                bar-reset := TouchArea { clicked => { SettingsState.restore(); } }
             }
 
             // The last bar stays: the program always shows one.
@@ -2872,11 +3112,11 @@ export component SettingsWindow inherits Window {
             }
         }
 
-        // A picked spacer: its size, in steps of 4 px. The row keeps its place
-        // while no spacer is picked, so the page does not jump.
-        SettingRow {
+        // A picked spacer: its size, in steps of 4 px. The row shows only
+        // while a spacer on the bar is picked.
+        if SettingsState.spacer-zone >= 0 && SettingsState.spacer-index >= 0 : SettingRow {
             label: "Spacer size";
-            if SettingsState.spacer-zone >= 0 : Stepper {
+            Stepper {
                 x: 150px;
                 width: 250px;
                 y: 1px;
@@ -2948,6 +3188,8 @@ export component SettingsWindow inherits Window {
 
         SettingRow {
             label: "Auto-hide";
+            help: "Yes takes the bar off its edge. Move the mouse to that edge and the bar comes back. It goes away again when the mouse leaves it.";
+            help-id: 4011;
             Pick {
                 x: 150px;
                 width: 250px;
@@ -2958,15 +3200,10 @@ export component SettingsWindow inherits Window {
             }
         }
 
-        Text {
-            text: "Yes takes the bar off its edge. Move the mouse to that edge and the bar comes back. It goes away again when the mouse leaves it.";
-            color: PopupTheme.dim;
-            font-size: 11px;
-            wrap: word-wrap;
-        }
-
         SettingRow {
             label: "Bar thickness";
+            help: "Bar thickness, 24 to 120 px.";
+            help-id: 4012;
             Stepper {
                 x: 150px;
                 width: 250px;
@@ -2979,6 +3216,8 @@ export component SettingsWindow inherits Window {
 
         SettingRow {
             label: "Dock maximum";
+            help: "Longest dock, in dock mode. 0 means one third of the screen edge, the largest size.";
+            help-id: 4013;
             Stepper {
                 x: 150px;
                 width: 250px;
@@ -2992,6 +3231,8 @@ export component SettingsWindow inherits Window {
 
         SettingRow {
             label: "Dock margin";
+            help: "Gap between the dock and the screen edge, in dock mode.";
+            help-id: 4014;
             Stepper {
                 x: 150px;
                 width: 250px;
@@ -3004,6 +3245,8 @@ export component SettingsWindow inherits Window {
 
         SettingRow {
             label: "End padding";
+            help: "Empty space at both ends of the bar.";
+            help-id: 4015;
             Stepper {
                 x: 150px;
                 width: 250px;
@@ -3016,6 +3259,8 @@ export component SettingsWindow inherits Window {
 
         SettingRow {
             label: "Item spacing";
+            help: "Gap between two items.";
+            help-id: 4016;
             Stepper {
                 x: 150px;
                 width: 250px;
@@ -3028,6 +3273,8 @@ export component SettingsWindow inherits Window {
 
         SettingRow {
             label: "Corners";
+            help: "Round the bar's corners, 0 to 40 px.";
+            help-id: 4017;
             Stepper {
                 x: 150px;
                 width: 250px;
@@ -3041,6 +3288,8 @@ export component SettingsWindow inherits Window {
 
         SettingRow {
             label: "Opacity";
+            help: "How solid the bar is, 20 to 100.";
+            help-id: 4018;
             Stepper {
                 x: 150px;
                 width: 250px;
@@ -3053,6 +3302,8 @@ export component SettingsWindow inherits Window {
 
         SettingRow {
             label: "Transparency";
+            help: "Off is solid. Clear shows the desktop as it is. Glass keeps most of the bar's color. Frosted keeps little. The menus follow the bar.";
+            help-id: 4019;
             Pick {
                 x: 150px;
                 width: 250px;
@@ -3061,13 +3312,6 @@ export component SettingsWindow inherits Window {
                 selected: SettingsState.transparency;
                 picked(v) => { SettingsState.choose("transparency", v); }
             }
-        }
-
-        Text {
-            text: "Corners rounds the bar. Opacity is how solid it is, 20 to 100. Transparency Off is solid; Clear shows the desktop as it is; Glass keeps most of the bar's color; Frosted keeps little. The menus follow the bar.";
-            color: PopupTheme.dim;
-            font-size: 11px;
-            wrap: word-wrap;
         }
 
         SettingRow {
@@ -3106,35 +3350,6 @@ export component SettingsWindow inherits Window {
             }
         }
 
-        Rectangle {
-            height: 34px;
-            width: 100%;
-            Rectangle {
-                x: 150px;
-                y: 4px;
-                width: 250px;
-                height: 26px;
-                border-radius: 4px;
-                background: restore-ta.has-hover ? PopupTheme.hover : PopupTheme.faint;
-                Text {
-                    text: "Restore defaults";
-                    width: 100%;
-                    height: 100%;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                    color: PopupTheme.text;
-                    font-size: 12px;
-                }
-                restore-ta := TouchArea { clicked => { SettingsState.restore(); } }
-            }
-        }
-
-        Text {
-            text: "Bar thickness stays between 24 and 120. The dock minimum, maximum and margin only apply in dock mode; a maximum of 0 means the whole screen edge, the largest size. End padding is the empty space at both ends of the bar; item spacing is the gap between two items.";
-            color: PopupTheme.dim;
-            font-size: 11px;
-            wrap: word-wrap;
-        }
     }
     }
 
@@ -3897,6 +4112,8 @@ export component SettingsWindow inherits Window {
             // Clock: the face.
             if SettingsState.module-kinds[SettingsState.page - 8] == "clock" : SettingRow {
                 label: "Face";
+                help: "12h shows am/pm beside the time. 24h shows the hours from 0 to 23.";
+                help-id: 4020;
                 Pick {
                     x: 150px;
                     y: 1px;
@@ -3906,15 +4123,10 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("clock.format", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "clock" : Text {
-                height: 36px;
-                text: "12h shows am/pm beside the time. 24h shows the hours from 0 to 23.";
-                color: PopupTheme.dim;
-                font-size: 11px;
-                wrap: word-wrap;
-            }
             if SettingsState.module-kinds[SettingsState.page - 8] == "clock" : SettingRow {
                 label: "Box";
+                help: "Sunken draws a pressed-in box behind the time, as the Windows 95 clock sat.";
+                help-id: 4021;
                 Pick {
                     x: 150px;
                     y: 1px;
@@ -3924,15 +4136,10 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("clock.sunken", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "clock" : Text {
-                height: 30px;
-                text: "Sunken draws a pressed-in box behind the time, as the Windows 95 clock sat.";
-                color: PopupTheme.dim;
-                font-size: 11px;
-                wrap: word-wrap;
-            }
             if SettingsState.module-kinds[SettingsState.page - 8] == "clock" : SettingRow {
                 label: "Date";
+                help: "Below puts the date on a second line. Beside puts it on the same line, with a small gap.";
+                help-id: 4022;
                 Pick {
                     x: 150px;
                     y: 1px;
@@ -3942,17 +4149,12 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("clock.date", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "clock" : Text {
-                height: 30px;
-                text: "Below puts the date on a second line. Beside puts it on the same line, with a small gap.";
-                color: PopupTheme.dim;
-                font-size: 11px;
-                wrap: word-wrap;
-            }
 
             // Launcher: how many rows the app list shows.
             if SettingsState.module-kinds[SettingsState.page - 8] == "launcher" : SettingRow {
                 label: "App rows";
+                help: "The open app list shows this many rows before it scrolls.";
+                help-id: 4023;
                 Stepper {
                     x: 150px;
                     width: 250px;
@@ -3962,15 +4164,10 @@ export component SettingsWindow inherits Window {
                     plus => { SettingsState.step("launcher.max_rows", 1); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "launcher" : Text {
-                height: 30px;
-                text: "The open app list shows this many rows before it scrolls.";
-                color: PopupTheme.dim;
-                font-size: 11px;
-                wrap: word-wrap;
-            }
             if SettingsState.module-kinds[SettingsState.page - 8] == "launcher" : SettingRow {
                 label: "Recent";
+                help: "Recent shows the last apps you started and your latest documents in the open list. Pins: a single dash is a separator, \"Label|command\" sets a label, and \"@Folder|Label|command;...\" makes a folder. Drag a pinned tile to move it.";
+                help-id: 4024;
                 Pick {
                     x: 150px;
                     y: 1px;
@@ -3980,17 +4177,12 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("launcher.recent", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "launcher" : Text {
-                height: 44px;
-                text: "Recent shows the last apps you started and your latest documents in the open list. Pins: a single dash is a separator, \"Label|command\" sets a label, and \"@Folder|Label|command;...\" makes a folder. Drag a pinned tile to move it.";
-                color: PopupTheme.dim;
-                font-size: 11px;
-                wrap: word-wrap;
-            }
 
             // The launcher button itself: a word, a picture, an edge.
             if SettingsState.module-kinds[SettingsState.page - 8] == "launcher" : SettingRow {
                 label: "Button word";
+                help: "A word beside the icon, as \"Start\". Press Enter to save it. The button grows to fit the word. Leave it empty for an icon only.";
+                help-id: 4025;
                 Rectangle {
                     x: 150px;
                     y: 1px;
@@ -4013,15 +4205,10 @@ export component SettingsWindow inherits Window {
                     }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "launcher" : Text {
-                height: 44px;
-                text: "A word beside the icon, as \"Start\". Press Enter to save it. The button grows to fit the word. Leave it empty for an icon only.";
-                color: PopupTheme.dim;
-                font-size: 11px;
-                wrap: word-wrap;
-            }
             if SettingsState.module-kinds[SettingsState.page - 8] == "launcher" : SettingRow {
                 label: "Icon";
+                help: "Flag draws four panes that look like a small waving flag.";
+                help-id: 4026;
                 Pick {
                     x: 150px;
                     y: 1px;
@@ -4055,6 +4242,8 @@ export component SettingsWindow inherits Window {
             }
             if SettingsState.module-kinds[SettingsState.page - 8] == "launcher" : SettingRow {
                 label: "Button";
+                help: "Raised puts a light and dark edge around the button.";
+                help-id: 4027;
                 Pick {
                     x: 150px;
                     y: 1px;
@@ -4063,13 +4252,6 @@ export component SettingsWindow inherits Window {
                     selected: SettingsState.launcher-raised;
                     picked(v) => { SettingsState.choose("launcher.raised", v); }
                 }
-            }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "launcher" : Text {
-                height: 30px;
-                text: "Flag draws four panes that look like a small waving flag. Raised puts a light and dark edge around the button.";
-                color: PopupTheme.dim;
-                font-size: 11px;
-                wrap: word-wrap;
             }
 
             // Pinned apps, the apps that can still be pinned, and the
@@ -4191,17 +4373,11 @@ export component SettingsWindow inherits Window {
                 }
             }
 
-            if SettingsState.module-kinds[SettingsState.page - 8] == "tasks" : Text {
-                height: 44px;
-                text: "The task list shows one button per open window. Right-click a button to pin its program, so it stays at the front.";
-                color: PopupTheme.dim;
-                font-size: 11px;
-                wrap: word-wrap;
-            }
-
             // How the task buttons look.
             if SettingsState.module-kinds[SettingsState.page - 8] == "tasks" : SettingRow {
                 label: "Text";
+                help: "The task list shows one button per open window. Right-click a button to pin its program, so it stays at the front. Running apps shows a word for each window; Icons only shows the icon alone.";
+                help-id: 4030;
                 Pick {
                     x: 150px;
                     width: 250px;
@@ -4288,6 +4464,8 @@ export component SettingsWindow inherits Window {
 
             if SettingsState.module-kinds[SettingsState.page - 8] == "desktops" : SettingRow {
                 label: "Names";
+                help: "Names for the virtual desktops, in Windows' order, separated by commas. Leave one empty to show its number. Press Enter to save.";
+                help-id: 4031;
                 Rectangle {
                     x: 150px;
                     y: 1px;
@@ -4309,15 +4487,10 @@ export component SettingsWindow inherits Window {
                     }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "desktops" : Text {
-                height: 44px;
-                text: "Names for the virtual desktops, in Windows' order, separated by commas. Leave one empty to show its number. Press Enter to save.";
-                color: PopupTheme.dim;
-                font-size: 11px;
-                wrap: word-wrap;
-            }
             if SettingsState.module-kinds[SettingsState.page - 8] == "system" : SettingRow {
                 label: "Style";
+                help: "The gear opens the system panel: network, Bluetooth, power, the settings window and the bar's own shutdown.";
+                help-id: 4032;
                 Pick {
                     x: 150px;
                     width: 250px;
@@ -4369,13 +4542,6 @@ export component SettingsWindow inherits Window {
                     value: SettingsState.showdesktop-background;
                     key: "showdesktop.background";
                 }
-            }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "system" : Text {
-                height: 44px;
-                text: "The gear opens the system panel: network, Bluetooth, power, the settings window and the bar's own shutdown.";
-                color: PopupTheme.dim;
-                font-size: 11px;
-                wrap: word-wrap;
             }
 
             // Every module can have a colour of its own. The swatch opens
@@ -4447,6 +4613,8 @@ export component SettingsWindow inherits Window {
             // Volume: the wheel step, the frame and the colour.
             if SettingsState.module-kinds[SettingsState.page - 8] == "volume" : SettingRow {
                 label: "Wheel step";
+                help: "How many percent one notch of the mouse wheel changes. The wheel works over any bar that shows this module.";
+                help-id: 4033;
                 Stepper {
                     x: 150px;
                     width: 250px;
@@ -4456,15 +4624,10 @@ export component SettingsWindow inherits Window {
                     plus => { SettingsState.step("volume.steps", 1); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "volume" : Text {
-                height: 36px;
-                text: "How many percent one notch of the mouse wheel changes. The wheel works over any bar that shows this module.";
-                color: PopupTheme.dim;
-                font-size: 11px;
-                wrap: word-wrap;
-            }
             if SettingsState.module-kinds[SettingsState.page - 8] == "volume" : SettingRow {
                 label: "Style";
+                help: "Sunken draws a pressed-in box behind the speaker, raised a box above the bar. A click on the speaker mutes the sound, and turns the speaker red. A side bar shows the number beside the speaker, or below it when the bar is thin.";
+                help-id: 4034;
                 Pick {
                     x: 150px;
                     width: 250px;
@@ -4473,13 +4636,6 @@ export component SettingsWindow inherits Window {
                     selected: SettingsState.volume-style;
                     picked(v) => { SettingsState.choose("volume.style", v); }
                 }
-            }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "volume" : Text {
-                height: 30px;
-                text: "Sunken draws a pressed-in box behind the speaker, raised a box above the bar.";
-                color: PopupTheme.dim;
-                font-size: 11px;
-                wrap: word-wrap;
             }
             if SettingsState.module-kinds[SettingsState.page - 8] == "volume" : SettingRow {
                 label: "Background";
@@ -4492,17 +4648,12 @@ export component SettingsWindow inherits Window {
                     key: "volume.background";
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "volume" : Text {
-                height: 30px;
-                text: "A click on the speaker mutes the sound, and turns the speaker red. A side bar shows the number beside the speaker, or below it when the bar is thin.";
-                color: PopupTheme.dim;
-                font-size: 11px;
-                wrap: word-wrap;
-            }
 
             // Weather: the city, the units and the colour.
             if SettingsState.module-kinds[SettingsState.page - 8] == "weather" : SettingRow {
                 label: "City";
+                help: "A city name, or a zip code in the United States. Press Enter to save it. Every weather module on every bar shows this place.";
+                help-id: 4035;
                 Rectangle {
                     x: 150px;
                     y: 1px;
@@ -4525,17 +4676,12 @@ export component SettingsWindow inherits Window {
                     }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "weather" : Text {
-                height: 30px;
-                text: "A city name, or a zip code in the United States. Press Enter to save it. Every weather module on every bar shows this place.";
-                color: PopupTheme.dim;
-                font-size: 11px;
-                wrap: word-wrap;
-            }
             // The places the user saved: one click uses one, and the module's
             // right-click menu lists them too.
             if SettingsState.module-kinds[SettingsState.page - 8] == "weather" : SettingRow {
                 label: "Saved places";
+                help: "Save this place to keep it for later. Saved places show in the module's right-click menu. Changing the place changes it on every weather module.";
+                help-id: 4036;
                 Rectangle {
                     x: 150px;
                     y: 1px;
@@ -4559,13 +4705,6 @@ export component SettingsWindow inherits Window {
                     }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "weather" : Text {
-                height: 30px;
-                text: "Saved places show in the module's right-click menu. Changing the place changes it on every weather module.";
-                color: PopupTheme.dim;
-                font-size: 11px;
-                wrap: word-wrap;
-            }
             if SettingsState.module-kinds[SettingsState.page - 8] == "weather" : VerticalLayout {
                 spacing: 2px;
 
@@ -4586,6 +4725,8 @@ export component SettingsWindow inherits Window {
             }
             if SettingsState.module-kinds[SettingsState.page - 8] == "weather" : SettingRow {
                 label: "Units";
+                help: "Imperial is Fahrenheit and miles per hour. Metric is Celsius and kilometers per hour. The weather comes from Open-Meteo, which needs no key.";
+                help-id: 4037;
                 Pick {
                     x: 150px;
                     y: 1px;
@@ -4595,15 +4736,10 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("weather.units", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "weather" : Text {
-                height: 36px;
-                text: "Imperial is Fahrenheit and miles per hour. Metric is Celsius and kilometres per hour. The weather comes from Open-Meteo, which needs no key.";
-                color: PopupTheme.dim;
-                font-size: 11px;
-                wrap: word-wrap;
-            }
             if SettingsState.module-kinds[SettingsState.page - 8] == "weather" : SettingRow {
                 label: "Refresh";
+                help: "The weather reads itself again after this time. The right-click menu of the module has \"Refresh now\".";
+                help-id: 4038;
                 Pick {
                     x: 150px;
                     y: 1px;
@@ -4612,13 +4748,6 @@ export component SettingsWindow inherits Window {
                     selected: SettingsState.weather-refresh;
                     picked(v) => { SettingsState.choose("weather.refresh", v); }
                 }
-            }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "weather" : Text {
-                height: 30px;
-                text: "The weather reads itself again after this time. The right-click menu of the module has \"Refresh now\".";
-                color: PopupTheme.dim;
-                font-size: 11px;
-                wrap: word-wrap;
             }
             if SettingsState.module-kinds[SettingsState.page - 8] == "weather" : SettingRow {
                 label: "Style";
@@ -4644,15 +4773,10 @@ export component SettingsWindow inherits Window {
             }
 
             // System monitor: which parts show on the bar and in the panel.
-            if SettingsState.module-kinds[SettingsState.page - 8] == "monitor" : Text {
-                height: 44px;
-                text: "Choose the parts to show on the bar. A click on the module opens the detail panel. Battery shows only on a laptop. GPU needs Windows' GPU performance counters; it shows -- when Windows reports none.";
-                color: PopupTheme.dim;
-                font-size: 11px;
-                wrap: word-wrap;
-            }
             if SettingsState.module-kinds[SettingsState.page - 8] == "monitor" : SettingRow {
                 label: "CPU";
+                help: "Choose the parts to show on the bar. A click on the module opens the detail panel. Battery shows only on a laptop. GPU needs Windows' GPU performance counters; it shows -- when Windows reports none.";
+                help-id: 4039;
                 Check {
                     x: 150px;
                     y: 1px;
@@ -4768,7 +4892,7 @@ export component SettingsWindow inherits Window {
     // The module being dragged follows the pointer, so it is clear what will
     // land on the bar. It stays inside the window. Over the sidebar or outside
     // the window it goes away: the module will go back.
-    if SettingsState.drag-kind != "" && SettingsState.drag-moved
+    if (SettingsState.drag-kind != "" || SettingsState.tb-drag-kind != "") && SettingsState.drag-moved
         && SettingsState.drag-x >= 150px && SettingsState.drag-x <= root.width
         && SettingsState.drag-y >= 0px && SettingsState.drag-y <= root.height : Rectangle {
         x: Math.max(4px, Math.min(root.width - 84px, SettingsState.drag-x + 10px));
@@ -4783,7 +4907,7 @@ export component SettingsWindow inherits Window {
         Text {
             width: 100%;
             height: 100%;
-            text: SettingsState.drag-label;
+            text: SettingsState.drag-kind != "" ? SettingsState.drag-label : SettingsState.tb-drag-label;
             color: #ffffff;
             font-size: 10px;
             horizontal-alignment: center;

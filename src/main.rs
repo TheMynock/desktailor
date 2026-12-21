@@ -63,6 +63,8 @@ use host::Host;
 
 const WM_APPBAR_CALLBACK: u32 = WM_APP + 1;
 const WM_CONFIG_CHANGED: u32 = WM_APP + 2;
+/// Our own save: reload the config now, without the watcher's wait.
+const WM_CONFIG_RELOAD: u32 = WM_APP + 6;
 /// A module needs the bar placed again with a new length (dock mode).
 const WM_REPOSITION: u32 = WM_APP + 5;
 // Not exported by the windows-crate modules we import. Without this constant
@@ -87,6 +89,9 @@ const AUTOHIDE_FRINGE: i32 = 2;
 static AUTOHIDE_IN_USE: AtomicBool = AtomicBool::new(false);
 
 static CONFIG: Mutex<Option<Config>> = Mutex::new(None);
+/// The file stamp of the config last applied, so a reload asked for twice
+/// (by our own save and by the watcher) does its work only once.
+static LAST_CONFIG_STAMP: Mutex<Option<(u64, u128)>> = Mutex::new(None);
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 /// True once Windows has ended the session and the cleanup has started.
 static SESSION_ENDING: AtomicBool = AtomicBool::new(false);
@@ -269,7 +274,7 @@ pub fn request_reload() {
     let hwnd = bar_hwnd(0);
     if !hwnd.0.is_null() {
         unsafe {
-            let _ = PostMessageW(hwnd, WM_CONFIG_CHANGED, WPARAM(0), LPARAM(0));
+            let _ = PostMessageW(hwnd, WM_CONFIG_RELOAD, WPARAM(0), LPARAM(0));
         }
     }
 }
@@ -1153,8 +1158,22 @@ pub fn strictest(a: TaskbarMode, b: TaskbarMode) -> TaskbarMode {
 
 fn reload_config() {
     let path = config::config_path();
+    // The watcher and our own saves can both ask for a reload. Skip it when
+    // the file is the same as the one last applied.
+    if let Some(stamp) = config::file_stamp_of(&path) {
+        if LAST_CONFIG_STAMP
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            == Some(&stamp)
+        {
+            return;
+        }
+    }
     match Config::load(&path) {
         Ok(cfg) => {
+            *LAST_CONFIG_STAMP.lock().unwrap_or_else(|e| e.into_inner()) =
+                config::file_stamp_of(&path);
             let mode = cfg
                 .bars
                 .iter()
@@ -1463,6 +1482,13 @@ unsafe fn handle_message(
             SetTimer(hwnd, TIMER_RELOAD, 200, None);
             LRESULT(0)
         }
+        WM_CONFIG_RELOAD => {
+            // A save from our own window: apply it now. A watcher event that
+            // follows finds the same file stamp and does no work.
+            let _ = KillTimer(hwnd, TIMER_RELOAD);
+            reload_config();
+            LRESULT(0)
+        }
         WM_REPOSITION => {
             position_appbar(hwnd, index, true);
             LRESULT(0)
@@ -1730,6 +1756,7 @@ fn main() -> windows::core::Result<()> {
         crate::warn!("config error, using built-in defaults: {e}");
         Config::builtin()
     });
+    *LAST_CONFIG_STAMP.lock().unwrap_or_else(|e| e.into_inner()) = config::file_stamp_of(&path);
     set_config(cfg.clone());
 
     unsafe {

@@ -2,7 +2,8 @@ use std::cell::RefCell;
 
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Gdi::{
-    GetDC, ReleaseDC, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
+    GetDC, ReleaseDC, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE,
+    DT_VCENTER,
 };
 
 use crate::gfx::{mix, px, rc, Canvas};
@@ -12,16 +13,6 @@ use crate::skin::{FrameInfo, Hit, Skin, HT_TOP, HT_TOPLEFT, HT_TOPRIGHT};
 /// The user's own title bar: colors, caption height, border, title font and
 /// button glyphs come from the settings window through shared memory.
 pub struct Custom;
-
-/// The six button orders, left to right. The numbers match the config file.
-const ORDERS: [[Hit; 3]; 6] = [
-    [Hit::Min, Hit::Max, Hit::Close],
-    [Hit::Min, Hit::Close, Hit::Max],
-    [Hit::Max, Hit::Min, Hit::Close],
-    [Hit::Max, Hit::Close, Hit::Min],
-    [Hit::Close, Hit::Min, Hit::Max],
-    [Hit::Close, Hit::Max, Hit::Min],
-];
 
 fn font_name(code: u32) -> &'static str {
     match code {
@@ -103,18 +94,87 @@ fn button_width(f: &FrameInfo) -> i32 {
     px(44, f.scale).max(28)
 }
 
-/// The buttons shown, in their left-to-right order.
-fn button_order(f: &FrameInfo, s: &CustomStyle) -> Vec<Hit> {
-    let order = ORDERS[(s.button_order as usize).min(ORDERS.len() - 1)];
-    order
-        .iter()
-        .copied()
-        .filter(|h| match h {
-            Hit::Min => f.can_min,
-            Hit::Max => f.can_max,
-            _ => true,
+/// The hit of a layout part, or None for the title.
+fn hit_of(part: u32) -> Option<Hit> {
+    match part {
+        shared::PART_MIN => Some(Hit::Min),
+        shared::PART_MAX => Some(Hit::Max),
+        shared::PART_CLOSE => Some(Hit::Close),
+        shared::PART_PIN => Some(Hit::Pin),
+        shared::PART_ROLLUP => Some(Hit::Rollup),
+        _ => None,
+    }
+}
+
+/// True when the window offers this button.
+fn can_show(f: &FrameInfo, hit: Hit) -> bool {
+    match hit {
+        Hit::Min => f.can_min,
+        Hit::Max => f.can_max,
+        _ => true,
+    }
+}
+
+/// The three zones with the buttons this window cannot show left out.
+fn zones(f: &FrameInfo, s: &CustomStyle) -> (u32, u32, u32) {
+    let filt = |zone: u32| -> u32 {
+        let mut out = 0u32;
+        let mut i = 0;
+        for part in shared::zone_parts(zone) {
+            let keep = match hit_of(part) {
+                Some(hit) => can_show(f, hit),
+                None => true,
+            };
+            if keep {
+                out |= (part & 7) << (i * 3);
+                i += 1;
+            }
+        }
+        out
+    };
+    (
+        filt(s.layout_left),
+        filt(s.layout_center),
+        filt(s.layout_right),
+    )
+}
+
+/// The title rectangle (with its zone) and the buttons, left to right.
+type Placed = (Option<(u32, RECT)>, Vec<(Hit, RECT)>);
+
+fn layout(f: &FrameInfo, s: &CustomStyle) -> Placed {
+    let area = button_area(f, s);
+    let (left, center, right) = zones(f, s);
+    let (title, parts) = shared::layout_titlebar(
+        left,
+        center,
+        right,
+        (area.left, area.top, area.right, area.bottom),
+        button_width(f),
+        px(8, f.scale),
+    );
+    let title = title.map(|r| (r.zone, rc(r.left, r.top, r.right, r.bottom)));
+    let btns = parts
+        .into_iter()
+        .filter_map(|r| {
+            let hit = hit_of(r.part)?;
+            Some((hit, rc(r.left, r.top, r.right, r.bottom)))
         })
-        .collect()
+        .collect();
+    (title, btns)
+}
+
+fn count_buttons(f: &FrameInfo, s: &CustomStyle) -> i32 {
+    let (l, c, r) = zones(f, s);
+    [l, c, r]
+        .iter()
+        .map(|z| {
+            shared::zone_parts(*z)
+                .iter()
+                .filter(|p| hit_of(**p).is_some())
+                .count() as i32
+        })
+        .sum()
 }
 
 /// The tab width: the title plus the buttons and some padding, like the BeOS
@@ -123,8 +183,15 @@ fn tab_width(f: &FrameInfo, s: &CustomStyle) -> i32 {
     if s.tab == 0 || f.w <= 0 {
         return f.w;
     }
-    let count = button_order(f, s).len() as i32;
-    let need = title_width(f, s) + count * button_width(f) + 2 * px(10, f.scale);
+    // The layout keeps `pad` at both ends and a half-pad gap around the
+    // title, so the tab must hold those too for the full title to fit.
+    let pad = px(8, f.scale);
+    let gap = (pad / 2).max(1);
+    let need = title_width(f, s)
+        + count_buttons(f, s) * button_width(f)
+        + 2 * pad
+        + 2 * gap
+        + px(2, f.scale);
     need.clamp(px(90, f.scale), f.w)
 }
 
@@ -145,24 +212,6 @@ fn button_area(f: &FrameInfo, s: &CustomStyle) -> RECT {
     } else {
         f.bar()
     }
-}
-
-fn button_rects(f: &FrameInfo, s: &CustomStyle) -> Vec<(Hit, RECT)> {
-    let area = button_area(f, s);
-    let hits = button_order(f, s);
-    let bw = button_width(f);
-    let total = bw * hits.len() as i32;
-    let start = if s.button_side == 1 {
-        area.left
-    } else {
-        area.right - total
-    };
-    let mut v = Vec::new();
-    for (i, hit) in hits.into_iter().enumerate() {
-        let l = (start + i as i32 * bw).clamp(area.left, (area.right - bw).max(area.left));
-        v.push((hit, rc(l, area.top, l + bw, area.bottom)));
-    }
-    v
 }
 
 fn cross_glyph(c: &Canvas, cx: i32, cy: i32, size: i32, t: i32, col: u32) {
@@ -195,6 +244,37 @@ fn draw_glyph(c: &Canvas, f: &FrameInfo, hit: Hit, r: RECT, col: u32, bg: u32, s
     let cy = (r.top + r.bottom) / 2;
     let u = c.u();
     let g = px(10, f.scale).max(7);
+    // Pin and Roll up are extra buttons: their shapes stay the same in every
+    // glyph style, with the chosen stroke weight.
+    if matches!(hit, Hit::Pin | Hit::Rollup) {
+        let t = match style {
+            1 | 2 => px(2, f.scale).max(2),
+            _ => u.max(1),
+        };
+        let top = cy - g / 2;
+        match hit {
+            Hit::Pin => {
+                let cap = (t + px(1, f.scale)).max(2);
+                c.fill(rc(cx - g / 2, top, cx + g / 2, top + cap), col);
+                let body = px(2, f.scale).max(2);
+                let neck = cy + px(1, f.scale);
+                c.fill(rc(cx - body, top + cap, cx + body, neck), col);
+                let needle = px(1, f.scale).max(1);
+                let bottom = cy + g / 2 + px(1, f.scale);
+                c.fill(rc(cx - needle, neck, cx + needle, bottom), col);
+            }
+            Hit::Rollup => {
+                let bar = t.max(px(2, f.scale));
+                c.fill(rc(cx - g / 2, top, cx + g / 2, top + bar), col);
+                let th = px(5, f.scale).max(3);
+                let tw = px(8, f.scale).max(5);
+                let mid = top + bar + px(1, f.scale) + th / 2;
+                triangle(c, cx, mid, tw, th, f.rolled, col);
+            }
+            _ => {}
+        }
+        return;
+    }
     match style {
         // Triangles: down for minimize, up for maximize, as Slate Line draws.
         3 => {
@@ -320,7 +400,7 @@ impl Skin for Custom {
 
     fn buttons(&self, f: &FrameInfo) -> Vec<(Hit, RECT)> {
         let s = shared::read_custom();
-        button_rects(f, &s)
+        layout(f, &s).1
     }
 
     fn shape(&self, f: &FrameInfo) -> Option<Vec<RECT>> {
@@ -420,50 +500,63 @@ impl Skin for Custom {
             c.fill(body, face);
             fill_caption(c, t, &s, f.active);
             if f.border > 0 && !f.maximized {
-                c.frame(body, t_border, border);
-                c.frame(t, t_border, border);
+                // Body sides and bottom, and the top edge outside the tab.
+                let tb = t_border;
+                c.fill(rc(body.left, body.top, body.left + tb, body.bottom), border);
+                c.fill(
+                    rc(body.right - tb, body.top, body.right, body.bottom),
+                    border,
+                );
+                c.fill(
+                    rc(body.left, body.bottom - tb, body.right, body.bottom),
+                    border,
+                );
+                // The top edge starts under the tab's side, so the inside
+                // corner is filled and the border lines join.
+                if tab == 1 {
+                    c.fill(
+                        rc(t.right - tb, body.top, body.right, body.top + tb),
+                        border,
+                    );
+                } else {
+                    c.fill(rc(body.left, body.top, t.left + tb, body.top + tb), border);
+                }
+                // The tab's top and sides. Its bottom edge stays open, so no
+                // line runs between the tab and the window body.
+                c.fill(rc(t.left, t.top, t.right, t.top + tb), border);
+                c.fill(rc(t.left, t.top, t.left + tb, t.bottom), border);
+                c.fill(rc(t.right - tb, t.top, t.right, t.bottom), border);
             }
         }
 
-        // The title: between the buttons and the free edge of the caption or
-        // the tab. Centered when asked, otherwise left aligned.
-        let area = button_area(f, &s);
-        let btns = button_rects(f, &s);
-        let pad = px(10, f.scale);
-        let (text_left, text_right) = if tab != 0 {
-            let t = tab_rect(f, &s);
-            if s.button_side == 1 {
-                let right_btn = btns.iter().map(|(_, r)| r.right).max().unwrap_or(t.left);
-                (right_btn + px(4, f.scale), t.right - px(6, f.scale))
-            } else {
-                let left_btn = btns.iter().map(|(_, r)| r.left).min().unwrap_or(t.right);
-                (t.left + px(6, f.scale), left_btn - px(4, f.scale))
+        // The title where the layout puts it, aligned to its zone.
+        let (title_rect, btns) = layout(f, &s);
+        if let Some((zone, r)) = title_rect {
+            if r.right > r.left && !f.title.is_empty() {
+                let size = title_font_px(f, &s);
+                let font = c.font_smooth(font_name(s.font), size.max(c.sc(11)), s.bold);
+                let align = match zone {
+                    1 => DT_CENTER,
+                    2 => DT_RIGHT,
+                    _ => DT_LEFT,
+                };
+                c.text(
+                    &font,
+                    r,
+                    &f.title,
+                    title_col,
+                    align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+                );
             }
-        } else if s.button_side == 1 {
-            let right = btns.iter().map(|(_, r)| r.right).max().unwrap_or(bar.left);
-            (right + px(6, f.scale), bar.right - pad)
-        } else {
-            let left = btns.iter().map(|(_, r)| r.left).min().unwrap_or(bar.right);
-            (bar.left + pad, left - px(6, f.scale))
-        };
-        if text_right > text_left && !f.title.is_empty() {
-            let size = title_font_px(f, &s);
-            let font = c.font_smooth(font_name(s.font), size.max(c.sc(11)), s.bold);
-            let align = if s.title_align == 1 {
-                DT_CENTER
-            } else {
-                DT_LEFT
-            };
-            c.text(
-                &font,
-                rc(text_left, area.top, text_right, area.bottom),
-                &f.title,
-                title_col,
-                align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
-            );
         }
 
         let lights = s.button_style == 1;
+        let squares = s.button_style == 2;
+        let border_top = if !f.maximized && f.border > 0 {
+            t_border
+        } else {
+            0
+        };
         for (hit, r) in btns {
             let down = f.pressed == Some(hit);
             let enabled = match hit {
@@ -471,11 +564,23 @@ impl Skin for Custom {
                 Hit::Max => f.can_max,
                 _ => true,
             };
+            let toggle_on = (hit == Hit::Pin && f.pinned) || (hit == Hit::Rollup && f.rolled);
+            let show_glyph = match s.glyph_mode {
+                1 => f.hover == Some(hit),
+                2 => false,
+                _ => true,
+            };
             if lights {
                 let base = match hit {
                     Hit::Min => s.light_min,
                     Hit::Max => s.light_max,
-                    _ => s.light_close,
+                    Hit::Close => s.light_close,
+                    _ => s.button,
+                };
+                let base = if toggle_on {
+                    mix(base, glyph, 0.35)
+                } else {
+                    base
                 };
                 let base = if f.active {
                     base
@@ -493,14 +598,65 @@ impl Skin for Custom {
                 let cy = (r.top + r.bottom) / 2;
                 let radius = px(6, f.scale).max(4);
                 c.circle(cx, cy, radius, col);
-                let ink = if enabled {
-                    mix(col, 0x000000, 0.62)
+                if show_glyph {
+                    let ink = if enabled {
+                        mix(col, 0x000000, 0.62)
+                    } else {
+                        mix(col, face, 0.6)
+                    };
+                    draw_glyph(c, f, hit, r, ink, col, s.glyphs);
+                }
+            } else if squares {
+                // Small square buttons in the button and close colors, with
+                // the chosen glyph color. Classic glyphs and grey colors give
+                // a Windows 9x look.
+                let base = if hit == Hit::Close { close } else { button };
+                let base = if toggle_on {
+                    mix(base, glyph, 0.32)
                 } else {
-                    mix(col, face, 0.6)
+                    base
                 };
-                draw_glyph(c, f, hit, r, ink, col, s.glyphs);
+                let base = if f.active {
+                    base
+                } else {
+                    mix(base, s.caption_inactive, 0.55)
+                };
+                let col = if down {
+                    mix(base, 0x000000, 0.28)
+                } else if enabled {
+                    base
+                } else {
+                    mix(base, face, 0.5)
+                };
+                let cx = (r.left + r.right) / 2;
+                // Keep the square clear of the top border line and the edges of
+                // a short caption, also inside a tab.
+                let top = r.top.max(border_top);
+                let avail = (r.bottom - top).max(1);
+                let pad = px(2, f.scale).max(1);
+                let side = px(14, f.scale).max(8).min((avail - 2 * pad).max(6));
+                let cy = top + avail / 2;
+                let half = side / 2;
+                c.fill(
+                    rc(cx - half, cy - half, cx - half + side, cy - half + side),
+                    col,
+                );
+                if show_glyph {
+                    let ink = if hit == Hit::Close {
+                        close_glyph
+                    } else {
+                        glyph
+                    };
+                    let ink = if enabled { ink } else { mix(ink, col, 0.55) };
+                    draw_glyph(c, f, hit, r, ink, col, s.glyphs);
+                }
             } else {
                 let base = if hit == Hit::Close { close } else { button };
+                let base = if toggle_on {
+                    mix(base, glyph, 0.32)
+                } else {
+                    base
+                };
                 let bg = if down {
                     mix(base, 0x000000, 0.28)
                 } else {
@@ -523,7 +679,9 @@ impl Skin for Custom {
                 };
                 let col = if enabled { ink } else { mix(ink, under, 0.55) };
                 let clear = if s.button_bg { bg } else { under };
-                draw_glyph(c, f, hit, r, col, clear, s.glyphs);
+                if show_glyph {
+                    draw_glyph(c, f, hit, r, col, clear, s.glyphs);
+                }
             }
         }
     }

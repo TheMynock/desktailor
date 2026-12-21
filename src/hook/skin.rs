@@ -17,6 +17,8 @@ pub enum Hit {
     Close,
     Min,
     Max,
+    Pin,
+    Rollup,
     Caption,
     Edge(u32),
     Client,
@@ -38,6 +40,10 @@ pub struct FrameInfo {
     pub maximized: bool,
     pub can_min: bool,
     pub can_max: bool,
+    /// True while the window is always on top.
+    pub pinned: bool,
+    /// True while the window is rolled up to its title bar.
+    pub rolled: bool,
     pub title: String,
     pub hover: Option<Hit>,
     /// Only Some while the mouse is still over the pressed button.

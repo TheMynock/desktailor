@@ -199,40 +199,48 @@ impl Module for TasksModule {
     fn configure(&mut self, cfg: &BarCfg) {
         let mut st = self.state.borrow_mut();
         st.bar = crate::active_bar();
+        // Resolve the pins again only when the list changed. A reload for
+        // another reason keeps the buttons and their icons as they are.
+        let pins_changed = st.cfg.tasks.pinned != cfg.tasks.pinned;
         st.cfg = cfg.clone();
         st.order = cfg.tasks.order.clone();
         st.quick = cfg.tasks.quick_launch;
         st.layout_dirty = true;
-        st.pinned.clear();
-        for entry in &cfg.tasks.pinned {
-            // "Name|command" gives the button a friendly name.
-            let (title, command) = match entry.split_once('|') {
-                Some((t, c)) => (Some(t.trim()), c.trim()),
-                None => (None, entry.trim()),
-            };
-            match apps::resolve(command) {
-                Some(path) => {
-                    let mut app = App::from_path(path);
-                    if let Some(t) = title {
-                        if !t.is_empty() {
-                            app.title = t.to_string();
+        if pins_changed {
+            st.pinned.clear();
+            for entry in &cfg.tasks.pinned {
+                // "Name|command" gives the button a friendly name.
+                let (title, command) = match entry.split_once('|') {
+                    Some((t, c)) => (Some(t.trim()), c.trim()),
+                    None => (None, entry.trim()),
+                };
+                match apps::resolve(command) {
+                    Some(path) => {
+                        let mut app = App::from_path(path);
+                        if let Some(t) = title {
+                            if !t.is_empty() {
+                                app.title = t.to_string();
+                            }
                         }
+                        st.pinned.push(app);
                     }
-                    st.pinned.push(app);
+                    None => crate::warn!("tasks: cannot find pinned app \"{command}\""),
                 }
-                None => crate::warn!("tasks: cannot find pinned app \"{command}\""),
             }
         }
 
         let px = icon_px_for(cfg);
         // A new thickness means new icon sizes: load every icon again.
-        if st.icon_px != px {
+        let px_changed = st.icon_px != px;
+        if px_changed {
             st.icons.clear();
             st.default_icon = None;
             st.icon_px = px;
         }
         // The icons themselves load on the worker thread in `refresh`.
-        st.pinned_icons.clear();
+        if pins_changed || px_changed {
+            st.pinned_icons.clear();
+        }
         drop(st);
         TASKS_DIRTY.store(true, Ordering::SeqCst);
     }

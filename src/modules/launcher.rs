@@ -133,6 +133,8 @@ struct State {
     icons: HashMap<(PathBuf, i32), Image>,
     open: bool,
     max_rows: i32,
+    /// True after the first config: later reloads change only what moved.
+    configured: bool,
     /// The config, for the right-click menu (pin labels, jump lists).
     cfg: BarCfg,
     /// Where the bar put this module, in device pixels along its main axis.
@@ -1174,18 +1176,35 @@ impl Module for LauncherModule {
 
     fn configure(&mut self, cfg: &BarCfg) {
         let mut st = self.state.borrow_mut();
+        // Only the parts that changed are built again. A pin change must not
+        // re-read the Recent folder or rebuild the whole app list: that made a
+        // pin on the bar stutter while the list was open.
+        let first = !st.configured;
+        let pins_changed = first || st.cfg.launcher.pinned != cfg.launcher.pinned;
+        let recent_changed = first || st.cfg.launcher.recent != cfg.launcher.recent;
         st.cfg = cfg.clone();
         st.max_rows = cfg.launcher.max_rows;
-        read_pinned(&mut st);
-        st.recent = read_recent(cfg);
-        let recent = st.recent.clone();
-        st.recent_items = make_items(&mut st, &recent, icon_px(LIST_ICON_LOGICAL));
-        st.pinned_items = make_pinned_items(&mut st, icon_px(PINNED_ICON_LOGICAL));
+        st.configured = true;
+        if pins_changed {
+            read_pinned(&mut st);
+            st.pinned_items = make_pinned_items(&mut st, icon_px(PINNED_ICON_LOGICAL));
+        }
+        if recent_changed {
+            st.recent = read_recent(cfg);
+            let recent = st.recent.clone();
+            st.recent_items = make_items(&mut st, &recent, icon_px(LIST_ICON_LOGICAL));
+        }
         let ready = st.apps_model.is_some();
+        let pinned = st.pinned_items.clone();
+        let recent = st.recent_items.clone();
+        let open = st.open;
         drop(st);
-        // A saved move or category changes the list, which may be open.
-        if ready {
-            update_list(&self.state);
+        // The tiles change; the all-apps rows keep their place.
+        if ready && (pins_changed || recent_changed) {
+            crate::popup::set_pinned(pinned, recent);
+            if open {
+                crate::popup::refresh();
+            }
         }
     }
 

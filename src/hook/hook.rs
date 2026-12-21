@@ -39,7 +39,9 @@ use windows::Win32::System::LibraryLoader::{
 use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, GetSystemMetricsForDpi, SystemParametersInfoForDpi,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::gfx::{px, Canvas, Dib};
@@ -50,6 +52,9 @@ use crate::skin::{hit_test, FrameInfo, Hit, Skin};
 use crate::skins;
 
 const TIMER_ID: usize = 0x5B11;
+/// Posted to a rolled window when its program sized itself, so the rolled
+/// height is set again after the program has finished its own size change.
+const WM_APPLY_ROLL: u32 = 0x8000 + 0x51;
 
 // WM_NCHITTEST results (as isize for LRESULT)
 const H_CAPTION: isize = 2;
@@ -92,9 +97,35 @@ struct WinState {
     menu_h: Cell<i32>,
     pressed: Cell<Option<Hit>>,
     over: Cell<bool>,
+    /// The caption button under the pointer, if any.
+    hot: Cell<Option<Hit>>,
     /// Fingerprint of the window shape last given to Windows, so a repaint or
     /// a timer tick does not set the same region again.
     shape: Cell<Option<u64>>,
+    /// The program's own DWM system backdrop, saved while we turn it off for
+    /// a shaped window (see `sync_backdrop`).
+    backdrop: Cell<Option<u32>>,
+    /// The window rectangle before Roll up, while the window is rolled up.
+    rolled: Cell<Option<Rolled>>,
+    /// True while our own SetWindowPos is resizing a rolled window.
+    rolling: Cell<bool>,
+    /// True while the Pin button keeps this window above other windows.
+    pinned: Cell<bool>,
+}
+
+#[derive(Clone, Copy)]
+struct Rolled {
+    restore: RECT,
+    height: i32,
+    /// The skin index while rolled, so a skin change can unroll the window
+    /// even if the frame metrics resized it first.
+    skin: usize,
+    /// How many times we set the rolled height again after the program grew
+    /// itself.
+    retries: u8,
+    /// True when the program keeps a larger minimum height. Stop fighting it
+    /// and try to put the window back.
+    stubborn: bool,
 }
 
 unsafe fn state(hwnd: HWND) -> Option<&'static WinState> {
@@ -247,6 +278,53 @@ unsafe fn square_region(hwnd: HWND, enable: bool) {
     }
 }
 
+// DWMWA_SYSTEMBACKDROP_TYPE (Windows 11 22H2+) and DWMSBT_NONE.
+const DWMWA_BACKDROP: i32 = 38;
+const DWMSBT_NONE: u32 = 1;
+
+/// A DWM system backdrop (Mica or Acrylic, as Waterfox uses) is drawn over
+/// the whole window rectangle and ignores the window region, so a cut corner
+/// would show the backdrop colour. Turn it off while the window is shaped,
+/// and put the program's own value back when it is not.
+unsafe fn sync_backdrop(hwnd: HWND, st: &WinState, shaped: bool) {
+    if shaped {
+        if st.backdrop.get().is_none() {
+            let mut current = 0u32;
+            let r = DwmGetWindowAttribute(
+                hwnd,
+                DWMWINDOWATTRIBUTE(DWMWA_BACKDROP),
+                &mut current as *mut u32 as *mut c_void,
+                size_of::<u32>() as u32,
+            );
+            st.backdrop.set(Some(if r.is_ok() { current } else { 0 }));
+        }
+        let mut current = 0u32;
+        let known = DwmGetWindowAttribute(
+            hwnd,
+            DWMWINDOWATTRIBUTE(DWMWA_BACKDROP),
+            &mut current as *mut u32 as *mut c_void,
+            size_of::<u32>() as u32,
+        )
+        .is_ok();
+        if !known || current != DWMSBT_NONE {
+            let none = DWMSBT_NONE;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWINDOWATTRIBUTE(DWMWA_BACKDROP),
+                &none as *const u32 as *const c_void,
+                size_of::<u32>() as u32,
+            );
+        }
+    } else if let Some(original) = st.backdrop.take() {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWINDOWATTRIBUTE(DWMWA_BACKDROP),
+            &original as *const u32 as *const c_void,
+            size_of::<u32>() as u32,
+        );
+    }
+}
+
 /// Give the window the shape its skin asks for, or the full rectangle when
 /// the skin has none. A shaped window (the BeOS tab) clips away the rest of
 /// the top strip: the desktop shows there and clicks pass through it.
@@ -261,8 +339,8 @@ unsafe fn sync_shape(hwnd: HWND, st: &WinState) {
     // show only its old top-left part).
     let shape = frame_info(hwnd, st, skin, native)
         .and_then(|(f, _, _)| skin.shape(&f).map(|rects| (f.w, f.h, rects)));
-    let (w, h, rects) = match shape {
-        Some((w, h, rects)) if w > 0 && h > 0 && !rects.is_empty() => (w, h, rects),
+    let (w, h, rects, cut) = match shape {
+        Some((w, h, rects)) if w > 0 && h > 0 && !rects.is_empty() => (w, h, rects, true),
         _ => {
             let mut wr = RECT::default();
             if GetWindowRect(hwnd, &mut wr).is_err() {
@@ -279,9 +357,11 @@ unsafe fn sync_shape(hwnd: HWND, st: &WinState) {
                     right: w,
                     bottom: h,
                 }],
+                false,
             )
         }
     };
+    sync_backdrop(hwnd, st, cut);
     // A small FNV-1a fingerprint of the size and the rectangles.
     let mut sig: u64 = 0xcbf29ce484222325;
     let mut mix = |v: i32| {
@@ -348,10 +428,54 @@ unsafe fn ensure_subclass(hwnd: HWND, _st: &WinState) -> bool {
     true
 }
 
+/// True when the current title bar has this layout part. Only the Custom skin
+/// can show Pin and Roll up.
+fn skin_has_part(part: u32) -> bool {
+    if current_skin().0.name() != "Custom" {
+        return false;
+    }
+    let s = shared::read_custom();
+    [s.layout_left, s.layout_center, s.layout_right]
+        .iter()
+        .any(|z| shared::zone_parts(*z).contains(&part))
+}
+
+/// Take away a topmost state that the Pin button added. A window the program
+/// pinned itself is left alone.
+unsafe fn unpin(hwnd: HWND, st: &WinState) {
+    if !st.pinned.replace(false) {
+        return;
+    }
+    let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+    if ex & WS_EX_TOPMOST.0 != 0 {
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_NOTOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
+}
+
 unsafe fn reframe(hwnd: HWND) {
-    // A skin change can add or remove a window shape (the BeOS tab).
+    // A skin change can add or remove a window shape (the BeOS tab). Also put
+    // back a rolled or pinned window when the new title bar has no button to
+    // undo it.
     if let Some(st) = state(hwnd) {
         if !st.dead.get() {
+            if let Some(r) = st.rolled.get() {
+                if r.stubborn || !skin_has_part(shared::PART_ROLLUP) {
+                    unroll(hwnd, st);
+                } else {
+                    fit_roll(hwnd, st);
+                }
+            }
+            if st.pinned.get() && !skin_has_part(shared::PART_PIN) {
+                unpin(hwnd, st);
+            }
             sync_shape(hwnd, st);
         }
     }
@@ -601,6 +725,7 @@ unsafe fn attach(hwnd: HWND) {
             st.dead.set(false);
             st.pressed.set(None);
             st.over.set(false);
+            st.hot.set(None);
             st.menu_h.set(0);
             st.active.set(GetForegroundWindow() == hwnd);
             set_nc_policy(hwnd, true);
@@ -646,7 +771,12 @@ unsafe fn attach(hwnd: HWND) {
         menu_h: Cell::new(0),
         pressed: Cell::new(None),
         over: Cell::new(false),
+        hot: Cell::new(None),
         shape: Cell::new(None),
+        backdrop: Cell::new(None),
+        rolled: Cell::new(None),
+        rolling: Cell::new(false),
+        pinned: Cell::new(false),
     });
     let ptr = Box::into_raw(st); // intentionally never freed
     if SetPropW(hwnd, prop(), HANDLE(ptr as *mut c_void)).is_err() {
@@ -664,6 +794,8 @@ unsafe fn attach(hwnd: HWND) {
 }
 
 unsafe fn detach_inner(hwnd: HWND, st: &WinState) {
+    unroll(hwnd, st);
+    unpin(hwnd, st);
     st.dead.set(true);
     let _ = KillTimer(hwnd, TIMER_ID);
     let ours = skin_proc as *const () as usize as isize;
@@ -676,6 +808,7 @@ unsafe fn detach_inner(hwnd: HWND, st: &WinState) {
     set_nc_policy(hwnd, false);
     set_round_corners(hwnd, false);
     st.shape.set(None);
+    sync_backdrop(hwnd, st, false);
     square_region(hwnd, false);
     reframe(hwnd);
 }
@@ -746,27 +879,42 @@ unsafe fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, st: &WinState) ->
 
         // Windows would paint its own "hot"/pressed caption buttons at the native
         // position. Swallow every NC mouse message that targets a caption button.
-        WM_NCMOUSEMOVE | WM_NCMOUSEHOVER_ | WM_NCLBUTTONDBLCLK | WM_NCLBUTTONUP
-        | WM_NCRBUTTONDOWN | WM_NCRBUTTONUP
+        WM_NCMOUSEMOVE if is_button_code(wp.0 as isize) => {
+            let hot = button_hit_at_cursor(hwnd, st);
+            set_hot(hwnd, st, hot);
+            Some(LRESULT(0))
+        }
+        WM_NCMOUSEHOVER_ | WM_NCLBUTTONDBLCLK | WM_NCLBUTTONUP | WM_NCRBUTTONDOWN
+        | WM_NCRBUTTONUP
             if is_button_code(wp.0 as isize) =>
         {
             Some(LRESULT(0))
         }
-        WM_NCMOUSELEAVE_ => Some(LRESULT(0)),
+        WM_NCMOUSELEAVE_ => {
+            if st.hot.replace(None).is_some() {
+                paint_frame(hwnd, st);
+            }
+            Some(LRESULT(0))
+        }
 
         WM_NCLBUTTONDOWN => {
             let hit = match wp.0 as isize {
-                H_CLOSE => Hit::Close,
-                H_MINBUTTON => Hit::Min,
-                H_MAXBUTTON => Hit::Max,
-                _ => return None,
+                H_CLOSE => Some(Hit::Close),
+                H_MINBUTTON => Some(Hit::Min),
+                H_MAXBUTTON => Some(Hit::Max),
+                H_CAPTION => match button_hit_at_cursor(hwnd, st) {
+                    Some(hit @ (Hit::Pin | Hit::Rollup)) => Some(hit),
+                    _ => None,
+                },
+                _ => None,
             };
-            st.pressed.set(Some(hit));
-            st.over.set(true);
-            SetCapture(hwnd);
-            paint_frame(hwnd, st);
-            Some(LRESULT(0))
+            hit.map(|hit| start_press(hwnd, st, hit))
         }
+
+        WM_NCLBUTTONDBLCLK if wp.0 as isize == H_CAPTION => match button_hit_at_cursor(hwnd, st) {
+            Some(hit @ (Hit::Pin | Hit::Rollup)) => Some(start_press(hwnd, st, hit)),
+            _ => None,
+        },
 
         WM_MOUSEMOVE if st.pressed.get().is_some() => {
             let over = pressed_is_under_cursor(hwnd, st);
@@ -784,7 +932,7 @@ unsafe fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, st: &WinState) ->
             let _ = ReleaseCapture();
             if over {
                 if let Some(p) = p {
-                    perform(hwnd, p);
+                    perform(hwnd, p, st);
                 }
             }
             paint_frame(hwnd, st);
@@ -798,11 +946,43 @@ unsafe fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, st: &WinState) ->
             None
         }
 
+        WM_SYSCOMMAND => {
+            if st.rolled.get().is_some() {
+                let cmd = (wp.0 & 0xFFF0) as u32;
+                if cmd == SC_MAXIMIZE || (cmd == SC_RESTORE && !IsIconic(hwnd).as_bool()) {
+                    unroll(hwnd, st);
+                }
+            }
+            None
+        }
+
         WM_GETMINMAXINFO => Some(on_getminmaxinfo(hwnd, wp, lp, st)),
 
         WM_SIZE => {
             sync_shape(hwnd, st);
+            if let Some(saved) = st.rolled.get() {
+                if !st.rolling.get() && !IsIconic(hwnd).as_bool() {
+                    if IsZoomed(hwnd).as_bool() {
+                        // The program maximized the window itself, so the
+                        // saved rectangle is no longer useful.
+                        st.rolled.set(None);
+                    } else if shared::read().0 == saved.skin && !saved.stubborn {
+                        let mut wr = RECT::default();
+                        if GetWindowRect(hwnd, &mut wr).is_ok() && !fits_height(&wr, saved.height) {
+                            // The program resized itself while rolled (some
+                            // programs enforce their own minimum height). Ask
+                            // for the rolled height again after this change.
+                            let _ = PostMessageW(hwnd, WM_APPLY_ROLL, WPARAM(0), LPARAM(0));
+                        }
+                    }
+                }
+            }
             None
+        }
+
+        WM_APPLY_ROLL => {
+            apply_roll(hwnd, st);
+            Some(LRESULT(0))
         }
 
         WM_DWMCOMPOSITIONCHANGED => {
@@ -824,6 +1004,21 @@ unsafe fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, st: &WinState) ->
                     changed = true;
                 }
                 set_round_corners(hwnd, true);
+                // A refresh message can be missed while a program is busy.
+                // Put back a rolled or pinned window that has no button now,
+                // and retry a restore that did not take yet.
+                if let Some(r) = st.rolled.get() {
+                    if r.stubborn || !skin_has_part(shared::PART_ROLLUP) {
+                        unroll(hwnd, st);
+                        changed = true;
+                    } else {
+                        fit_roll(hwnd, st);
+                    }
+                }
+                if st.pinned.get() && !skin_has_part(shared::PART_PIN) {
+                    unpin(hwnd, st);
+                    changed = true;
+                }
                 if changed {
                     reframe(hwnd);
                 }
@@ -975,6 +1170,11 @@ unsafe fn on_getminmaxinfo(hwnd: HWND, wp: WPARAM, lp: LPARAM, st: &WinState) ->
             mmi.ptMaxSize.y += 2 * py;
         }
     }
+    // A rolled window must be allowed to be as short as its title bar.
+    if st.rolled.get().is_some() || st.rolling.get() {
+        let mmi = &mut *(lp.0 as *mut MINMAXINFO);
+        mmi.ptMinTrackSize.y = 1;
+    }
     r
 }
 
@@ -1031,6 +1231,7 @@ unsafe fn frame_info(
     };
 
     let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+    let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
     let mut buf = [0u16; 512];
     let n = GetWindowTextW(hwnd, &mut buf).max(0) as usize;
 
@@ -1045,8 +1246,17 @@ unsafe fn frame_info(
         maximized,
         can_min: style & WS_MINIMIZEBOX.0 != 0,
         can_max: style & WS_MAXIMIZEBOX.0 != 0,
+        pinned: {
+            let topmost = ex & WS_EX_TOPMOST.0 != 0;
+            if !topmost {
+                // The program took the topmost state away itself.
+                st.pinned.set(false);
+            }
+            topmost
+        },
+        rolled: st.rolled.get().is_some(),
         title: String::from_utf16_lossy(&buf[..n]),
-        hover: None,
+        hover: st.hot.get(),
         pressed: if st.over.get() {
             st.pressed.get()
         } else {
@@ -1137,6 +1347,37 @@ unsafe fn pressed_is_under_cursor(hwnd: HWND, st: &WinState) -> bool {
     Some(hit_test(skin, &f, x, y)) == st.pressed.get()
 }
 
+/// Remember which caption button the pointer is over, so the skin can draw
+/// hover and on-hover glyphs, and ask Windows to tell us when the pointer
+/// leaves the window.
+unsafe fn set_hot(hwnd: HWND, st: &WinState, hot: Option<Hit>) {
+    if st.hot.get() == hot {
+        return;
+    }
+    st.hot.set(hot);
+    if hot.is_some() {
+        let mut track = TRACKMOUSEEVENT {
+            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+            dwFlags: TME_LEAVE | TME_NONCLIENT,
+            hwndTrack: hwnd,
+            dwHoverTime: 0,
+        };
+        let _ = TrackMouseEvent(&mut track);
+    }
+    paint_frame(hwnd, st);
+}
+
+/// The caption button under the cursor, if any.
+unsafe fn button_hit_at_cursor(hwnd: HWND, st: &WinState) -> Option<Hit> {
+    let (skin, native) = current_skin();
+    let (f, wr, _) = frame_info(hwnd, st, skin, native)?;
+    let (x, y) = local_cursor(hwnd, &wr)?;
+    match hit_test(skin, &f, x, y) {
+        hit @ (Hit::Close | Hit::Min | Hit::Max | Hit::Pin | Hit::Rollup) => Some(hit),
+        _ => None,
+    }
+}
+
 unsafe fn on_nchittest(hwnd: HWND, wp: WPARAM, lp: LPARAM, st: &WinState) -> LRESULT {
     let d = call_orig(st, hwnd, WM_NCHITTEST, wp, lp);
     let (skin, native) = current_skin();
@@ -1150,18 +1391,30 @@ unsafe fn on_nchittest(hwnd: HWND, wp: WPARAM, lp: LPARAM, st: &WinState) -> LRE
     let c = f.client;
 
     if lx >= c.left && lx < c.right && ly >= c.top && ly < c.bottom {
+        set_hot(hwnd, st, None);
         return d; // client area: whatever the app / DefWindowProc says
     }
     if let Some(m) = menu {
         if lx >= m.left && lx < m.right && ly >= m.top && ly < m.bottom {
+            set_hot(hwnd, st, None);
             return LRESULT(H_MENU);
         }
     }
+    let mut hit = hit_test(skin, &f, lx, ly);
+    if st.rolled.get().is_some() && matches!(hit, Hit::Edge(_)) {
+        hit = Hit::Caption;
+    }
+    let hot = match hit {
+        hit @ (Hit::Close | Hit::Min | Hit::Max | Hit::Pin | Hit::Rollup) => Some(hit),
+        _ => None,
+    };
+    set_hot(hwnd, st, hot);
     let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
-    match hit_test(skin, &f, lx, ly) {
+    match hit {
         Hit::Close => LRESULT(H_CLOSE),
         Hit::Min => LRESULT(H_MINBUTTON),
         Hit::Max => LRESULT(H_MAXBUTTON),
+        Hit::Pin | Hit::Rollup => LRESULT(H_CAPTION),
         Hit::Caption => LRESULT(H_CAPTION),
         Hit::Edge(code) => {
             if style & WS_THICKFRAME.0 != 0 {
@@ -1174,8 +1427,228 @@ unsafe fn on_nchittest(hwnd: HWND, wp: WPARAM, lp: LPARAM, st: &WinState) -> LRE
     }
 }
 
-unsafe fn perform(hwnd: HWND, hit: Hit) {
+unsafe fn start_press(hwnd: HWND, st: &WinState, hit: Hit) -> LRESULT {
+    st.pressed.set(Some(hit));
+    st.over.set(true);
+    st.hot.set(Some(hit));
+    SetCapture(hwnd);
+    paint_frame(hwnd, st);
+    LRESULT(0)
+}
+
+/// True when the window height is within 2 pixels of `want`.
+fn fits_height(r: &RECT, want: i32) -> bool {
+    (r.bottom - r.top - want).abs() <= 2
+}
+
+/// Move and size a window with our resize guard on. Returns the rectangle
+/// Windows ended up with. `force` skips WM_WINDOWPOSCHANGING for programs
+/// that clamp the size there.
+unsafe fn place(hwnd: HWND, st: &WinState, r: RECT, force: bool) -> RECT {
+    let mut flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+    if force {
+        flags |= SWP_NOSENDCHANGING;
+    }
+    st.rolling.set(true);
+    let _ = SetWindowPos(
+        hwnd,
+        None,
+        r.left,
+        r.top,
+        (r.right - r.left).max(1),
+        (r.bottom - r.top).max(1),
+        flags,
+    );
+    st.rolling.set(false);
+    let mut got = RECT::default();
+    if GetWindowRect(hwnd, &mut got).is_err() {
+        got = r;
+    }
+    got
+}
+
+/// Put a rolled window back to the rectangle it had before. The saved size is
+/// kept until the window is really back at its old height, so a restore that a
+/// program refuses is tried again on the next press and on the timer.
+unsafe fn unroll(hwnd: HWND, st: &WinState) {
+    let Some(saved) = st.rolled.get() else {
+        return;
+    };
+    let r = saved.restore;
+    let want_h = (r.bottom - r.top).max(1);
+    let mut got = place(hwnd, st, r, false);
+    if got.bottom - got.top < want_h - 2 {
+        got = place(hwnd, st, r, true);
+    }
+    if got.bottom - got.top >= want_h - 2 {
+        st.rolled.set(None);
+    }
+    sync_shape(hwnd, st);
+    paint_frame(hwnd, st);
+}
+
+/// Keep a rolled window at the height of the current title bar after a title
+/// bar change.
+unsafe fn fit_roll(hwnd: HWND, st: &WinState) {
+    let Some(mut saved) = st.rolled.get() else {
+        return;
+    };
+    if st.rolling.get() || IsIconic(hwnd).as_bool() {
+        return;
+    }
+    let (skin, native) = current_skin();
+    let Some((f, _, _)) = frame_info(hwnd, st, skin, native) else {
+        return;
+    };
+    let target = (f.bar_bottom + f.border).max(1);
+    let skin_now = shared::read().0;
+    if saved.skin != skin_now || saved.height != target {
+        saved.skin = skin_now;
+        saved.height = target;
+        saved.retries = 0;
+        saved.stubborn = false;
+        st.rolled.set(Some(saved));
+    }
+    if saved.stubborn {
+        return;
+    }
+    let mut wr = RECT::default();
+    if GetWindowRect(hwnd, &mut wr).is_err() || fits_height(&wr, target) {
+        return;
+    }
+    let want = RECT {
+        left: wr.left,
+        top: wr.top,
+        right: wr.right,
+        bottom: wr.top + target,
+    };
+    let got = place(hwnd, st, want, false);
+    if !fits_height(&got, target) {
+        let _ = place(hwnd, st, want, true);
+    }
+}
+
+/// Keep a rolled window at its rolled height when its program resized it.
+/// Some programs enforce their own minimum height (Firefox, CudaText), so the
+/// height is set again a few times. After that, put the window back instead
+/// of leaving it half rolled up.
+unsafe fn apply_roll(hwnd: HWND, st: &WinState) {
+    let Some(mut saved) = st.rolled.get() else {
+        return;
+    };
+    if st.rolling.get() || saved.stubborn || IsIconic(hwnd).as_bool() || IsZoomed(hwnd).as_bool() {
+        return;
+    }
+    if shared::read().0 != saved.skin {
+        return; // a title bar change is handled by `reframe`
+    }
+    let mut wr = RECT::default();
+    if GetWindowRect(hwnd, &mut wr).is_err() || fits_height(&wr, saved.height) {
+        return;
+    }
+    if saved.retries >= 3 {
+        saved.stubborn = true;
+        st.rolled.set(Some(saved));
+        unroll(hwnd, st);
+        return;
+    }
+    saved.retries += 1;
+    st.rolled.set(Some(saved));
+    let want = RECT {
+        left: wr.left,
+        top: wr.top,
+        right: wr.right,
+        bottom: wr.top + saved.height,
+    };
+    let mut got = place(hwnd, st, want, false);
+    if !fits_height(&got, saved.height) {
+        got = place(hwnd, st, want, true);
+    }
+    if !fits_height(&got, saved.height) {
+        let _ = PostMessageW(hwnd, WM_APPLY_ROLL, WPARAM(0), LPARAM(0));
+    }
+    sync_shape(hwnd, st);
+    paint_frame(hwnd, st);
+}
+
+/// Roll a window up to its title bar, or put it back.
+unsafe fn toggle_rollup(hwnd: HWND, st: &WinState) {
+    if st.rolled.get().is_some() {
+        unroll(hwnd, st);
+        return;
+    }
+    if IsIconic(hwnd).as_bool() {
+        return;
+    }
+    if IsZoomed(hwnd).as_bool() {
+        let _ = ShowWindow(hwnd, SW_RESTORE);
+    }
+    let (skin, native) = current_skin();
+    let Some((f, wr, _)) = frame_info(hwnd, st, skin, native) else {
+        return;
+    };
+    let w = wr.right - wr.left;
+    let h_now = wr.bottom - wr.top;
+    let target = (f.bar_bottom + f.border).max(1);
+    if w <= 0 || target >= h_now {
+        return;
+    }
+    let want = RECT {
+        left: wr.left,
+        top: wr.top,
+        right: wr.left + w,
+        bottom: wr.top + target,
+    };
+    let mut got = place(hwnd, st, want, false);
+    if !fits_height(&got, target) {
+        got = place(hwnd, st, want, true);
+    }
+    if fits_height(&got, target) {
+        st.rolled.set(Some(Rolled {
+            restore: wr,
+            height: got.bottom - got.top,
+            skin: shared::read().0,
+            retries: 0,
+            stubborn: false,
+        }));
+    } else {
+        // The program would not shrink to its title bar: put it back.
+        let _ = place(hwnd, st, wr, false);
+    }
+    sync_shape(hwnd, st);
+    paint_frame(hwnd, st);
+}
+
+unsafe fn perform(hwnd: HWND, hit: Hit, st: &WinState) {
     let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+    match hit {
+        Hit::Pin => {
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            let pinning = ex & WS_EX_TOPMOST.0 == 0;
+            let after = if pinning {
+                HWND_TOPMOST
+            } else {
+                HWND_NOTOPMOST
+            };
+            let _ = SetWindowPos(
+                hwnd,
+                after,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+            st.pinned.set(pinning);
+            paint_frame(hwnd, st);
+            return;
+        }
+        Hit::Rollup => {
+            toggle_rollup(hwnd, st);
+            return;
+        }
+        _ => {}
+    }
     let cmd = match hit {
         Hit::Close => SC_CLOSE,
         Hit::Min if style & WS_MINIMIZEBOX.0 != 0 => SC_MINIMIZE,

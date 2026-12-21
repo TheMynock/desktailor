@@ -46,9 +46,9 @@ use crate::player::FailAction;
 use crate::ui::{
     AppItem, CalendarDay, CalendarWindow, CursorRow, LauncherPopup, MenuEntry, MiniItem,
     MonitorPopup, MonitorRow, NotesWindow, NoticeItem, NotificationsPopup, PanelMenu,
-    PlayErrorWindow, PlaylistWindow, PopupTheme, SearchHit, SettingsState, SettingsWindow,
-    StopwatchWindow, SystemPopup, TaskEntry, TasksPopup, TrackItem, TrayItem, TrayPopup,
-    UpdateWindow, WallpaperChoice, WeatherDayItem, WeatherPopup, WeatherStat,
+    PlayErrorWindow, PlaylistWindow, PopupTheme, PreviewPart, SearchHit, SettingsState,
+    SettingsWindow, StopwatchWindow, SystemPopup, TaskEntry, TasksPopup, TitlebarItem, TrackItem,
+    TrayItem, TrayPopup, UpdateWindow, WallpaperChoice, WeatherDayItem, WeatherPopup, WeatherStat,
 };
 
 /// Not exported by the windows-crate modules we import.
@@ -902,6 +902,12 @@ pub fn init() {
     values.on_save_titlebar_setup(|name| titlebar_setup_save(&name));
     values.on_remove_titlebar_setup(titlebar_setup_remove);
     values.on_use_titlebar_setup(titlebar_setup_use);
+    values.on_save_titlebar_over(titlebar_setup_save_over);
+    values.on_reset_titlebar(reset_titlebar);
+    values.on_tb_drop(|kind, zone, at, from_zone, from_index| {
+        titlebar_layout_drop(&kind, zone, at, from_zone, from_index)
+    });
+    values.on_tb_remove(titlebar_layout_remove);
     values.on_scroll_side(scroll_side);
     values.on_save_layout(|name| layout_save(&name));
     values.on_save_over(layout_save_over);
@@ -1929,6 +1935,7 @@ fn push_values() {
             .map(|s| s.label().to_string()),
     ));
     g.set_titlebar_setups(strings(crate::config::titlebar_setup_names().into_iter()));
+    g.set_current_titlebar(crate::config::current_titlebar().unwrap_or_default().into());
     g.set_titlebar_blacklist("".into());
     g.set_titlebar_blocked(strings(all.titlebar.blacklist.iter().cloned()));
     // The Custom skin: its colors, sizes, title font and button glyph style.
@@ -1951,11 +1958,33 @@ fn push_values() {
     g.set_titlebar_font(crate::config::titlebar_font_index(&custom.font));
     g.set_titlebar_bold(custom.bold);
     g.set_titlebar_glyphs(custom.glyphs.code());
-    g.set_titlebar_title_align(custom.title_align.code());
-    g.set_titlebar_button_side(custom.button_side.code());
-    g.set_titlebar_button_order(crate::config::titlebar_button_order_index(
-        &custom.button_order,
-    ));
+    g.set_titlebar_glyph_mode(custom.glyph_mode.code());
+    let layout = custom.layout();
+    g.set_tb_left(slint::ModelRc::new(slint::VecModel::from(titlebar_items(
+        &layout[0],
+    ))));
+    g.set_tb_center(slint::ModelRc::new(slint::VecModel::from(titlebar_items(
+        &layout[1],
+    ))));
+    g.set_tb_right(slint::ModelRc::new(slint::VecModel::from(titlebar_items(
+        &layout[2],
+    ))));
+    // The parts that are not on the title bar: drag one back from the row
+    // below the preview.
+    let placed: Vec<String> = layout.iter().flatten().cloned().collect();
+    let palette: Vec<TitlebarItem> = crate::config::TITLEBAR_PARTS
+        .iter()
+        .filter(|(kind, _)| !placed.iter().any(|p| p == kind))
+        .map(|(kind, label)| TitlebarItem {
+            kind: (*kind).into(),
+            label: (*label).into(),
+            index: -1,
+        })
+        .collect();
+    g.set_tb_palette(slint::ModelRc::new(slint::VecModel::from(palette)));
+    g.set_preview_parts(slint::ModelRc::new(slint::VecModel::from(preview_parts(
+        custom,
+    ))));
     g.set_titlebar_button_style(custom.button_style.code());
     g.set_titlebar_button_bg(custom.button_bg);
     g.set_titlebar_gradient(custom.gradient.code());
@@ -1972,11 +2001,6 @@ fn push_values() {
         crate::config::TitleBarGlyphs::ALL
             .iter()
             .map(|s| s.label().to_string()),
-    ));
-    g.set_titlebar_button_orders(strings(
-        crate::config::TITLEBAR_BUTTON_ORDERS
-            .iter()
-            .map(|(_, label)| label.to_string()),
     ));
     // The layouts that can be loaded. The name typed in the box stays as it is.
     g.set_layout_names(strings(crate::config::layout_names().into_iter()));
@@ -2195,6 +2219,166 @@ fn tray_on_other_bar(cfg: &Config, bar: usize) -> bool {
                 .chain(&b.layout.end)
                 .any(|item| item.module == "tray")
     })
+}
+
+/// The label of a title bar part.
+fn titlebar_label(kind: &str) -> String {
+    crate::config::TITLEBAR_PARTS
+        .iter()
+        .find(|(k, _)| *k == kind)
+        .map(|(_, label)| label.to_string())
+        .unwrap_or_else(|| kind.to_string())
+}
+
+/// One title bar part of the editor, in its zone order.
+fn titlebar_items(words: &[String]) -> Vec<TitlebarItem> {
+    words
+        .iter()
+        .enumerate()
+        .map(|(i, word)| TitlebarItem {
+            kind: word.clone().into(),
+            label: titlebar_label(word).into(),
+            index: i as i32,
+        })
+        .collect()
+}
+
+/// The placed title bar parts of the preview, in preview coordinates. The
+/// preview is 426 logical pixels wide and its window body 100 pixels high.
+fn preview_parts(custom: &crate::config::TitleBarCustomCfg) -> Vec<PreviewPart> {
+    use officiumsera_hook::shared;
+    const PREVIEW_W: f32 = 426.0;
+    const WIN_X: f32 = 16.0;
+    const WIN_Y: f32 = 14.0;
+    const WIN_W: f32 = PREVIEW_W - 32.0;
+    const BTN_W: i32 = 44;
+    const PAD: i32 = 8;
+    let thick = custom.thickness.clamp(1, 4) as f32;
+    let bar_h = custom.height.clamp(18, 48) as f32;
+    let layout = custom.layout();
+    let tab = custom.tab.code().clamp(0, 2);
+    let tab_w = WIN_W.min(260.0);
+    let (cap_x, cap_w) = if tab == 0 {
+        (WIN_X, WIN_W)
+    } else if tab == 1 {
+        (WIN_X, tab_w)
+    } else {
+        (WIN_X + WIN_W - tab_w, tab_w)
+    };
+    let area = if tab == 0 {
+        (
+            WIN_X + thick,
+            WIN_Y + thick,
+            WIN_X + WIN_W - thick,
+            WIN_Y + bar_h - thick,
+        )
+    } else {
+        (cap_x, WIN_Y, cap_x + cap_w, WIN_Y + bar_h)
+    };
+    let area = (
+        area.0.round() as i32,
+        area.1.round() as i32,
+        area.2.round() as i32,
+        area.3.round() as i32,
+    );
+    let zone = |i: usize| shared::pack_zone(layout[i].iter().map(|s| s.as_str()));
+    let (title, parts) = shared::layout_titlebar(zone(0), zone(1), zone(2), area, BTN_W, PAD);
+    let mut placed: Vec<shared::PartRect> = Vec::new();
+    if let Some(r) = title {
+        placed.push(r);
+    }
+    placed.extend(parts);
+    let mut out = Vec::new();
+    for (zone, words) in layout.iter().enumerate() {
+        for (i, word) in words.iter().enumerate() {
+            let code = shared::part_code(word);
+            if let Some(r) = placed.iter().find(|r| r.part == code) {
+                out.push(PreviewPart {
+                    kind: word.clone().into(),
+                    label: titlebar_label(word).into(),
+                    x: r.left as f32,
+                    y: r.top as f32,
+                    width: (r.right - r.left) as f32,
+                    height: (r.bottom - r.top) as f32,
+                    zone: zone as i32,
+                    index: i as i32,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Put a title bar part in one zone at a place, taking it out of its old place.
+fn layout_part_drop(
+    zones: &mut [Vec<String>; 3],
+    kind: &str,
+    zone: i32,
+    at: i32,
+    from_zone: i32,
+    from_index: i32,
+) {
+    let kind = crate::config::clean_titlebar_part(kind);
+    if kind.is_empty() {
+        return;
+    }
+    let mut entry: Option<String> = None;
+    if (0..3).contains(&from_zone) && from_index >= 0 {
+        let list = &mut zones[from_zone as usize];
+        let i = from_index as usize;
+        if i < list.len() && list[i] == kind {
+            entry = Some(list.remove(i));
+        }
+    }
+    for z in zones.iter_mut() {
+        z.retain(|p| p != kind);
+    }
+    let entry = entry.unwrap_or_else(|| kind.to_string());
+    let z = zone.clamp(0, 2) as usize;
+    let mut at = at.max(0) as usize;
+    if from_zone == z as i32 && from_index >= 0 && (from_index as usize) < at {
+        at -= 1;
+    }
+    let list = &mut zones[z];
+    let at = at.min(list.len());
+    list.insert(at, entry);
+}
+
+/// A title bar part was dropped on the preview: its zone, the place in that
+/// zone, and where it came from (zone -1 for a part from the row below).
+fn titlebar_layout_drop(kind: &str, zone: i32, at: i32, from_zone: i32, from_index: i32) {
+    let cfg = file_config().titlebar.custom;
+    let mut zones = cfg.layout();
+    layout_part_drop(&mut zones, kind, zone, at, from_zone, from_index);
+    let clean = crate::config::clean_titlebar_layout(&zones[0], &zones[1], &zones[2]);
+    let path = config_path();
+    if let Err(e) = crate::config::set_titlebar_layout(&path, &clean[0], &clean[1], &clean[2]) {
+        note(&format!("Could not save the title bar layout: {e}"));
+        return;
+    }
+    push_values();
+}
+
+/// A title bar part was dragged off the preview. The close button always stays.
+fn titlebar_layout_remove(zone: i32, index: i32) {
+    let cfg = file_config().titlebar.custom;
+    let mut zones = cfg.layout();
+    if !(0..3).contains(&zone) || index < 0 {
+        return;
+    }
+    let list = &mut zones[zone as usize];
+    let i = index as usize;
+    if i >= list.len() || list[i] == "close" {
+        return;
+    }
+    list.remove(i);
+    let clean = crate::config::clean_titlebar_layout(&zones[0], &zones[1], &zones[2]);
+    let path = config_path();
+    if let Err(e) = crate::config::set_titlebar_layout(&path, &clean[0], &clean[1], &clean[2]) {
+        note(&format!("Could not save the title bar layout: {e}"));
+        return;
+    }
+    push_values();
 }
 
 /// One module on the mini bar, or in the list of modules to add. `index` is the
@@ -4302,8 +4486,30 @@ fn titlebar_setup_use(index: i32) {
         note(&format!("Could not use the title bar: {e}"));
         return;
     }
+    crate::config::set_current_titlebar(Some(name));
     push_values();
     note(&format!("Using the title bar \"{name}\"."));
+}
+
+/// Save the current look back into the saved title bar it came from. The
+/// settings window shows this button on that saved title bar only.
+fn titlebar_setup_save_over(index: i32) {
+    let names = crate::config::titlebar_setup_names();
+    let Some(name) = names.get(index.max(0) as usize) else {
+        return;
+    };
+    if crate::config::current_titlebar().as_deref() != Some(name.as_str()) {
+        note("A change is saved only into the saved title bar in use.");
+        return;
+    }
+    let cfg = file_config().titlebar.custom;
+    match crate::config::save_titlebar_setup(name, &cfg) {
+        Ok(clean) => {
+            push_values();
+            note(&format!("Saved the title bar \"{clean}\"."));
+        }
+        Err(e) => note(&format!("Could not save the title bar: {e}")),
+    }
 }
 
 /// A choice was picked: write the key and the word the config file uses.
@@ -4345,24 +4551,13 @@ fn choose_option(key: &str, value: i32) {
         write_titlebar_custom("glyphs", &format!("\"{}\"", glyphs.word()));
         return;
     }
+    if key == "titlebar.glyph_mode" {
+        let mode = crate::config::TitleBarGlyphMode::from_choice(value);
+        write_titlebar_custom("glyph_mode", &format!("\"{}\"", mode.word()));
+        return;
+    }
     if key == "titlebar.bold" {
         write_titlebar_custom("bold", if value == 0 { "false" } else { "true" });
-        return;
-    }
-    if key == "titlebar.title_align" {
-        let align = crate::config::TitleAlign::from_choice(value);
-        write_titlebar_custom("title_align", &format!("\"{}\"", align.word()));
-        return;
-    }
-    if key == "titlebar.button_side" {
-        let side = crate::config::ButtonSide::from_choice(value);
-        write_titlebar_custom("button_side", &format!("\"{}\"", side.word()));
-        return;
-    }
-    if key == "titlebar.button_order" {
-        let index = value.clamp(0, 5) as usize;
-        let order = crate::config::TITLEBAR_BUTTON_ORDERS[index].0;
-        write_titlebar_custom("button_order", &format!("\"{order}\""));
         return;
     }
     if key == "titlebar.button_style" {
@@ -4636,44 +4831,30 @@ fn choose_option(key: &str, value: i32) {
     write_panel_option(name, text);
 }
 
-/// Every panel option back to the value of the default config file. The other
-/// sections of the file (pinned apps, the task order) stay as they are.
+/// Reset the bar the page shows to the built-in default bar: its look, modules
+/// and module options. Shared lists (pins, task order, tray order) stay.
 fn restore_defaults() {
-    // The values of the default config file, not the bare struct: the taskbar
-    // mode differs (the file hides the native taskbar).
-    let d = crate::config::Config::builtin().panel.clone();
-    let mode = match d.mode {
-        Mode::Full => "\"full\"",
-        Mode::Dock => "\"dock\"",
-    };
-    let writes: [(&str, String); 12] = [
-        ("name", quoted(&d.name)),
-        ("monitor", d.monitor.to_string()),
-        ("mode", mode.to_string()),
-        ("autohide", d.autohide.to_string()),
-        ("thickness", d.thickness.to_string()),
-        ("dock_max_length", d.dock_max_length.to_string()),
-        ("dock_margin", d.dock_margin.to_string()),
-        ("padding", d.padding.to_string()),
-        ("spacing", d.spacing.to_string()),
-        ("background", format!("\"{}\"", d.background)),
-        ("text_color", format!("\"{}\"", d.text_color)),
-        ("font", format!("\"{}\"", d.font)),
-    ];
-    // The edge stays as it is: another bar may hold the default edge.
     let path = config_path();
-    for (key, value) in writes {
-        if let Err(e) = crate::config::set_value(&path, settings_bar(), "panel", key, &value) {
-            crate::warn!("settings: could not save {key}: {e}");
-            return;
-        }
+    if let Err(e) = crate::config::reset_bar(&path, settings_bar()) {
+        crate::warn!("settings: could not reset the bar: {e}");
+        note(&format!("Could not reset the bar: {e}"));
+        return;
     }
-    // The taskbar choice is the program's, not the bar's.
-    choose_taskbar(match d.hide_native_taskbar {
-        TaskbarMode::Off => 0,
-        TaskbarMode::Autohide => 1,
-        TaskbarMode::Full => 2,
-    });
+    push_values();
+    note("Bar reset to defaults.");
+}
+
+/// Put every Custom title bar setting back to the built-in default look.
+fn reset_titlebar() {
+    let cfg = crate::config::Config::builtin().titlebar.custom;
+    let path = config_path();
+    if let Err(e) = crate::config::set_titlebar_custom(&path, &cfg) {
+        note(&format!("Could not reset the title bar: {e}"));
+        return;
+    }
+    crate::config::set_current_titlebar(None);
+    push_values();
+    note("Custom title bar reset to defaults.");
 }
 
 /// Pick one colour with Windows' colour dialog. Returns `#RRGGBB`, or None
@@ -4828,7 +5009,7 @@ unsafe extern "system" fn settings_wnd_proc(
             // the block's edges, and a late set would draw the chip one move
             // behind the pointer.
             let g = s.ui.global::<SettingsState>();
-            let dragging = !g.get_drag_kind().is_empty();
+            let dragging = !g.get_drag_kind().is_empty() || !g.get_tb_drag_kind().is_empty();
             let scrolling = g.get_page_scroll_drag() || g.get_side_scroll_drag();
             if dragging {
                 let p = surface.logical(x, y);
@@ -4894,7 +5075,8 @@ unsafe extern "system" fn settings_wnd_proc(
             // nothing. Then the drag ends as usual.
             let scale = surface.dpi().max(96) as f32 / 96.0;
             let page = (150.0 * scale).round() as i32;
-            let dragging = !s.ui.global::<SettingsState>().get_drag_kind().is_empty();
+            let g = s.ui.global::<SettingsState>();
+            let dragging = !g.get_drag_kind().is_empty() || !g.get_tb_drag_kind().is_empty();
             if dragging && !(surface.inside(x, y) && x >= page) {
                 let side = (6.0 * scale).round() as i32;
                 surface.pointer_button(side, side, PointerEventButton::Left, false);
@@ -4928,6 +5110,8 @@ unsafe extern "system" fn settings_wnd_proc(
                     let g = s.ui.global::<SettingsState>();
                     g.set_drag_kind("".into());
                     g.set_drag_moved(false);
+                    g.set_tb_drag_kind("".into());
+                    g.set_tb_drag_moved(false);
                     g.set_page_scroll_drag(false);
                     g.set_side_scroll_drag(false);
                 }
@@ -5194,7 +5378,7 @@ fn search_hits(g: &SettingsState, text: &str) -> Vec<SearchHit> {
             "Custom title bar",
             "Title bars",
             7,
-            "custom colors border caption height font glyph buttons style titlebar preview gradient tab center left right lights order",
+            "custom colors border caption height font glyph buttons style titlebar preview gradient tab center left right lights drag layout",
         ),
         opt(
             "Save custom title bar",
@@ -9481,5 +9665,56 @@ mod tests {
             bottom: 1080,
         };
         assert_eq!(place_in(bar, Edge::Bottom, mon, 8, 640, 400), (-1912, 632));
+    }
+
+    #[test]
+    fn a_title_bar_part_moves_between_areas() {
+        let zone = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let mut zones = [zone(&["title"]), vec![], zone(&["min", "max", "close"])];
+        // Move close to the middle.
+        layout_part_drop(&mut zones, "close", 1, 0, 2, 2);
+        assert_eq!(zones[0], zone(&["title"]));
+        assert_eq!(zones[1], zone(&["close"]));
+        assert_eq!(zones[2], zone(&["min", "max"]));
+        // Move the title before minimize.
+        layout_part_drop(&mut zones, "title", 2, 0, 0, 0);
+        assert!(zones[0].is_empty());
+        assert_eq!(zones[2], zone(&["title", "min", "max"]));
+        // Add Pin and Roll up from the row below the preview.
+        layout_part_drop(&mut zones, "pin", 2, 1, -1, -1);
+        layout_part_drop(&mut zones, "rollup", 0, 0, -1, -1);
+        assert_eq!(zones[0], zone(&["rollup"]));
+        assert_eq!(zones[2], zone(&["title", "pin", "min", "max"]));
+    }
+
+    #[test]
+    fn title_bar_layout_places_pin_and_rollup_buttons() {
+        use officiumsera_hook::shared;
+        let area = (0, 0, 400, 30);
+        let (title, btns) = shared::layout_titlebar(
+            shared::pack_zone(["min"]),
+            shared::pack_zone(["title"]),
+            shared::pack_zone(["rollup", "pin", "max", "close"]),
+            area,
+            44,
+            8,
+        );
+        let t = title.unwrap();
+        assert_eq!(t.zone, 1);
+        let min = btns.iter().find(|b| b.part == shared::PART_MIN).unwrap();
+        let pin = btns.iter().find(|b| b.part == shared::PART_PIN).unwrap();
+        let rollup = btns.iter().find(|b| b.part == shared::PART_ROLLUP).unwrap();
+        let max = btns.iter().find(|b| b.part == shared::PART_MAX).unwrap();
+        let close = btns.iter().find(|b| b.part == shared::PART_CLOSE).unwrap();
+        assert_eq!(min.left, 8);
+        assert_eq!(close.right, 392);
+        assert_eq!(rollup.left, max.left - 2 * 44);
+        assert_eq!(pin.left, rollup.left + 44);
+        assert!(t.left >= min.right);
+        assert!(t.right <= rollup.left);
+        assert!(t.right - t.left > 60);
+        // All six parts fit in one zone, not just four.
+        let all = shared::pack_zone(["title", "min", "max", "pin", "rollup", "close"]);
+        assert_eq!(shared::zone_parts(all).len(), 6);
     }
 }
