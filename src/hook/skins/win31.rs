@@ -146,19 +146,22 @@ impl Skin for Win31 {
         let bs = box_size(f);
         let bar_h = bar.bottom - bar.top;
         let y0 = bar.top + (bar_h - bs) / 2;
-        // The Windows 3.1 system menu box, with its horizontal space bar mark.
+        // The Windows 3.1 system menu box: the app icon when the window has
+        // one, otherwise the horizontal space bar mark.
         let sys_box = rc(bar.left + 2 * u, y0, bar.left + 2 * u + bs, y0 + bs);
         c.fill(sys_box, FACE);
         c.ring(sys_box, u, WHITE, BLACK);
-        c.fill(
-            rc(
-                sys_box.left + 3 * u,
-                sys_box.top + bs / 2 - u,
-                sys_box.right - 3 * u,
-                sys_box.top + bs / 2 + u,
-            ),
-            BLACK,
-        );
+        if !c.draw_icon(f.icon, inset(sys_box, 2 * u)) {
+            c.fill(
+                rc(
+                    sys_box.left + 3 * u,
+                    sys_box.top + bs / 2 - u,
+                    sys_box.right - 3 * u,
+                    sys_box.top + bs / 2 + u,
+                ),
+                BLACK,
+            );
+        }
 
         let btns = button_rects(f);
         let text_left = sys_box.right + 4 * u;

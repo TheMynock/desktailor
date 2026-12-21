@@ -213,6 +213,59 @@ impl Canvas {
         }
     }
 
+    /// A filled rectangle with rounded corners.
+    pub fn round_rect(&self, r: RECT, radius: i32, rgb: u32) {
+        if r.right <= r.left || r.bottom <= r.top {
+            return;
+        }
+        let w = r.right - r.left;
+        let h = r.bottom - r.top;
+        let rad = radius.min(w / 2).min(h / 2).max(0);
+        if rad <= 0 {
+            self.fill(r, rgb);
+            return;
+        }
+        for y in 0..h {
+            let dy = if y < rad {
+                rad - 1 - y
+            } else if y >= h - rad {
+                y - (h - rad)
+            } else {
+                0
+            };
+            let inset = if dy > 0 {
+                rad - ((rad * rad - dy * dy) as f32).sqrt().floor() as i32
+            } else {
+                0
+            };
+            self.fill(
+                rc(r.left + inset, r.top + y, r.right - inset, r.top + y + 1),
+                rgb,
+            );
+        }
+    }
+
+    /// Draw a window icon into `r`, scaled to fit. False when there is no icon.
+    pub fn draw_icon(&self, hicon: isize, r: RECT) -> bool {
+        if hicon == 0 || r.right <= r.left || r.bottom <= r.top {
+            return false;
+        }
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::DrawIconEx(
+                self.dc,
+                r.left,
+                r.top,
+                windows::Win32::UI::WindowsAndMessaging::HICON(hicon as *mut c_void),
+                r.right - r.left,
+                r.bottom - r.top,
+                0,
+                None,
+                windows::Win32::UI::WindowsAndMessaging::DI_NORMAL,
+            );
+        }
+        true
+    }
+
     /// A darker or lighter version of a colour: `k` above 0 adds white, below
     /// 0 adds black. `k` is -1.0 .. 1.0.
     pub fn shade(&self, rgb: u32, k: f32) -> u32 {

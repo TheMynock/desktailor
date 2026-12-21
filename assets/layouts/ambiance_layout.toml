@@ -1,0 +1,51 @@
+# Ubuntu Ambiance: the dark charcoal Unity panel with the Ambiance title bar.
+[titlebar]
+enabled = true
+skin = "ambiance"
+
+[[bar]]
+
+[bar.panel]
+name = "Panel"
+edge = "bottom"
+monitor = 1
+mode = "full"
+thickness = 40
+padding = 6
+spacing = 4
+background = "#2C2B29"
+text_color = "#F2F2F2"
+font = "Segoe UI"
+hide_native_taskbar = "full"
+
+[[bar.layout.start]]
+module = "launcher"
+size = 48
+
+[[bar.layout.center]]
+module = "tasks"
+size = "fill"
+
+[[bar.layout.end]]
+module = "tray"
+size = 130
+
+[[bar.layout.end]]
+module = "volume"
+size = 46
+
+[[bar.layout.end]]
+module = "clock"
+size = 96
+
+[[bar.layout.end]]
+module = "system"
+size = 36
+
+[bar.tasks]
+preview = "live"
+text = "never"
+
+[bar.clock]
+format = "12h"
+date = "below"

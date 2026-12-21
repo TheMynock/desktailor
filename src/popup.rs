@@ -1994,6 +1994,13 @@ fn push_values() {
     g.set_titlebar_light_max(color(&custom.light_max, (0x28, 0xC8, 0x40)));
     g.set_titlebar_light_close(color(&custom.light_close, (0xFF, 0x5F, 0x57)));
     g.set_titlebar_tab(custom.tab.code());
+    g.set_titlebar_shadow(custom.title_shadow);
+    g.set_titlebar_icon_menu(custom.icon_menu);
+    g.set_titlebar_button_width(custom.button_width.clamp(24, 80));
+    g.set_titlebar_button_gap(custom.button_gap.clamp(0, 16));
+    g.set_titlebar_hover(color(&custom.hover, (0x3D, 0x48, 0x52)));
+    g.set_titlebar_pressed(color(&custom.pressed, (0x1B, 0x20, 0x26)));
+    g.set_titlebar_double_click(all.titlebar.double_click.code());
     g.set_titlebar_fonts(strings(
         crate::config::TITLEBAR_FONTS.iter().map(|f| f.to_string()),
     ));
@@ -2251,8 +2258,9 @@ fn preview_parts(custom: &crate::config::TitleBarCustomCfg) -> Vec<PreviewPart> 
     const WIN_X: f32 = 16.0;
     const WIN_Y: f32 = 14.0;
     const WIN_W: f32 = PREVIEW_W - 32.0;
-    const BTN_W: i32 = 44;
     const PAD: i32 = 8;
+    let btn_w = custom.button_width.clamp(24, 80);
+    let btn_gap = custom.button_gap.clamp(0, 16);
     let thick = custom.thickness.clamp(1, 4) as f32;
     let bar_h = custom.height.clamp(18, 48) as f32;
     let layout = custom.layout();
@@ -2282,7 +2290,8 @@ fn preview_parts(custom: &crate::config::TitleBarCustomCfg) -> Vec<PreviewPart> 
         area.3.round() as i32,
     );
     let zone = |i: usize| shared::pack_zone(layout[i].iter().map(|s| s.as_str()));
-    let (title, parts) = shared::layout_titlebar(zone(0), zone(1), zone(2), area, BTN_W, PAD);
+    let (title, parts) =
+        shared::layout_titlebar(zone(0), zone(1), zone(2), area, btn_w, btn_gap, PAD);
     let mut placed: Vec<shared::PartRect> = Vec::new();
     if let Some(r) = title {
         placed.push(r);
@@ -4319,12 +4328,17 @@ fn write_panel_option(key: &str, value: &str) {
 /// A number went up or down. The limits are the ones the bar clamps to.
 fn step_option(key: &str, delta: i32) {
     // The custom title bar skin belongs to the program, not to a bar.
-    if key == "titlebar.height" || key == "titlebar.thickness" {
+    if key == "titlebar.height"
+        || key == "titlebar.thickness"
+        || key == "titlebar.button_width"
+        || key == "titlebar.button_gap"
+    {
         let c = file_config().titlebar.custom;
-        let (value, min, max, field) = if key == "titlebar.height" {
-            (c.height, 18, 48, "height")
-        } else {
-            (c.thickness, 1, 4, "thickness")
+        let (value, min, max, field) = match key {
+            "titlebar.height" => (c.height, 18, 48, "height"),
+            "titlebar.button_width" => (c.button_width, 24, 80, "button_width"),
+            "titlebar.button_gap" => (c.button_gap, 0, 16, "button_gap"),
+            _ => (c.thickness, 1, 4, "thickness"),
         };
         let next = (value + delta).clamp(min, max);
         if next != value {
@@ -4558,6 +4572,25 @@ fn choose_option(key: &str, value: i32) {
     }
     if key == "titlebar.bold" {
         write_titlebar_custom("bold", if value == 0 { "false" } else { "true" });
+        return;
+    }
+    if key == "titlebar.title_shadow" {
+        write_titlebar_custom("title_shadow", if value == 0 { "false" } else { "true" });
+        return;
+    }
+    if key == "titlebar.icon_menu" {
+        write_titlebar_custom("icon_menu", if value == 0 { "false" } else { "true" });
+        return;
+    }
+    if key == "titlebar.double_click" {
+        let d = crate::config::TitleBarDoubleClick::from_choice(value);
+        let path = config_path();
+        if let Err(e) =
+            crate::config::set_titlebar_value(&path, "double_click", &format!("\"{}\"", d.word()))
+        {
+            note(&format!("Could not save the title bar option: {e}"));
+        }
+        push_values();
         return;
     }
     if key == "titlebar.button_style" {
@@ -4922,6 +4955,8 @@ fn pick_color(key: &str) {
             "light_min" => cfg.light_min,
             "light_max" => cfg.light_max,
             "light_close" => cfg.light_close,
+            "hover" => cfg.hover,
+            "pressed" => cfg.pressed,
             _ => return,
         };
         if let Some(picked) = choose_color(s.surface.hwnd, &current) {
@@ -5372,13 +5407,13 @@ fn search_hits(g: &SettingsState, text: &str) -> Vec<SearchHit> {
             "Title bar skin",
             "Title bars",
             3,
-            "slate line default windows 9x 95 98 xp 7 10 dark light vista mac os x aqua system 7 elementary gnome gtk ubuntu mate beos nextstep 3.1 cde amiga kde platinum titlebar frame",
+            "slate line default windows 9x 95 98 xp 7 10 dark light vista mac os x aqua system 7 elementary gnome gtk ubuntu mate beos nextstep 3.1 cde amiga kde platinum titlebar frame plate dock ink whistler watercolor longhorn plex windows 8 eight breeze ambiance radiance ubuntu os/2 os2 warp",
         ),
         opt(
             "Custom title bar",
             "Title bars",
             7,
-            "custom colors border caption height font glyph buttons style titlebar preview gradient tab center left right lights drag layout",
+            "custom colors border caption height font glyph buttons style titlebar preview gradient tab center left right lights drag layout icon menu help below shadow spacing size double click hover pressed",
         ),
         opt(
             "Save custom title bar",
@@ -9697,6 +9732,7 @@ mod tests {
             shared::pack_zone(["rollup", "pin", "max", "close"]),
             area,
             44,
+            0,
             8,
         );
         let t = title.unwrap();

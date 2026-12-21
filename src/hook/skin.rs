@@ -19,9 +19,30 @@ pub enum Hit {
     Max,
     Pin,
     Rollup,
+    Icon,
+    Menu,
+    Help,
+    Below,
     Caption,
     Edge(u32),
     Client,
+}
+
+/// True for the title bar buttons the hook handles itself, rather than letting
+/// Windows run the native caption button.
+pub fn is_button_hit(hit: Hit) -> bool {
+    matches!(
+        hit,
+        Hit::Close
+            | Hit::Min
+            | Hit::Max
+            | Hit::Pin
+            | Hit::Rollup
+            | Hit::Icon
+            | Hit::Menu
+            | Hit::Help
+            | Hit::Below
+    )
 }
 
 /// Everything a skin needs to draw one frame. Coordinates are window-local
@@ -48,6 +69,27 @@ pub struct FrameInfo {
     pub hover: Option<Hit>,
     /// Only Some while the mouse is still over the pressed button.
     pub pressed: Option<Hit>,
+    /// The window's small icon, as a raw HICON, or 0 when it has none.
+    pub icon: isize,
+    /// True while the Always below button keeps the window at the bottom.
+    pub below: bool,
+}
+
+/// Draw the window icon at `x`, centered on `cy`, in a square of `size`.
+/// Returns the x where the title can start after the icon, or None when the
+/// window has no icon to draw.
+pub fn title_icon(c: &Canvas, f: &FrameInfo, x: i32, cy: i32, size: i32) -> Option<i32> {
+    let r = RECT {
+        left: x,
+        top: cy - size / 2,
+        right: x + size,
+        bottom: cy - size / 2 + size,
+    };
+    if c.draw_icon(f.icon, r) {
+        Some(r.right)
+    } else {
+        None
+    }
 }
 
 impl FrameInfo {

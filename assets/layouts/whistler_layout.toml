@@ -1,0 +1,69 @@
+# Windows Whistler: the pale blue Watercolor theme from the early Windows XP
+# beta builds, with a light blue taskbar and a green Start button.
+[titlebar]
+enabled = true
+skin = "whistler"
+
+[[bar]]
+
+[bar.panel]
+name = "Taskbar"
+edge = "bottom"
+monitor = 1
+mode = "full"
+thickness = 38
+padding = 2
+spacing = 3
+background = "#3A6EA5"
+text_color = "#FFFFFF"
+font = "Tahoma"
+hide_native_taskbar = "full"
+
+[[bar.layout.start]]
+module = "launcher"
+size = 92
+
+[[bar.layout.center]]
+module = "tasks"
+size = "fill"
+
+[[bar.layout.end]]
+module = "tray"
+size = 130
+
+[[bar.layout.end]]
+module = "volume"
+size = 46
+
+[[bar.layout.end]]
+module = "clock"
+size = 80
+
+[[bar.layout.end]]
+module = "system"
+size = 34
+
+[bar.tasks]
+style = "raised"
+quick_launch = true
+preview = "tooltip"
+
+[bar.launcher]
+label = "start"
+icon = "flag"
+raised = true
+background = "#4A86C8"
+
+[bar.tray]
+background = "#4A86C8"
+
+[bar.volume]
+background = "#4A86C8"
+
+[bar.system]
+background = "#4A86C8"
+
+[bar.clock]
+format = "12h"
+date = "off"
+background = "#4A86C8"

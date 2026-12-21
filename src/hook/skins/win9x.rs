@@ -4,7 +4,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 
 use crate::gfx::{px, rc, unit, Canvas};
-use crate::skin::{FrameInfo, Hit, Skin};
+use crate::skin::{title_icon, FrameInfo, Hit, Skin};
 
 const FACE: u32 = 0xC0C0C0;
 const LIGHT: u32 = 0xDFDFDF;
@@ -131,9 +131,16 @@ impl Skin for Win9x {
         let text_right = btns.iter().map(|(_, r)| r.left).min().unwrap_or(bar.right) - 2 * u;
         let px = (((bar.bottom - bar.top) as f32) * 0.42) as i32;
         let font = c.font("Microsoft Sans Serif", px.max(c.sc(11)), true);
+        // The app icon sits at the left end, where the system menu box was.
+        let bar_h = bar.bottom - bar.top;
+        let mut text_left = bar.left + 3 * u;
+        let isz = (bar_h - 6 * u).clamp(8 * u, 18 * u);
+        if let Some(ir) = title_icon(c, f, bar.left + 2 * u, bar.top + bar_h / 2, isz) {
+            text_left = ir + 3 * u;
+        }
         c.text(
             &font,
-            rc(bar.left + 3 * u, bar.top, text_right, bar.bottom),
+            rc(text_left, bar.top, text_right, bar.bottom),
             &f.title,
             if f.active { WHITE } else { FACE },
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,

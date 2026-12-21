@@ -4,7 +4,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 
 use crate::gfx::{mix, px, rc, unit, Canvas};
-use crate::skin::{FrameInfo, Hit, Skin};
+use crate::skin::{title_icon, FrameInfo, Hit, Skin};
 
 const BLACK: u32 = 0x000000;
 const WHITE: u32 = 0xFFFFFF;
@@ -218,10 +218,16 @@ impl Skin for Win7 {
         let text_right = btns.iter().map(|(_, r)| r.left).min().unwrap_or(bar.right) - 6 * u;
         let px = (((bar.bottom - bar.top) as f32) * 0.5) as i32;
         let font = c.font_smooth("Segoe UI", px.max(c.sc(12)), false);
+        let bar_h = bar.bottom - bar.top;
+        let mut text_left = bar.left + 8 * u;
+        let isz = (bar_h - 8 * u).clamp(10 * u, 20 * u);
+        if let Some(ir) = title_icon(c, f, bar.left + 6 * u, bar.top + bar_h / 2, isz) {
+            text_left = ir + 6 * u;
+        }
         let tr = rc(
-            bar.left + 8 * u,
+            text_left,
             bar.top,
-            text_right.max(bar.left + 8 * u),
+            text_right.max(text_left + 1),
             bar.bottom,
         );
         // Aero's title is left-aligned, regular weight, white with a dark glow.

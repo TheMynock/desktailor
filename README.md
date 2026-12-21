@@ -18,7 +18,7 @@ that file for you.
   WAV, OGG, Opus and M4A files, and reads `.m3u`, `.m3u8` and `.pls` playlists.
 - Title bar skins that repaint the frames of other programs, for 64-bit and
   32-bit programs.
-- About 20 built-in layouts for classic desktop looks, plus custom colors,
+- More than 30 built-in layouts for classic desktop looks, plus custom colors,
   fonts, transparency and wallpapers that change with the layout.
 - Update checks from GitHub releases.
 

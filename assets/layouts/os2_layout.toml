@@ -1,0 +1,67 @@
+# OS/2 Warp: the grey Presentation Manager bar at the top with the Warp
+# title bar.
+[titlebar]
+enabled = true
+skin = "os2"
+
+[[bar]]
+
+[bar.panel]
+name = "WarpCenter"
+edge = "top"
+monitor = 1
+mode = "full"
+thickness = 32
+padding = 3
+spacing = 4
+background = "#C0C0C0"
+text_color = "#000000"
+font = "Tahoma"
+classic = true
+hide_native_taskbar = "full"
+
+[[bar.layout.start]]
+module = "launcher"
+size = 64
+
+[[bar.layout.center]]
+module = "tasks"
+size = "fill"
+
+[[bar.layout.end]]
+module = "tray"
+size = 120
+
+[[bar.layout.end]]
+module = "volume"
+size = 46
+
+[[bar.layout.end]]
+module = "clock"
+size = 110
+
+[[bar.layout.end]]
+module = "system"
+size = 36
+
+[bar.launcher]
+label = "OS/2"
+raised = true
+
+[bar.tasks]
+style = "raised"
+quick_launch = true
+preview = "tooltip"
+
+[bar.tray]
+style = "raised"
+
+[bar.volume]
+style = "raised"
+
+[bar.system]
+style = "raised"
+
+[bar.clock]
+format = "12h"
+date = "below"

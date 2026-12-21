@@ -112,6 +112,7 @@ struct Settings {
     skin: usize,
     blacklist: Vec<String>,
     custom: shared::CustomStyle,
+    double_click: u32,
 }
 
 /// The custom skin's look in the form the hook reads.
@@ -156,6 +157,12 @@ fn custom_style(c: &crate::config::TitleBarCustomCfg) -> shared::CustomStyle {
         layout_left: zone(0),
         layout_center: zone(1),
         layout_right: zone(2),
+        icon_menu: c.icon_menu,
+        title_shadow: c.title_shadow,
+        button_width: c.button_width.clamp(24, 80) as u32,
+        button_gap: c.button_gap.clamp(0, 16) as u32,
+        hover: color(&c.hover, d.hover),
+        pressed: color(&c.pressed, d.pressed),
     }
 }
 
@@ -174,6 +181,7 @@ fn desired() -> Settings {
             skin: 0,
             blacklist: Vec::new(),
             custom: shared::CustomStyle::default(),
+            double_click: 0,
         })
 }
 
@@ -193,6 +201,7 @@ pub fn apply(cfg: &crate::config::TitleBarCfg) {
         skin: cfg.skin.code().max(0) as usize % skins::count().max(1),
         blacklist: cfg.blacklist.clone(),
         custom: custom_style(&cfg.custom),
+        double_click: cfg.double_click.code().clamp(0, 3) as u32,
     };
     *settings_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(setting.clone());
     if setting.enabled {
@@ -209,6 +218,7 @@ pub fn shutdown() {
         skin: 0,
         blacklist: Vec::new(),
         custom: shared::CustomStyle::default(),
+        double_click: 0,
     });
     stop(true);
 }
@@ -458,6 +468,12 @@ impl Host {
         if skin_changed || custom_changed {
             self.shared.write_custom(&want.custom);
             self.settings.custom = want.custom;
+        }
+        if want.double_click != old.double_click {
+            self.shared
+                .double_click
+                .store(want.double_click, Ordering::SeqCst);
+            self.settings.double_click = want.double_click;
         }
         if skin_changed {
             self.shared.skin.store(want.skin as u32, Ordering::SeqCst);
@@ -805,6 +821,9 @@ unsafe fn run_worker() -> Result<(), String> {
     metrics::restore_backup();
     shared.skin.store(setting.skin as u32, Ordering::SeqCst);
     shared.write_custom(&setting.custom);
+    shared
+        .double_click
+        .store(setting.double_click, Ordering::SeqCst);
     // Windows always lays out the frames with the skin's sizes while the bar
     // runs. The hook only repaints the frame, so menus and borders line up.
     shared.native_layout.store(1, Ordering::SeqCst);

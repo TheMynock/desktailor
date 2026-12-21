@@ -1,0 +1,54 @@
+# Windows Longhorn: the all-blue Plex look from the early Longhorn builds.
+[titlebar]
+enabled = true
+skin = "longhorn"
+
+[[bar]]
+
+[bar.panel]
+name = "Taskbar"
+edge = "bottom"
+monitor = 1
+mode = "full"
+thickness = 40
+padding = 6
+spacing = 4
+background = "#1F4E93"
+text_color = "#FFFFFF"
+font = "Segoe UI"
+hide_native_taskbar = "full"
+
+[[bar.layout.start]]
+module = "launcher"
+size = 54
+
+[[bar.layout.center]]
+module = "tasks"
+size = "fill"
+
+[[bar.layout.end]]
+module = "tray"
+size = 130
+
+[[bar.layout.end]]
+module = "volume"
+size = 46
+
+[[bar.layout.end]]
+module = "clock"
+size = 90
+
+[[bar.layout.end]]
+module = "system"
+size = 36
+
+[bar.tasks]
+preview = "live"
+
+[bar.launcher]
+icon = "blue"
+orb = true
+
+[bar.clock]
+format = "12h"
+date = "below"

@@ -1,0 +1,47 @@
+# Ink: the Default bar with the Ink title bar.
+[titlebar]
+enabled = true
+skin = "ink"
+
+[[bar]]
+
+[bar.panel]
+name = "Ink"
+edge = "bottom"
+monitor = 1
+mode = "full"
+thickness = 44
+padding = 8
+spacing = 6
+background = "#252A30"
+text_color = "#FFFFFF"
+font = "Segoe UI"
+hide_native_taskbar = "full"
+
+[[bar.layout.start]]
+module = "launcher"
+size = 48
+
+[[bar.layout.center]]
+module = "tasks"
+size = "fill"
+
+[[bar.layout.end]]
+module = "tray"
+size = 130
+
+[[bar.layout.end]]
+module = "volume"
+size = 46
+
+[[bar.layout.end]]
+module = "clock"
+size = 96
+
+[[bar.layout.end]]
+module = "system"
+size = 36
+
+[bar.clock]
+format = "12h"
+date = "below"

@@ -4,7 +4,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 
 use crate::gfx::{mix, px, rc, unit, Canvas};
-use crate::skin::{FrameInfo, Hit, Skin};
+use crate::skin::{title_icon, FrameInfo, Hit, Skin};
 
 const BLACK: u32 = 0x000000;
 const WHITE: u32 = 0xFFFFFF;
@@ -193,7 +193,18 @@ impl Skin for WinXp {
         let text_right = btns.iter().map(|(_, r)| r.left).min().unwrap_or(bar.right) - 3 * u;
         let px = (((bar.bottom - bar.top) as f32) * 0.47) as i32;
         let font = c.font_smooth("Trebuchet MS", px.max(c.sc(12)), true);
-        let tr = rc(bar.left + 5 * u, bar.top, text_right, bar.bottom);
+        let bar_h = bar.bottom - bar.top;
+        let mut text_left = bar.left + 5 * u;
+        let isz = (bar_h - 7 * u).clamp(10 * u, 20 * u);
+        if let Some(ir) = title_icon(c, f, bar.left + 4 * u, bar.top + bar_h / 2, isz) {
+            text_left = ir + 4 * u;
+        }
+        let tr = rc(
+            text_left,
+            bar.top,
+            text_right.max(text_left + 1),
+            bar.bottom,
+        );
         let shadow = if f.active { 0x0A2C7A } else { 0x5C75AD };
         let mut sh = tr;
         sh.left += u;

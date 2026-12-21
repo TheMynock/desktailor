@@ -95,8 +95,11 @@ automatic = false
 [titlebar]
 enabled = true
 skin = "slate"            # "slate" | "win9x" | "system7" | "winxp" | "win7" | "win10" | "win10_dark" | "aqua" | "elementary" | "gnome" |
-                          # "beos" | "nextstep" | "win31" | "cde" | "amiga" | "kde1" | "platinum" | "vista"
+                          # "beos" | "nextstep" | "win31" | "cde" | "amiga" | "kde1" | "platinum" | "vista" |
+                          # "plate" | "dock" | "ink" | "whistler" | "longhorn" | "win8" | "breeze" | "ambiance" | "radiance" | "os2"
 blacklist = []
+double_click = "maximize" # a double click on a title bar: "maximize" (or restore) |
+                          # "rollup" | "minimize" | "nothing"
 
 # The "custom" skin: the user's own colors, caption height (18-48), border
 # thickness (1-4), title font, button glyphs (lines, bold, classic, triangles),
@@ -113,6 +116,8 @@ button = "#2E353D"
 glyph = "#DBE3EB"
 close = "#C4423A"
 close_glyph = "#FFFFFF"
+hover = "#3D4852"              # button fill while the mouse is over it
+pressed = "#1B2026"            # button fill while it is held down
 caption_end = "#3A444F"
 caption_end_inactive = "#2A3138"
 light_min = "#FEBC2E"
@@ -122,15 +127,23 @@ height = 29
 thickness = 1
 font = "Segoe UI"
 bold = true
+# true = a dark shadow behind the title text
+title_shadow = false
 glyphs = "lines"
 # The parts of the title bar in each of its three areas. The parts are
-# "title", "min", "max" and "close". Drag them in the preview; "close" always
-# stays on the title bar.
+# "title", "min", "max", "close", "pin", "rollup", "icon" (app icon),
+# "menu" (window menu), "help" and "below" (always below other windows).
+# Drag them in the preview; "close" always stays on the title bar.
 layout_left = ["title"]
 layout_center = []
 layout_right = ["min", "max", "close"]
-button_style = "box"           # "box" | "lights"
+button_style = "box"           # "box" | "lights" | "squares"
 button_bg = true               # false = glyphs directly on the caption
+button_width = 44              # button width in logical pixels (24 ... 80)
+button_gap = 0                 # space between buttons in logical pixels (0 ... 16)
+# true = a click on the app icon opens the window menu (Windows 11 style);
+# false = the icon does nothing. The menu button always opens it.
+icon_menu = true
 gradient = "none"              # "none" | "horizontal" | "vertical"
 tab = "none"                   # "none" | "left" | "right"
 

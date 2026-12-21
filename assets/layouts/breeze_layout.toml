@@ -1,0 +1,51 @@
+# KDE Breeze: a light flat panel with the Breeze title bar.
+[titlebar]
+enabled = true
+skin = "breeze"
+
+[[bar]]
+
+[bar.panel]
+name = "Panel"
+edge = "bottom"
+monitor = 1
+mode = "full"
+thickness = 40
+padding = 6
+spacing = 4
+background = "#EFF0F1"
+text_color = "#232629"
+font = "Segoe UI"
+hide_native_taskbar = "full"
+
+[[bar.layout.start]]
+module = "launcher"
+size = 48
+
+[[bar.layout.center]]
+module = "tasks"
+size = "fill"
+
+[[bar.layout.end]]
+module = "tray"
+size = 130
+
+[[bar.layout.end]]
+module = "volume"
+size = 46
+
+[[bar.layout.end]]
+module = "clock"
+size = 96
+
+[[bar.layout.end]]
+module = "system"
+size = 36
+
+[bar.tasks]
+preview = "live"
+text = "never"
+
+[bar.clock]
+format = "12h"
+date = "below"

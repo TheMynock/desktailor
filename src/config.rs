@@ -1009,13 +1009,33 @@ pub enum TitleBarSkin {
     Platinum,
     #[serde(rename = "vista")]
     Vista,
+    #[serde(rename = "plate")]
+    Plate,
+    #[serde(rename = "dock")]
+    Dock,
+    #[serde(rename = "ink")]
+    Ink,
+    #[serde(rename = "whistler", alias = "watercolor")]
+    Whistler,
+    #[serde(rename = "longhorn")]
+    Longhorn,
+    #[serde(rename = "win8", alias = "windows8")]
+    Win8,
+    #[serde(rename = "breeze")]
+    Breeze,
+    #[serde(rename = "ambiance")]
+    Ambiance,
+    #[serde(rename = "radiance")]
+    Radiance,
+    #[serde(rename = "os2", alias = "os/2")]
+    Os2,
     #[serde(rename = "custom")]
     Custom,
 }
 
 impl TitleBarSkin {
     /// Every skin, in the same order as the settings choices and skins::list().
-    pub const ALL: [TitleBarSkin; 19] = [
+    pub const ALL: [TitleBarSkin; 29] = [
         TitleBarSkin::Win9x,
         TitleBarSkin::System7,
         TitleBarSkin::WinXp,
@@ -1034,6 +1054,16 @@ impl TitleBarSkin {
         TitleBarSkin::Kde1,
         TitleBarSkin::Platinum,
         TitleBarSkin::Vista,
+        TitleBarSkin::Plate,
+        TitleBarSkin::Dock,
+        TitleBarSkin::Ink,
+        TitleBarSkin::Whistler,
+        TitleBarSkin::Longhorn,
+        TitleBarSkin::Win8,
+        TitleBarSkin::Breeze,
+        TitleBarSkin::Ambiance,
+        TitleBarSkin::Radiance,
+        TitleBarSkin::Os2,
         TitleBarSkin::Custom,
     ];
 
@@ -1058,6 +1088,16 @@ impl TitleBarSkin {
             TitleBarSkin::Kde1 => "KDE 1 / 2",
             TitleBarSkin::Platinum => "Mac OS 8 / 9",
             TitleBarSkin::Vista => "Windows Vista Aero",
+            TitleBarSkin::Plate => "Plate",
+            TitleBarSkin::Dock => "Dock",
+            TitleBarSkin::Ink => "Ink",
+            TitleBarSkin::Whistler => "Windows Whistler",
+            TitleBarSkin::Longhorn => "Windows Longhorn",
+            TitleBarSkin::Win8 => "Windows 8",
+            TitleBarSkin::Breeze => "KDE Breeze",
+            TitleBarSkin::Ambiance => "Ubuntu Ambiance",
+            TitleBarSkin::Radiance => "Ubuntu Radiance",
+            TitleBarSkin::Os2 => "OS/2 Warp",
             TitleBarSkin::Custom => "Custom",
         }
     }
@@ -1082,6 +1122,16 @@ impl TitleBarSkin {
             TitleBarSkin::Kde1 => "kde1",
             TitleBarSkin::Platinum => "platinum",
             TitleBarSkin::Vista => "vista",
+            TitleBarSkin::Plate => "plate",
+            TitleBarSkin::Dock => "dock",
+            TitleBarSkin::Ink => "ink",
+            TitleBarSkin::Whistler => "whistler",
+            TitleBarSkin::Longhorn => "longhorn",
+            TitleBarSkin::Win8 => "win8",
+            TitleBarSkin::Breeze => "breeze",
+            TitleBarSkin::Ambiance => "ambiance",
+            TitleBarSkin::Radiance => "radiance",
+            TitleBarSkin::Os2 => "os2",
             TitleBarSkin::Custom => "custom",
         }
     }
@@ -1107,7 +1157,17 @@ impl TitleBarSkin {
             TitleBarSkin::Kde1 => 15,
             TitleBarSkin::Platinum => 16,
             TitleBarSkin::Vista => 17,
-            TitleBarSkin::Custom => 18,
+            TitleBarSkin::Plate => 18,
+            TitleBarSkin::Dock => 19,
+            TitleBarSkin::Ink => 20,
+            TitleBarSkin::Whistler => 21,
+            TitleBarSkin::Longhorn => 22,
+            TitleBarSkin::Win8 => 23,
+            TitleBarSkin::Breeze => 24,
+            TitleBarSkin::Ambiance => 25,
+            TitleBarSkin::Radiance => 26,
+            TitleBarSkin::Os2 => 27,
+            TitleBarSkin::Custom => 28,
         }
     }
 
@@ -1427,6 +1487,63 @@ impl TitleBarTab {
     }
 }
 
+/// What a double click on a window title bar does.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum TitleBarDoubleClick {
+    #[default]
+    Maximize,
+    Rollup,
+    Minimize,
+    Nothing,
+}
+
+impl TitleBarDoubleClick {
+    pub const ALL: [TitleBarDoubleClick; 4] = [
+        TitleBarDoubleClick::Maximize,
+        TitleBarDoubleClick::Rollup,
+        TitleBarDoubleClick::Minimize,
+        TitleBarDoubleClick::Nothing,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TitleBarDoubleClick::Maximize => "Maximize or restore",
+            TitleBarDoubleClick::Rollup => "Roll up",
+            TitleBarDoubleClick::Minimize => "Minimize",
+            TitleBarDoubleClick::Nothing => "Nothing",
+        }
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            TitleBarDoubleClick::Maximize => "maximize",
+            TitleBarDoubleClick::Rollup => "rollup",
+            TitleBarDoubleClick::Minimize => "minimize",
+            TitleBarDoubleClick::Nothing => "nothing",
+        }
+    }
+
+    /// Index in the hook's double-click list.
+    pub fn code(self) -> i32 {
+        match self {
+            TitleBarDoubleClick::Maximize => 0,
+            TitleBarDoubleClick::Rollup => 1,
+            TitleBarDoubleClick::Minimize => 2,
+            TitleBarDoubleClick::Nothing => 3,
+        }
+    }
+
+    pub fn from_choice(value: i32) -> TitleBarDoubleClick {
+        match value {
+            1 => TitleBarDoubleClick::Rollup,
+            2 => TitleBarDoubleClick::Minimize,
+            3 => TitleBarDoubleClick::Nothing,
+            _ => TitleBarDoubleClick::Maximize,
+        }
+    }
+}
+
 /// The button orders the custom title bar offers, as config words and labels.
 pub const TITLEBAR_BUTTON_ORDERS: [(&str, &str); 6] = [
     ("min,max,close", "Minimize, Maximize, Close"),
@@ -1467,13 +1584,17 @@ pub fn titlebar_button_order_index(order: &str) -> i32 {
 }
 
 /// The parts a custom title bar can hold, as config words and labels.
-pub const TITLEBAR_PARTS: [(&str, &str); 6] = [
+pub const TITLEBAR_PARTS: [(&str, &str); 10] = [
     ("title", "Title"),
     ("min", "Minimize"),
     ("max", "Maximize"),
     ("close", "Close"),
     ("pin", "Pin"),
     ("rollup", "Roll up"),
+    ("icon", "App icon"),
+    ("menu", "Menu"),
+    ("help", "Help"),
+    ("below", "Always below"),
 ];
 
 /// The config word of a title bar part, or empty for an unknown word.
@@ -1485,6 +1606,10 @@ pub fn clean_titlebar_part(word: &str) -> &'static str {
         "close" => "close",
         "pin" | "pinned" => "pin",
         "rollup" | "roll-up" | "roll_up" | "shade" => "rollup",
+        "icon" | "app" | "appicon" | "app_icon" => "icon",
+        "menu" | "windowmenu" | "window_menu" | "sysmenu" => "menu",
+        "help" => "help",
+        "below" | "bottom" | "alwaysbelow" | "always_below" => "below",
         _ => "",
     }
 }
@@ -1577,6 +1702,18 @@ pub struct TitleBarCustomCfg {
     pub gradient: TitleBarGradient,
     /// Full width caption, or a tab on the left or the right.
     pub tab: TitleBarTab,
+    /// True: draw a shadow under the title text.
+    pub title_shadow: bool,
+    /// True: a click on the app icon opens the window menu.
+    pub icon_menu: bool,
+    /// Button width in logical pixels, 24 to 80.
+    pub button_width: i32,
+    /// Empty space between buttons in logical pixels, 0 to 16.
+    pub button_gap: i32,
+    /// Button color on hover.
+    pub hover: String,
+    /// Button color while pressed.
+    pub pressed: String,
 }
 
 impl Default for TitleBarCustomCfg {
@@ -1612,6 +1749,12 @@ impl Default for TitleBarCustomCfg {
             button_bg: true,
             gradient: TitleBarGradient::None,
             tab: TitleBarTab::None,
+            title_shadow: false,
+            icon_menu: true,
+            button_width: 44,
+            button_gap: 0,
+            hover: "#3D4852".to_string(),
+            pressed: "#1B2026".to_string(),
         }
     }
 }
@@ -1670,6 +1813,8 @@ pub struct TitleBarCfg {
     pub blacklist: Vec<String>,
     /// The look of the "custom" skin. Shared by layouts.
     pub custom: TitleBarCustomCfg,
+    /// What a double click on a title bar does.
+    pub double_click: TitleBarDoubleClick,
 }
 
 impl Default for TitleBarCfg {
@@ -1679,6 +1824,7 @@ impl Default for TitleBarCfg {
             skin: TitleBarSkin::Win9x,
             blacklist: Vec::new(),
             custom: TitleBarCustomCfg::default(),
+            double_click: TitleBarDoubleClick::Maximize,
         }
     }
 }
@@ -2638,6 +2784,12 @@ fn titlebar_custom_pairs(c: &TitleBarCustomCfg) -> Vec<(&'static str, String)> {
         ("button_bg", c.button_bg.to_string()),
         ("gradient", toml_string(c.gradient.word())),
         ("tab", toml_string(c.tab.word())),
+        ("title_shadow", c.title_shadow.to_string()),
+        ("icon_menu", c.icon_menu.to_string()),
+        ("button_width", c.button_width.to_string()),
+        ("button_gap", c.button_gap.to_string()),
+        ("hover", toml_string(&c.hover)),
+        ("pressed", toml_string(&c.pressed)),
     ];
     if c.has_layout_keys() {
         pairs.push(("layout_left", list_literal(&layout[0])));
@@ -4282,6 +4434,16 @@ pub const BUILTIN_LAYOUTS: &[(&str, &str)] = &[
     ("Windows 11 (dark)", WIN11_LAYOUT),
     ("Windows 11 (light)", WIN11_LIGHT_LAYOUT),
     ("Windows Vista", VISTA_LAYOUT),
+    ("Plate", PLATE_LAYOUT),
+    ("Dock", DOCK_LAYOUT),
+    ("Ink", INK_LAYOUT),
+    ("Windows Whistler", WHISTLER_LAYOUT),
+    ("Windows Longhorn", LONGHORN_LAYOUT),
+    ("Windows 8", WIN8_LAYOUT),
+    ("KDE Breeze", BREEZE_LAYOUT),
+    ("Ubuntu Ambiance", AMBIANCE_LAYOUT),
+    ("Ubuntu Radiance", RADIANCE_LAYOUT),
+    ("OS/2 Warp", OS2_LAYOUT),
     ("GNOME", GNOME_LAYOUT),
     ("MATE", MATE_LAYOUT),
     ("elementary", ELEMENTARY_LAYOUT),
@@ -4312,6 +4474,16 @@ const BUILTIN_STYLES: &[(&str, &str, &str)] = &[
     ("Windows 11 (dark)", "win11dark", ""),
     ("Windows 11 (light)", "win11light", ""),
     ("Windows Vista", "vista", ""),
+    ("Plate", "slate", ""),
+    ("Dock", "slate", ""),
+    ("Ink", "slate", ""),
+    ("Windows Whistler", "winxp", ""),
+    ("Windows Longhorn", "win7", ""),
+    ("Windows 8", "win10dark", ""),
+    ("KDE Breeze", "gnome", ""),
+    ("Ubuntu Ambiance", "gnome", ""),
+    ("Ubuntu Radiance", "gnome", ""),
+    ("OS/2 Warp", "win95", ""),
     ("GNOME", "gnome", "GNOME style"),
     ("MATE", "mate", "GNOME style"),
     ("elementary", "elementary", "GNOME style"),
@@ -4328,6 +4500,17 @@ const BUILTIN_STYLES: &[(&str, &str, &str)] = &[
 ];
 
 const WIN9X_LAYOUT: &str = include_str!("../assets/layouts/win9x_layout.toml");
+
+const PLATE_LAYOUT: &str = include_str!("../assets/layouts/plate_layout.toml");
+const DOCK_LAYOUT: &str = include_str!("../assets/layouts/dock_layout.toml");
+const INK_LAYOUT: &str = include_str!("../assets/layouts/ink_layout.toml");
+const WHISTLER_LAYOUT: &str = include_str!("../assets/layouts/whistler_layout.toml");
+const LONGHORN_LAYOUT: &str = include_str!("../assets/layouts/longhorn_layout.toml");
+const WIN8_LAYOUT: &str = include_str!("../assets/layouts/win8_layout.toml");
+const BREEZE_LAYOUT: &str = include_str!("../assets/layouts/breeze_layout.toml");
+const AMBIANCE_LAYOUT: &str = include_str!("../assets/layouts/ambiance_layout.toml");
+const RADIANCE_LAYOUT: &str = include_str!("../assets/layouts/radiance_layout.toml");
+const OS2_LAYOUT: &str = include_str!("../assets/layouts/os2_layout.toml");
 
 /// Apple System 7: a light menu bar at the top with the rainbow apple, and a
 /// dock at the bottom that shows the open windows as icons.
@@ -4617,6 +4800,28 @@ mod tests {
         assert_eq!(layout("KDE 1 / 2").titlebar.skin, TitleBarSkin::Kde1);
         assert_eq!(layout("Mac OS 8 / 9").titlebar.skin, TitleBarSkin::Platinum);
         assert_eq!(layout("Windows Vista").titlebar.skin, TitleBarSkin::Vista);
+        assert_eq!(layout("Plate").titlebar.skin, TitleBarSkin::Plate);
+        assert_eq!(layout("Dock").titlebar.skin, TitleBarSkin::Dock);
+        assert_eq!(layout("Ink").titlebar.skin, TitleBarSkin::Ink);
+        assert_eq!(
+            layout("Windows Whistler").titlebar.skin,
+            TitleBarSkin::Whistler
+        );
+        assert_eq!(
+            layout("Windows Longhorn").titlebar.skin,
+            TitleBarSkin::Longhorn
+        );
+        assert_eq!(layout("Windows 8").titlebar.skin, TitleBarSkin::Win8);
+        assert_eq!(layout("KDE Breeze").titlebar.skin, TitleBarSkin::Breeze);
+        assert_eq!(
+            layout("Ubuntu Ambiance").titlebar.skin,
+            TitleBarSkin::Ambiance
+        );
+        assert_eq!(
+            layout("Ubuntu Radiance").titlebar.skin,
+            TitleBarSkin::Radiance
+        );
+        assert_eq!(layout("OS/2 Warp").titlebar.skin, TitleBarSkin::Os2);
     }
 
     #[test]

@@ -28,19 +28,27 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{
     BitBlt, ClientToScreen, CombineRgn, CreateFontIndirectW, CreateRectRgn, DeleteObject,
-    DrawTextW, ExcludeClipRect, FillRect, GdiFlush, GetSysColor, GetSysColorBrush, GetWindowDC,
-    RedrawWindow, ReleaseDC, SelectObject, SetBkMode, SetTextColor, SetViewportOrgEx, SetWindowRgn,
-    COLOR_MENU, COLOR_MENUTEXT, DT_CENTER, DT_HIDEPREFIX, DT_SINGLELINE, DT_VCENTER, HGDIOBJ, HRGN,
+    DrawTextW, ExcludeClipRect, FillRect, GdiFlush, GetMonitorInfoW, GetSysColor, GetSysColorBrush,
+    GetWindowDC, MonitorFromRect, RedrawWindow, ReleaseDC, SelectObject, SetBkMode, SetTextColor,
+    SetViewportOrgEx, SetWindowRgn, COLOR_MENU, COLOR_MENUTEXT, DT_CENTER, DT_HIDEPREFIX,
+    DT_SINGLELINE, DT_VCENTER, HGDIOBJ, HRGN, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     RDW_ALLCHILDREN, RDW_FRAME, RDW_INVALIDATE, RGN_DIFF, RGN_OR, SRCCOPY, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::{
-    GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_PIN,
+    GetModuleHandleExW, GetModuleHandleW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+    GET_MODULE_HANDLE_EX_FLAG_PIN,
+};
+use windows::Win32::UI::Controls::{
+    InitCommonControlsEx, ICC_BAR_CLASSES, INITCOMMONCONTROLSEX, TTF_ABSOLUTE, TTF_TRACK,
+    TTM_ADDTOOLW, TTM_SETMAXTIPWIDTH, TTM_TRACKACTIVATE, TTM_TRACKPOSITION, TTM_UPDATETIPTEXTW,
+    TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW,
 };
 use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, GetSystemMetricsForDpi, SystemParametersInfoForDpi,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT,
+    ReleaseCapture, SetCapture, TrackMouseEvent, TME_HOVER, TME_LEAVE, TME_NONCLIENT,
+    TRACKMOUSEEVENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -48,7 +56,7 @@ use crate::gfx::{px, Canvas, Dib};
 use crate::logfile::log;
 use crate::proto;
 use crate::shared;
-use crate::skin::{hit_test, FrameInfo, Hit, Skin};
+use crate::skin::{hit_test, is_button_hit, FrameInfo, Hit, Skin};
 use crate::skins;
 
 const TIMER_ID: usize = 0x5B11;
@@ -85,6 +93,8 @@ impl Good for windows::core::Result<()> {
 
 const WM_NCMOUSEHOVER_: u32 = 0x02A0;
 const WM_NCMOUSELEAVE_: u32 = 0x02A2;
+/// System hover time for TrackMouseEvent.
+const HOVER_DEFAULT: u32 = 0xFFFF_FFFF;
 
 fn prop() -> PCWSTR {
     w!("SkinBlinds.State")
@@ -111,6 +121,10 @@ struct WinState {
     rolling: Cell<bool>,
     /// True while the Pin button keeps this window above other windows.
     pinned: Cell<bool>,
+    /// True while the Always below button keeps this window at the bottom.
+    below: Cell<bool>,
+    /// The window's caption button tooltip, as a raw HWND, or 0.
+    tip: Cell<isize>,
 }
 
 #[derive(Clone, Copy)]
@@ -777,6 +791,8 @@ unsafe fn attach(hwnd: HWND) {
         rolled: Cell::new(None),
         rolling: Cell::new(false),
         pinned: Cell::new(false),
+        below: Cell::new(false),
+        tip: Cell::new(0),
     });
     let ptr = Box::into_raw(st); // intentionally never freed
     if SetPropW(hwnd, prop(), HANDLE(ptr as *mut c_void)).is_err() {
@@ -794,6 +810,8 @@ unsafe fn attach(hwnd: HWND) {
 }
 
 unsafe fn detach_inner(hwnd: HWND, st: &WinState) {
+    destroy_tip(st);
+    st.hot.set(None);
     unroll(hwnd, st);
     unpin(hwnd, st);
     st.dead.set(true);
@@ -855,6 +873,9 @@ unsafe fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, st: &WinState) ->
 
         WM_NCACTIVATE => {
             st.active.set(wp.0 != 0);
+            if wp.0 == 0 {
+                hide_tip(hwnd, st);
+            }
             // lParam = -1 tells DefWindowProc not to repaint the frame itself.
             let r = call_orig(st, hwnd, msg, wp, LPARAM(-1));
             paint_frame(hwnd, st);
@@ -884,13 +905,19 @@ unsafe fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, st: &WinState) ->
             set_hot(hwnd, st, hot);
             Some(LRESULT(0))
         }
-        WM_NCMOUSEHOVER_ | WM_NCLBUTTONDBLCLK | WM_NCLBUTTONUP | WM_NCRBUTTONDOWN
-        | WM_NCRBUTTONUP
+        WM_NCMOUSEHOVER_ => {
+            if let Some(hit) = st.hot.get() {
+                show_tip(hwnd, st, hit);
+            }
+            Some(LRESULT(0))
+        }
+        WM_NCLBUTTONDBLCLK | WM_NCLBUTTONUP | WM_NCRBUTTONDOWN | WM_NCRBUTTONUP
             if is_button_code(wp.0 as isize) =>
         {
             Some(LRESULT(0))
         }
         WM_NCMOUSELEAVE_ => {
+            hide_tip(hwnd, st);
             if st.hot.replace(None).is_some() {
                 paint_frame(hwnd, st);
             }
@@ -902,19 +929,35 @@ unsafe fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, st: &WinState) ->
                 H_CLOSE => Some(Hit::Close),
                 H_MINBUTTON => Some(Hit::Min),
                 H_MAXBUTTON => Some(Hit::Max),
-                H_CAPTION => match button_hit_at_cursor(hwnd, st) {
-                    Some(hit @ (Hit::Pin | Hit::Rollup)) => Some(hit),
-                    _ => None,
-                },
+                H_CAPTION => button_hit_at_cursor(hwnd, st).filter(|h| is_button_hit(*h)),
                 _ => None,
             };
             hit.map(|hit| start_press(hwnd, st, hit))
         }
 
-        WM_NCLBUTTONDBLCLK if wp.0 as isize == H_CAPTION => match button_hit_at_cursor(hwnd, st) {
-            Some(hit @ (Hit::Pin | Hit::Rollup)) => Some(start_press(hwnd, st, hit)),
-            _ => None,
-        },
+        WM_NCLBUTTONDBLCLK if wp.0 as isize == H_CAPTION => {
+            if let Some(hit) = button_hit_at_cursor(hwnd, st).filter(|h| is_button_hit(*h)) {
+                Some(start_press(hwnd, st, hit))
+            } else {
+                match shared::read_double_click() {
+                    1 => {
+                        toggle_rollup(hwnd, st);
+                        Some(LRESULT(0))
+                    }
+                    2 => {
+                        let _ = PostMessageW(
+                            hwnd,
+                            WM_SYSCOMMAND,
+                            WPARAM(SC_MINIMIZE as usize),
+                            LPARAM(0),
+                        );
+                        Some(LRESULT(0))
+                    }
+                    3 => Some(LRESULT(0)),
+                    _ => None,
+                }
+            }
+        }
 
         WM_MOUSEMOVE if st.pressed.get().is_some() => {
             let over = pressed_is_under_cursor(hwnd, st);
@@ -1019,6 +1062,10 @@ unsafe fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, st: &WinState) ->
                     unpin(hwnd, st);
                     changed = true;
                 }
+                if st.below.get() && !skin_has_part(shared::PART_BELOW) {
+                    unbelow(hwnd, st);
+                    changed = true;
+                }
                 if changed {
                     reframe(hwnd);
                 }
@@ -1028,6 +1075,7 @@ unsafe fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, st: &WinState) ->
         }
 
         WM_NCDESTROY => {
+            destroy_tip(st);
             let _ = KillTimer(hwnd, TIMER_ID);
             st.dead.set(true);
             let _ = RemovePropW(hwnd, prop());
@@ -1262,6 +1310,8 @@ unsafe fn frame_info(
         } else {
             None
         },
+        icon: window_icon(hwnd),
+        below: st.below.get(),
     };
     Some((f, wr, menu))
 }
@@ -1349,22 +1399,223 @@ unsafe fn pressed_is_under_cursor(hwnd: HWND, st: &WinState) -> bool {
 
 /// Remember which caption button the pointer is over, so the skin can draw
 /// hover and on-hover glyphs, and ask Windows to tell us when the pointer
-/// leaves the window.
+/// leaves the window and when it has rested long enough for a tooltip.
 unsafe fn set_hot(hwnd: HWND, st: &WinState, hot: Option<Hit>) {
     if st.hot.get() == hot {
         return;
     }
     st.hot.set(hot);
+    hide_tip(hwnd, st);
     if hot.is_some() {
         let mut track = TRACKMOUSEEVENT {
             cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-            dwFlags: TME_LEAVE | TME_NONCLIENT,
+            dwFlags: TME_LEAVE | TME_NONCLIENT | TME_HOVER,
             hwndTrack: hwnd,
-            dwHoverTime: 0,
+            dwHoverTime: HOVER_DEFAULT,
         };
         let _ = TrackMouseEvent(&mut track);
     }
     paint_frame(hwnd, st);
+}
+
+// ---------------------------------------------------------------- tooltips
+
+/// The tooltip control here is the older comctl32 (the hooked program has no
+/// manifest for the newer one), and it only accepts the size of the tool
+/// struct without its last field.
+const TOOL_INFO_SIZE: u32 = (size_of::<TTTOOLINFOW>() - size_of::<*mut c_void>()) as u32;
+
+/// The tooltip text of a caption button. The window menu, the app icon, the
+/// help button and the title have no tooltip.
+unsafe fn hit_tip(hwnd: HWND, hit: Hit) -> Option<&'static str> {
+    match hit {
+        Hit::Close => Some("Close"),
+        Hit::Min => Some("Minimize"),
+        Hit::Max if IsZoomed(hwnd).as_bool() => Some("Restore"),
+        Hit::Max => Some("Maximize"),
+        Hit::Pin => Some("Always on top"),
+        Hit::Rollup => Some("Roll up"),
+        Hit::Below => Some("Always below"),
+        _ => None,
+    }
+}
+
+fn tool_info(owner: HWND, text: PWSTR) -> TTTOOLINFOW {
+    TTTOOLINFOW {
+        cbSize: TOOL_INFO_SIZE,
+        uFlags: TTF_TRACK | TTF_ABSOLUTE,
+        hwnd: owner,
+        lpszText: text,
+        ..Default::default()
+    }
+}
+
+fn pack_tip(x: i32, y: i32) -> isize {
+    ((x as u16 as isize) & 0xFFFF) | (((y as u16 as isize) & 0xFFFF) << 16)
+}
+
+/// Make the tooltip window for this window, once. It is owned by the window,
+/// so Windows closes it with the window.
+unsafe fn ensure_tip(hwnd: HWND, st: &WinState) -> Option<HWND> {
+    let cur = st.tip.get();
+    if cur != 0 {
+        let window = HWND(cur as *mut c_void);
+        if IsWindow(window).as_bool() {
+            return Some(window);
+        }
+        st.tip.set(0);
+    }
+    let controls = INITCOMMONCONTROLSEX {
+        dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
+        dwICC: ICC_BAR_CLASSES,
+    };
+    let _ = InitCommonControlsEx(&controls);
+    let hinstance = GetModuleHandleW(None).ok()?;
+    let window = CreateWindowExW(
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        w!("tooltips_class32"),
+        w!(""),
+        WS_POPUP | WINDOW_STYLE(TTS_NOPREFIX | TTS_ALWAYSTIP),
+        0,
+        0,
+        0,
+        0,
+        hwnd,
+        None,
+        hinstance,
+        None,
+    )
+    .ok()?;
+    let mut tool = tool_info(hwnd, PWSTR::null());
+    let added = SendMessageW(
+        window,
+        TTM_ADDTOOLW,
+        WPARAM(0),
+        LPARAM(&mut tool as *mut TTTOOLINFOW as isize),
+    );
+    if added.0 == 0 {
+        let _ = DestroyWindow(window);
+        return None;
+    }
+    let _ = SendMessageW(window, TTM_SETMAXTIPWIDTH, WPARAM(0), LPARAM(300));
+    st.tip.set(window.0 as isize);
+    Some(window)
+}
+
+/// Put the tip just below the button, or above it when there is no room
+/// below, centred on the button and kept inside the monitor's work area.
+unsafe fn tip_pos(btn: &RECT, w: i32, h: i32) -> (i32, i32) {
+    let mut mi = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let mon = MonitorFromRect(btn, MONITOR_DEFAULTTONEAREST);
+    let work = if GetMonitorInfoW(mon, &mut mi).as_bool() {
+        mi.rcWork
+    } else {
+        RECT {
+            left: -32000,
+            top: -32000,
+            right: 32000,
+            bottom: 32000,
+        }
+    };
+    let cx = btn.left + (btn.right - btn.left) / 2;
+    let x = (cx - w / 2).clamp(work.left + 4, (work.right - w - 4).max(work.left + 4));
+    let mut y = btn.bottom + 4;
+    if y + h > work.bottom - 4 {
+        y = btn.top - h - 4;
+    }
+    let y = y.clamp(work.top + 4, (work.bottom - h - 4).max(work.top + 4));
+    (x, y)
+}
+
+/// Show the tooltip of a caption button.
+unsafe fn show_tip(hwnd: HWND, st: &WinState, hit: Hit) {
+    let Some(text) = hit_tip(hwnd, hit) else {
+        return;
+    };
+    let (skin, native) = current_skin();
+    let Some((f, wr, _)) = frame_info(hwnd, st, skin, native) else {
+        return;
+    };
+    let Some((_, r)) = skin.buttons(&f).into_iter().find(|(h, _)| *h == hit) else {
+        return;
+    };
+    let Some(window) = ensure_tip(hwnd, st) else {
+        return;
+    };
+    let btn = RECT {
+        left: wr.left + r.left,
+        top: wr.top + r.top,
+        right: wr.left + r.right,
+        bottom: wr.top + r.bottom,
+    };
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    wide.push(0);
+    let mut info = tool_info(hwnd, PWSTR(wide.as_mut_ptr()));
+    let (rx, ry) = tip_pos(&btn, 220, 30);
+    let _ = SendMessageW(
+        window,
+        TTM_UPDATETIPTEXTW,
+        WPARAM(0),
+        LPARAM(&mut info as *mut TTTOOLINFOW as isize),
+    );
+    let _ = SendMessageW(
+        window,
+        TTM_TRACKPOSITION,
+        WPARAM(0),
+        LPARAM(pack_tip(rx, ry)),
+    );
+    let _ = SendMessageW(
+        window,
+        TTM_TRACKACTIVATE,
+        WPARAM(1),
+        LPARAM(&mut info as *mut TTTOOLINFOW as isize),
+    );
+    // The tip sizes itself when it first shows, so move it again with its
+    // real size.
+    let mut rect = RECT::default();
+    if GetWindowRect(window, &mut rect).is_ok() {
+        let (tx, ty) = tip_pos(&btn, rect.right - rect.left, rect.bottom - rect.top);
+        let _ = SendMessageW(
+            window,
+            TTM_TRACKPOSITION,
+            WPARAM(0),
+            LPARAM(pack_tip(tx, ty)),
+        );
+    }
+}
+
+/// Take the tip away, if it is up.
+unsafe fn hide_tip(hwnd: HWND, st: &WinState) {
+    let cur = st.tip.get();
+    if cur == 0 {
+        return;
+    }
+    let window = HWND(cur as *mut c_void);
+    if !IsWindow(window).as_bool() {
+        st.tip.set(0);
+        return;
+    }
+    let mut info = tool_info(hwnd, PWSTR::null());
+    let _ = SendMessageW(
+        window,
+        TTM_TRACKACTIVATE,
+        WPARAM(0),
+        LPARAM(&mut info as *mut TTTOOLINFOW as isize),
+    );
+}
+
+/// Destroy the tooltip window of a window that stops being skinned.
+unsafe fn destroy_tip(st: &WinState) {
+    let cur = st.tip.replace(0);
+    if cur != 0 {
+        let window = HWND(cur as *mut c_void);
+        if IsWindow(window).as_bool() {
+            let _ = DestroyWindow(window);
+        }
+    }
 }
 
 /// The caption button under the cursor, if any.
@@ -1373,7 +1624,7 @@ unsafe fn button_hit_at_cursor(hwnd: HWND, st: &WinState) -> Option<Hit> {
     let (f, wr, _) = frame_info(hwnd, st, skin, native)?;
     let (x, y) = local_cursor(hwnd, &wr)?;
     match hit_test(skin, &f, x, y) {
-        hit @ (Hit::Close | Hit::Min | Hit::Max | Hit::Pin | Hit::Rollup) => Some(hit),
+        hit if is_button_hit(hit) => Some(hit),
         _ => None,
     }
 }
@@ -1404,17 +1655,16 @@ unsafe fn on_nchittest(hwnd: HWND, wp: WPARAM, lp: LPARAM, st: &WinState) -> LRE
     if st.rolled.get().is_some() && matches!(hit, Hit::Edge(_)) {
         hit = Hit::Caption;
     }
-    let hot = match hit {
-        hit @ (Hit::Close | Hit::Min | Hit::Max | Hit::Pin | Hit::Rollup) => Some(hit),
-        _ => None,
-    };
+    let hot = if is_button_hit(hit) { Some(hit) } else { None };
     set_hot(hwnd, st, hot);
     let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
     match hit {
         Hit::Close => LRESULT(H_CLOSE),
         Hit::Min => LRESULT(H_MINBUTTON),
         Hit::Max => LRESULT(H_MAXBUTTON),
-        Hit::Pin | Hit::Rollup => LRESULT(H_CAPTION),
+        Hit::Pin | Hit::Rollup | Hit::Icon | Hit::Menu | Hit::Help | Hit::Below => {
+            LRESULT(H_CAPTION)
+        }
         Hit::Caption => LRESULT(H_CAPTION),
         Hit::Edge(code) => {
             if style & WS_THICKFRAME.0 != 0 {
@@ -1428,6 +1678,7 @@ unsafe fn on_nchittest(hwnd: HWND, wp: WPARAM, lp: LPARAM, st: &WinState) -> LRE
 }
 
 unsafe fn start_press(hwnd: HWND, st: &WinState, hit: Hit) -> LRESULT {
+    hide_tip(hwnd, st);
     st.pressed.set(Some(hit));
     st.over.set(true);
     st.hot.set(Some(hit));
@@ -1619,6 +1870,75 @@ unsafe fn toggle_rollup(hwnd: HWND, st: &WinState) {
     paint_frame(hwnd, st);
 }
 
+/// Take away the Always below state, when the part is no longer on the bar.
+unsafe fn unbelow(hwnd: HWND, st: &WinState) {
+    if !st.below.replace(false) {
+        return;
+    }
+    let _ = SetWindowPos(
+        hwnd,
+        HWND_NOTOPMOST,
+        0,
+        0,
+        0,
+        0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+    );
+}
+
+/// Open the window's system menu under the button that was pressed.
+unsafe fn show_system_menu(hwnd: HWND, st: &WinState, hit: Hit) {
+    let hmenu = GetSystemMenu(hwnd, false);
+    if hmenu.is_invalid() {
+        return;
+    }
+    let (skin, native) = current_skin();
+    let mut x = 0i32;
+    let mut y = 0i32;
+    if let Some((f, wr, _)) = frame_info(hwnd, st, skin, native) {
+        if let Some((_, r)) = skin.buttons(&f).into_iter().find(|(h, _)| *h == hit) {
+            x = wr.left + r.left;
+            y = wr.top + r.bottom;
+        }
+    }
+    if x == 0 && y == 0 {
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        x = pt.x;
+        y = pt.y;
+    }
+    let _ = SetForegroundWindow(hwnd);
+    let cmd = TrackPopupMenu(hmenu, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, 0, hwnd, None);
+    if cmd.0 != 0 {
+        let _ = PostMessageW(hwnd, WM_SYSCOMMAND, WPARAM(cmd.0 as usize), LPARAM(0));
+    }
+    let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
+}
+
+/// The window's small icon, or 0 when it has none.
+unsafe fn window_icon(hwnd: HWND) -> isize {
+    for kind in [0usize, ICON_SMALL2 as usize, 1] {
+        let mut result: usize = 0;
+        let _ = SendMessageTimeoutW(
+            hwnd,
+            WM_GETICON,
+            WPARAM(kind),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            50,
+            Some(&mut result as *mut usize),
+        );
+        if result != 0 {
+            return result as isize;
+        }
+    }
+    let small = GetClassLongW(hwnd, GCLP_HICONSM);
+    if small != 0 {
+        return small as isize;
+    }
+    GetClassLongW(hwnd, GCLP_HICON) as isize
+}
+
 unsafe fn perform(hwnd: HWND, hit: Hit, st: &WinState) {
     let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
     match hit {
@@ -1640,11 +1960,75 @@ unsafe fn perform(hwnd: HWND, hit: Hit, st: &WinState) {
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
             );
             st.pinned.set(pinning);
+            if pinning {
+                st.below.set(false);
+            }
             paint_frame(hwnd, st);
             return;
         }
         Hit::Rollup => {
             toggle_rollup(hwnd, st);
+            return;
+        }
+        Hit::Below => {
+            let was = st.below.get();
+            let on = !was;
+            if on {
+                st.pinned.set(false);
+                let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+                if ex & WS_EX_TOPMOST.0 != 0 {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        HWND_NOTOPMOST,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                }
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_BOTTOM,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            } else if was {
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_NOTOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
+            st.below.set(on);
+            paint_frame(hwnd, st);
+            return;
+        }
+        Hit::Menu => {
+            show_system_menu(hwnd, st, Hit::Menu);
+            return;
+        }
+        Hit::Icon => {
+            let menu_on = current_skin().0.name() != "Custom" || shared::read_custom().icon_menu;
+            if menu_on {
+                show_system_menu(hwnd, st, Hit::Icon);
+            }
+            return;
+        }
+        Hit::Help => {
+            let _ = PostMessageW(
+                hwnd,
+                WM_SYSCOMMAND,
+                WPARAM(SC_CONTEXTHELP as usize),
+                LPARAM(0),
+            );
             return;
         }
         _ => {}

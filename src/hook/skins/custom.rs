@@ -90,8 +90,12 @@ fn title_width(f: &FrameInfo, s: &CustomStyle) -> i32 {
     }
 }
 
-fn button_width(f: &FrameInfo) -> i32 {
-    px(44, f.scale).max(28)
+fn button_width(f: &FrameInfo, s: &CustomStyle) -> i32 {
+    px((s.button_width as i32).clamp(24, 80), f.scale).max(20)
+}
+
+fn button_gap(f: &FrameInfo, s: &CustomStyle) -> i32 {
+    px((s.button_gap as i32).clamp(0, 16), f.scale)
 }
 
 /// The hit of a layout part, or None for the title.
@@ -102,6 +106,10 @@ fn hit_of(part: u32) -> Option<Hit> {
         shared::PART_CLOSE => Some(Hit::Close),
         shared::PART_PIN => Some(Hit::Pin),
         shared::PART_ROLLUP => Some(Hit::Rollup),
+        shared::PART_ICON => Some(Hit::Icon),
+        shared::PART_MENU => Some(Hit::Menu),
+        shared::PART_HELP => Some(Hit::Help),
+        shared::PART_BELOW => Some(Hit::Below),
         _ => None,
     }
 }
@@ -126,7 +134,7 @@ fn zones(f: &FrameInfo, s: &CustomStyle) -> (u32, u32, u32) {
                 None => true,
             };
             if keep {
-                out |= (part & 7) << (i * 3);
+                out |= (part & 15) << (i * 4);
                 i += 1;
             }
         }
@@ -150,7 +158,8 @@ fn layout(f: &FrameInfo, s: &CustomStyle) -> Placed {
         center,
         right,
         (area.left, area.top, area.right, area.bottom),
-        button_width(f),
+        button_width(f, s),
+        button_gap(f, s),
         px(8, f.scale),
     );
     let title = title.map(|r| (r.zone, rc(r.left, r.top, r.right, r.bottom)));
@@ -187,8 +196,9 @@ fn tab_width(f: &FrameInfo, s: &CustomStyle) -> i32 {
     // title, so the tab must hold those too for the full title to fit.
     let pad = px(8, f.scale);
     let gap = (pad / 2).max(1);
+    let n = count_buttons(f, s);
     let need = title_width(f, s)
-        + count_buttons(f, s) * button_width(f)
+        + n * (button_width(f, s) + button_gap(f, s))
         + 2 * pad
         + 2 * gap
         + px(2, f.scale);
@@ -270,6 +280,48 @@ fn draw_glyph(c: &Canvas, f: &FrameInfo, hit: Hit, r: RECT, col: u32, bg: u32, s
                 let tw = px(8, f.scale).max(5);
                 let mid = top + bar + px(1, f.scale) + th / 2;
                 triangle(c, cx, mid, tw, th, f.rolled, col);
+            }
+            _ => {}
+        }
+        return;
+    }
+    // Menu, Help and Always below keep their shapes in every glyph style.
+    if matches!(hit, Hit::Menu | Hit::Help | Hit::Below) {
+        let t = match style {
+            1 | 2 => px(2, f.scale).max(2),
+            _ => u.max(1),
+        };
+        match hit {
+            Hit::Menu => {
+                let bar = t.max(1);
+                let gg = px(10, f.scale).max(7);
+                let step = ((gg - bar) / 2).max(1);
+                for i in 0..3 {
+                    let y = cy - gg / 2 + i * step;
+                    c.fill(rc(cx - gg / 2, y, cx + gg / 2, y + bar), col);
+                }
+            }
+            Hit::Help => {
+                let size = px(13, f.scale).max(10);
+                let font = c.font_smooth("Segoe UI", size, true);
+                c.text(
+                    &font,
+                    r,
+                    "?",
+                    col,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                );
+            }
+            Hit::Below => {
+                let tw = px(10, f.scale).max(7);
+                let th = px(5, f.scale).max(3);
+                let bar = px(2, f.scale).max(1);
+                let mid = cy - bar / 2 - px(1, f.scale);
+                triangle(c, cx, mid, tw, th, true, col);
+                c.fill(
+                    rc(cx - tw / 2, cy + th / 2, cx + tw / 2, cy + th / 2 + bar),
+                    col,
+                );
             }
             _ => {}
         }
@@ -540,13 +592,13 @@ impl Skin for Custom {
                     2 => DT_RIGHT,
                     _ => DT_LEFT,
                 };
-                c.text(
-                    &font,
-                    r,
-                    &f.title,
-                    title_col,
-                    align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
-                );
+                let flags = align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX;
+                if s.title_shadow {
+                    let off = c.u().max(1);
+                    let sh = rc(r.left + off, r.top + off, r.right + off, r.bottom + off);
+                    c.text(&font, sh, &f.title, mix(cap1, 0x000000, 0.6), flags);
+                }
+                c.text(&font, r, &f.title, title_col, flags);
             }
         }
 
@@ -557,14 +609,52 @@ impl Skin for Custom {
         } else {
             0
         };
+        let hover_col = if f.active {
+            s.hover
+        } else {
+            mix(s.hover, s.caption_inactive, 0.45)
+        };
+        let press_col = if f.active {
+            s.pressed
+        } else {
+            mix(s.pressed, s.caption_inactive, 0.45)
+        };
         for (hit, r) in btns {
+            if hit == Hit::Icon {
+                // The app icon sits centered in its button. Windows that have
+                // no icon get the window box glyph instead.
+                let side = px(16, f.scale)
+                    .max(8)
+                    .min((r.bottom - r.top - px(4, f.scale)).max(8));
+                let cx = (r.left + r.right) / 2;
+                let cy = (r.top + r.bottom) / 2;
+                let boxr = rc(
+                    cx - side / 2,
+                    cy - side / 2,
+                    cx - side / 2 + side,
+                    cy - side / 2 + side,
+                );
+                if !c.draw_icon(f.icon, boxr) {
+                    let ink = if f.active {
+                        glyph
+                    } else {
+                        mix(glyph, s.caption_inactive, 0.35)
+                    };
+                    draw_glyph(c, f, Hit::Menu, r, ink, face, s.glyphs);
+                }
+                continue;
+            }
             let down = f.pressed == Some(hit);
             let enabled = match hit {
                 Hit::Min => f.can_min,
                 Hit::Max => f.can_max,
                 _ => true,
             };
-            let toggle_on = (hit == Hit::Pin && f.pinned) || (hit == Hit::Rollup && f.rolled);
+            let toggle_on = (hit == Hit::Pin && f.pinned)
+                || (hit == Hit::Rollup && f.rolled)
+                || (hit == Hit::Below && f.below);
+            let hovered = f.hover == Some(hit);
+            let hovered = hovered && !down && enabled && !lights;
             let show_glyph = match s.glyph_mode {
                 1 => f.hover == Some(hit),
                 2 => false,
@@ -621,8 +711,20 @@ impl Skin for Custom {
                 } else {
                     mix(base, s.caption_inactive, 0.55)
                 };
+                let hcol = if hit == Hit::Close {
+                    mix(close, hover_col, 0.55)
+                } else {
+                    hover_col
+                };
+                let pcol = if hit == Hit::Close {
+                    mix(close, press_col, 0.6)
+                } else {
+                    press_col
+                };
                 let col = if down {
-                    mix(base, 0x000000, 0.28)
+                    pcol
+                } else if hovered {
+                    hcol
                 } else if enabled {
                     base
                 } else {
@@ -657,8 +759,20 @@ impl Skin for Custom {
                 } else {
                     base
                 };
+                let hcol = if hit == Hit::Close {
+                    mix(close, hover_col, 0.55)
+                } else {
+                    hover_col
+                };
+                let pcol = if hit == Hit::Close {
+                    mix(close, press_col, 0.6)
+                } else {
+                    press_col
+                };
                 let bg = if down {
-                    mix(base, 0x000000, 0.28)
+                    pcol
+                } else if hovered {
+                    hcol
                 } else {
                     base
                 };
@@ -669,8 +783,9 @@ impl Skin for Custom {
                 };
                 if s.button_bg {
                     c.fill(r, bg);
-                } else if down {
-                    c.fill(r, mix(under, 0x000000, 0.22));
+                } else if down || hovered {
+                    let tint = if down { s.pressed } else { s.hover };
+                    c.fill(r, mix(under, tint, 0.55));
                 }
                 let ink = if hit == Hit::Close {
                     close_glyph

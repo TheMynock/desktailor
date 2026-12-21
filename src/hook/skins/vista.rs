@@ -4,7 +4,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 
 use crate::gfx::{mix, px, rc, unit, Canvas};
-use crate::skin::{FrameInfo, Hit, Skin};
+use crate::skin::{title_icon, FrameInfo, Hit, Skin};
 
 const BLACK: u32 = 0x000000;
 const WHITE: u32 = 0xFFFFFF;
@@ -235,10 +235,16 @@ impl Skin for Vista {
         let text_right = btns.iter().map(|(_, r)| r.left).min().unwrap_or(bar.right) - 8 * u;
         let font_px = (((bar.bottom - bar.top) as f32) * 0.46) as i32;
         let font = c.font_smooth("Segoe UI", font_px.max(c.sc(12)), false);
+        let bar_h = bar.bottom - bar.top;
+        let mut text_left = bar.left + 10 * u;
+        let isz = (bar_h * 2 / 3).clamp(10 * u, 22 * u);
+        if let Some(ir) = title_icon(c, f, bar.left + 8 * u, bar.top + bar_h / 2, isz) {
+            text_left = ir + 6 * u;
+        }
         let tr = rc(
-            bar.left + 10 * u,
+            text_left,
             bar.top,
-            text_right.max(bar.left + 10 * u),
+            text_right.max(text_left + 1),
             bar.bottom,
         );
         if f.active {

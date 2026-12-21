@@ -53,20 +53,37 @@ pub struct Shared {
     pub custom_layout_right: AtomicU32,
     /// 0 always, 1 only on hover, 2 no glyph.
     pub custom_glyph_mode: AtomicU32,
+    /// True: a click on the app icon opens the window menu.
+    pub custom_icon_menu: AtomicU32,
+    /// True: draw a shadow under the title text.
+    pub custom_title_shadow: AtomicU32,
+    /// Button width and gap in logical pixels.
+    pub custom_button_width: AtomicU32,
+    pub custom_button_gap: AtomicU32,
+    /// Button fill colors on hover and while pressed.
+    pub custom_hover: AtomicU32,
+    pub custom_pressed: AtomicU32,
+    /// What a double click on the caption does: 0 maximize, 1 roll up,
+    /// 2 minimize, 3 nothing.
+    pub double_click: AtomicU32,
 }
 
-// Parts of the custom title bar layout, packed three bits each in a zone.
+// Parts of the custom title bar layout, packed four bits each in a zone.
 pub const PART_TITLE: u32 = 1;
 pub const PART_MIN: u32 = 2;
 pub const PART_MAX: u32 = 3;
 pub const PART_CLOSE: u32 = 4;
 pub const PART_PIN: u32 = 5;
 pub const PART_ROLLUP: u32 = 6;
-/// Most parts one zone number can hold. Three bits per part fit in a u32.
+pub const PART_ICON: u32 = 7;
+pub const PART_MENU: u32 = 8;
+pub const PART_HELP: u32 = 9;
+pub const PART_BELOW: u32 = 10;
+/// Most parts one zone number can hold. Four bits per part fit in a u32.
 pub const ZONE_SLOTS: usize = 8;
 
-/// Turn a config word ("title", "min", "max", "close", "pin", "rollup")
-/// into a part code.
+/// Turn a config word ("title", "min", "max", "close", "pin", "rollup",
+/// "icon", "menu", "help", "below") into a part code.
 pub fn part_code(word: &str) -> u32 {
     match word.trim().to_lowercase().as_str() {
         "title" => PART_TITLE,
@@ -75,6 +92,10 @@ pub fn part_code(word: &str) -> u32 {
         "close" => PART_CLOSE,
         "pin" | "pinned" => PART_PIN,
         "rollup" | "roll-up" | "roll_up" | "shade" => PART_ROLLUP,
+        "icon" | "app" | "appicon" | "app_icon" => PART_ICON,
+        "menu" | "windowmenu" | "window_menu" | "sysmenu" => PART_MENU,
+        "help" => PART_HELP,
+        "below" | "bottom" | "alwaysbelow" | "always_below" => PART_BELOW,
         _ => 0,
     }
 }
@@ -88,6 +109,10 @@ pub fn part_word(part: u32) -> &'static str {
         PART_CLOSE => "close",
         PART_PIN => "pin",
         PART_ROLLUP => "rollup",
+        PART_ICON => "icon",
+        PART_MENU => "menu",
+        PART_HELP => "help",
+        PART_BELOW => "below",
         _ => "",
     }
 }
@@ -96,7 +121,7 @@ pub fn part_word(part: u32) -> &'static str {
 pub fn pack_zone<'a>(words: impl IntoIterator<Item = &'a str>) -> u32 {
     let mut v = 0u32;
     for (i, word) in words.into_iter().take(ZONE_SLOTS).enumerate() {
-        v |= (part_code(word) & 7) << (i * 3);
+        v |= (part_code(word) & 15) << (i * 4);
     }
     v
 }
@@ -104,7 +129,7 @@ pub fn pack_zone<'a>(words: impl IntoIterator<Item = &'a str>) -> u32 {
 /// The parts of a packed zone, in order, with no empty slot.
 pub fn zone_parts(v: u32) -> Vec<u32> {
     (0..ZONE_SLOTS)
-        .map(|i| (v >> (i * 3)) & 7)
+        .map(|i| (v >> (i * 4)) & 15)
         .filter(|p| *p != 0)
         .collect()
 }
@@ -122,29 +147,34 @@ pub struct PartRect {
 }
 
 /// Lay out the parts of the custom title bar in its caption area. The title
-/// stretches across the free space of its zone; the buttons keep `button_w`.
-/// `pad` is the empty space at both ends of the caption. Returns the title
-/// rectangle (when the title is on the bar) and the button rectangles.
+/// stretches across the free space of its zone; the buttons keep `button_w`,
+/// with `gap` empty pixels between them. `pad` is the empty space at both
+/// ends of the caption. Returns the title rectangle (when the title is on the
+/// bar) and the button rectangles.
 pub fn layout_titlebar(
     left: u32,
     center: u32,
     right: u32,
     area: (i32, i32, i32, i32),
     button_w: i32,
+    gap: i32,
     pad: i32,
 ) -> (Option<PartRect>, Vec<PartRect>) {
     let zones = [zone_parts(left), zone_parts(center), zone_parts(right)];
     let (l, t, r, b) = area;
     let bw = button_w.max(1);
+    let gap = gap.clamp(0, 64);
+    let step = bw + gap;
     let pad = pad.max(0);
-    let gap = (pad / 2).max(1);
+    let pgap = (pad / 2).max(1);
     let inner_l = l + pad;
     let inner_r = (r - pad).max(inner_l);
     let mid = (l + r) / 2;
     let count = |z: usize| zones[z].iter().filter(|p| **p != PART_TITLE).count() as i32;
-    let width = |z: usize| count(z) * bw;
+    let span_n = |n: i32| if n > 0 { n * step - gap } else { 0 };
+    let span = |z: usize| span_n(count(z));
     let mid_x = |lo: i32, hi: i32| -> i32 {
-        let w = width(1);
+        let w = span(1);
         let hi = (hi - w).max(lo);
         (mid - w / 2).clamp(lo, hi)
     };
@@ -159,51 +189,51 @@ pub fn layout_titlebar(
     let mut out: Vec<PartRect> = Vec::new();
     let mut title: Option<PartRect> = None;
     let title_zone = (0..3).find(|&z| zones[z].contains(&PART_TITLE));
-    let lw = width(0);
-    let rw = width(2);
-    let cw = width(1);
+    let lw = span(0);
+    let rw = span(2);
+    let cw = span(1);
     match title_zone {
         Some(0) => {
             let before = zones[0].iter().position(|p| *p == PART_TITLE).unwrap() as i32;
             let after = count(0) - before;
-            let start = inner_l + before * bw;
-            let hi = inner_r - rw - if rw > 0 { gap } else { 0 };
+            let start = inner_l + before * step;
+            let hi = inner_r - rw - if rw > 0 { pgap } else { 0 };
             let boundary = if cw > 0 {
-                mid_x(inner_l, hi) - gap
+                mid_x(inner_l, hi) - pgap
             } else if rw > 0 {
-                inner_r - rw - gap
+                inner_r - rw - pgap
             } else {
                 inner_r
             };
-            let tw = (boundary - start - after * bw).max(0);
+            let tw = (boundary - start - span_n(after)).max(0);
             title = Some(mk(PART_TITLE, 0, start, tw));
             let mut x = inner_l;
             for &part in &zones[0] {
                 if part == PART_TITLE {
-                    x = start + tw;
+                    x = start + tw + if after > 0 { gap } else { 0 };
                 } else {
                     out.push(mk(part, 0, x, bw));
-                    x += bw;
+                    x += step;
                 }
             }
             let mut x = mid_x(inner_l, hi);
             for &part in &zones[1] {
                 if part != PART_TITLE {
                     out.push(mk(part, 1, x, bw));
-                    x += bw;
+                    x += step;
                 }
             }
             let mut x = inner_r - rw;
             for &part in &zones[2] {
                 if part != PART_TITLE {
                     out.push(mk(part, 2, x, bw));
-                    x += bw;
+                    x += step;
                 }
             }
         }
         Some(1) => {
-            let free_l = inner_l + lw + if lw > 0 { gap } else { 0 };
-            let free_r = inner_r - rw - if rw > 0 { gap } else { 0 };
+            let free_l = inner_l + lw + if lw > 0 { pgap } else { 0 };
+            let free_r = inner_r - rw - if rw > 0 { pgap } else { 0 };
             let tw = (free_r - free_l - cw).max(0);
             let group_w = cw + tw;
             let hi = (free_r - group_w).max(free_l);
@@ -215,80 +245,80 @@ pub fn layout_titlebar(
                     x += tw;
                 } else {
                     out.push(mk(part, 1, x, bw));
-                    x += bw;
+                    x += step;
                 }
             }
             let mut x = inner_l;
             for &part in &zones[0] {
                 if part != PART_TITLE {
                     out.push(mk(part, 0, x, bw));
-                    x += bw;
+                    x += step;
                 }
             }
             let mut x = inner_r - rw;
             for &part in &zones[2] {
                 if part != PART_TITLE {
                     out.push(mk(part, 2, x, bw));
-                    x += bw;
+                    x += step;
                 }
             }
         }
         Some(2) => {
             let before = zones[2].iter().position(|p| *p == PART_TITLE).unwrap() as i32;
             let after = count(2) - before;
-            let title_end = inner_r - after * bw;
-            let lo = inner_l + lw + if lw > 0 { gap } else { 0 };
+            let title_end = inner_r - span_n(after);
+            let lo = inner_l + lw + if lw > 0 { pgap } else { 0 };
             let boundary = if cw > 0 {
-                mid_x(lo, inner_r) + cw + gap
+                mid_x(lo, inner_r) + cw + pgap
             } else if lw > 0 {
-                inner_l + lw + gap
+                inner_l + lw + pgap
             } else {
                 inner_l
             };
-            let tw = (title_end - boundary - before * bw).max(0);
+            let tw = (title_end - boundary - span_n(before)).max(0);
             let title_start = title_end - tw;
             title = Some(mk(PART_TITLE, 2, title_start, tw));
-            let mut x = title_start - before * bw;
+            let mut x = title_start - span_n(before);
             for &part in &zones[2] {
                 if part == PART_TITLE {
-                    x = title_end;
+                    x = title_end + if after > 0 { gap } else { 0 };
                 } else {
                     out.push(mk(part, 2, x, bw));
-                    x += bw;
+                    x += step;
                 }
             }
             let mut x = inner_l;
             for &part in &zones[0] {
                 if part != PART_TITLE {
                     out.push(mk(part, 0, x, bw));
-                    x += bw;
+                    x += step;
                 }
             }
             let mut x = mid_x(lo, inner_r);
             for &part in &zones[1] {
                 if part != PART_TITLE {
                     out.push(mk(part, 1, x, bw));
-                    x += bw;
+                    x += step;
                 }
             }
         }
         _ => {
-            let lo = inner_l + lw + if lw > 0 { gap } else { 0 };
-            let hi = inner_r - rw - if rw > 0 { gap } else { 0 };
+            let lo = inner_l + lw + if lw > 0 { pgap } else { 0 };
+            let hi = inner_r - rw - if rw > 0 { pgap } else { 0 };
             let mut x = inner_l;
             for &part in &zones[0] {
                 out.push(mk(part, 0, x, bw));
-                x += bw;
+                x += step;
             }
             let mut x = mid_x(lo, hi);
             for &part in &zones[1] {
                 out.push(mk(part, 1, x, bw));
-                x += bw;
+                x += step;
             }
             let mut x = inner_r - rw;
             for &part in &zones[2] {
                 out.push(mk(part, 2, x, bw));
-                x += bw;
+                x += step;
             }
         }
     }
@@ -339,10 +369,20 @@ pub struct CustomStyle {
     pub light_close: u32,
     /// 0 full width, 1 tab on the left, 2 tab on the right.
     pub tab: u32,
-    /// The left, center and right title bar zones, packed three bits per part.
+    /// The left, center and right title bar zones, packed four bits per part.
     pub layout_left: u32,
     pub layout_center: u32,
     pub layout_right: u32,
+    /// True: a click on the app icon opens the window menu.
+    pub icon_menu: bool,
+    /// True: draw a shadow under the title text.
+    pub title_shadow: bool,
+    /// Button width and gap in logical pixels.
+    pub button_width: u32,
+    pub button_gap: u32,
+    /// Button fill colors on hover and while pressed.
+    pub hover: u32,
+    pub pressed: u32,
 }
 
 impl Default for CustomStyle {
@@ -378,6 +418,12 @@ impl Default for CustomStyle {
             layout_left: pack_zone(["title"]),
             layout_center: 0,
             layout_right: pack_zone(["min", "max", "close"]),
+            icon_menu: true,
+            title_shadow: false,
+            button_width: 44,
+            button_gap: 0,
+            hover: 0x3D4852,
+            pressed: 0x1B2026,
         }
     }
 }
@@ -429,6 +475,15 @@ impl Shared {
         self.custom_layout_right
             .store(s.layout_right, Ordering::SeqCst);
         self.custom_glyph_mode.store(s.glyph_mode, Ordering::SeqCst);
+        self.custom_icon_menu
+            .store(u32::from(s.icon_menu), Ordering::SeqCst);
+        self.custom_title_shadow
+            .store(u32::from(s.title_shadow), Ordering::SeqCst);
+        self.custom_button_width
+            .store(s.button_width, Ordering::SeqCst);
+        self.custom_button_gap.store(s.button_gap, Ordering::SeqCst);
+        self.custom_hover.store(s.hover, Ordering::SeqCst);
+        self.custom_pressed.store(s.pressed, Ordering::SeqCst);
     }
 
     fn custom(&self) -> CustomStyle {
@@ -463,6 +518,12 @@ impl Shared {
             layout_left: self.custom_layout_left.load(Ordering::Relaxed),
             layout_center: self.custom_layout_center.load(Ordering::Relaxed),
             layout_right: self.custom_layout_right.load(Ordering::Relaxed),
+            icon_menu: self.custom_icon_menu.load(Ordering::Relaxed) != 0,
+            title_shadow: self.custom_title_shadow.load(Ordering::Relaxed) != 0,
+            button_width: self.custom_button_width.load(Ordering::Relaxed),
+            button_gap: self.custom_button_gap.load(Ordering::Relaxed),
+            hover: self.custom_hover.load(Ordering::Relaxed),
+            pressed: self.custom_pressed.load(Ordering::Relaxed),
         }
     }
 }
@@ -471,6 +532,16 @@ impl Shared {
 /// there is no shared block yet.
 pub fn read_custom() -> CustomStyle {
     unsafe { view().map(|s| s.custom()).unwrap_or_default() }
+}
+
+/// What a double click on the caption does: 0 maximize, 1 roll up, 2 minimize,
+/// 3 nothing.
+pub fn read_double_click() -> u32 {
+    unsafe {
+        view()
+            .map(|s| s.double_click.load(Ordering::Relaxed))
+            .unwrap_or(0)
+    }
 }
 
 fn name() -> PCWSTR {
