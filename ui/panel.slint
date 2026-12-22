@@ -78,7 +78,10 @@ export struct CalendarDay {
 // One row of a right-click menu.
 export struct MenuEntry {
     label: string,
-    // 0 = clickable, 1 = title, 2 = separator
+    // 0 = clickable, 1 = title, 2 = separator,
+    // 3 = pinned clipboard item (trailing Unpin and cross buttons),
+    // 4 = recent clipboard item (trailing Pin and cross buttons),
+    // 5 = clipboard recording button, 6 = clipboard hint line
     kind: int,
 }
 
@@ -148,6 +151,10 @@ export global WeatherState {
     callback context();
     // Middle click: switch to the next saved place.
     callback cycle();
+    // Active severe weather alerts, 0 when none.
+    in property <int> alerts;
+    // Click the warning mark: read the active alert.
+    callback alert();
 }
 
 // Data and callbacks for the task manager (see src/modules/tasks.rs).
@@ -1958,6 +1965,28 @@ component WeatherModule inherits Rectangle {
             }
         }
     }
+
+    // An active severe weather alert: a red mark with ! on the corner. A
+    // click reads the alert.
+    if WeatherState.alerts > 0 : Rectangle {
+        x: root.width - 15px;
+        y: 1px;
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        background: #e5484d;
+        Text {
+            width: 100%;
+            height: 100%;
+            text: "!";
+            color: #ffffff;
+            font-size: 11px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        alert-hit := TouchArea { clicked => { WeatherState.alert(); } }
+    }
 }
 
 // ---------------------------------------------------------------- monitor ---
@@ -2723,21 +2752,50 @@ export component WeatherPopup inherits Window {
     // Feels like, dew point, humidity, wind, pressure and cloud cover.
     in property <[WeatherStat]> stats;
     in property <[WeatherDayItem]> days;
+    // "Weather info provided by ...".
+    in property <string> credit;
+    // The active alerts: their event names, or empty.
+    in property <string> alert-text;
+    callback alert();
 
     background: PopupTheme.background;
     default-font-family: PopupTheme.font;
 
+    property <length> shift: root.alert-text != "" ? 30px : 0px;
+
+    if root.alert-text != "" : Rectangle {
+        x: 12px;
+        y: 6px;
+        width: root.width - 24px;
+        height: 24px;
+        border-radius: 5px;
+        background: #e5484d;
+        Text {
+            x: 8px;
+            y: 0px;
+            width: parent.width - 16px;
+            height: 100%;
+            text: "!  " + root.alert-text;
+            color: #ffffff;
+            font-size: 11px;
+            font-weight: 600;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        alert-banner := TouchArea { clicked => { root.alert(); } }
+    }
+
     // The place now: its picture, its name and the temperature.
     WeatherIcon {
         x: 12px;
-        y: 10px;
+        y: 10px + root.shift;
         width: 28px;
         height: 28px;
         code: root.code;
     }
     Text {
         x: 48px;
-        y: 6px;
+        y: 6px + root.shift;
         width: root.width - 112px;
         height: 20px;
         text: root.city;
@@ -2749,7 +2807,7 @@ export component WeatherPopup inherits Window {
     }
     Text {
         x: 48px;
-        y: 24px;
+        y: 24px + root.shift;
         width: root.width - 112px;
         height: 16px;
         text: root.summary;
@@ -2760,7 +2818,7 @@ export component WeatherPopup inherits Window {
     }
     Text {
         x: root.width - 64px;
-        y: 6px;
+        y: 6px + root.shift;
         width: 52px;
         height: 34px;
         text: root.temp;
@@ -2775,7 +2833,7 @@ export component WeatherPopup inherits Window {
     // The details, two to a row, each in a small cell: a name over a value.
     for stat[i] in root.stats : Rectangle {
         x: 12px + Math.mod(i, 2) * 110px;
-        y: 46px + Math.floor(i / 2) * 42px;
+        y: 46px + root.shift + Math.floor(i / 2) * 42px;
         width: 102px;
         height: 36px;
         border-radius: 5px;
@@ -2809,7 +2867,7 @@ export component WeatherPopup inherits Window {
     // The line between the weather now and the days ahead.
     Rectangle {
         x: 12px;
-        y: 172px;
+        y: 172px + root.shift;
         width: root.width - 24px;
         height: 1px;
         background: PopupTheme.faint;
@@ -2818,7 +2876,7 @@ export component WeatherPopup inherits Window {
     // One row per day, from today.
     for day[i] in root.days : Rectangle {
         x: 12px;
-        y: WindowSizes.wx-top + i * WindowSizes.wx-row;
+        y: WindowSizes.wx-top + root.shift + i * WindowSizes.wx-row;
         width: root.width - 24px;
         height: WindowSizes.wx-row;
 
@@ -2852,6 +2910,21 @@ export component WeatherPopup inherits Window {
             vertical-alignment: center;
             overflow: elide;
         }
+    }
+
+    // The service that gave the weather, at the bottom. A long name wraps
+    // onto a second line.
+    Text {
+        x: 12px;
+        y: WindowSizes.wx-top + root.shift + root.days.length * WindowSizes.wx-row + 2px;
+        width: root.width - 24px;
+        height: 28px;
+        text: root.credit;
+        color: PopupTheme.dim;
+        font-size: 10px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        wrap: word-wrap;
     }
 }
 
@@ -2919,6 +2992,101 @@ component ListScroll inherits Rectangle {
         moved => {
             root.jump(self.mouse-y, self.grab);
         }
+    }
+}
+
+// The dialog that reads an active weather alert (see src/weather.rs and
+// src/popup.rs). Sizes here must match ALERT_* in popup.rs.
+export component AlertWindow inherits Window {
+    in property <string> heading;
+    in property <string> detail;
+    // How far the text has scrolled: 0 at the top, negative at the bottom.
+    in-out property <length> content-y: 0px;
+    callback dismiss();
+
+    background: PopupTheme.background;
+    default-font-family: PopupTheme.font;
+
+    property <length> page-h: Math.max(root.height - 100px, 1px);
+
+    // One wheel step is three lines of text.
+    public function scroll-steps(steps: int) {
+        let lowest = root.page-h - alert-text.preferred-height;
+        root.content-y = Math.max(Math.min(lowest, 0px), Math.min(0px, root.content-y + steps * 48px));
+    }
+
+    Rectangle {
+        x: 18px;
+        y: 18px;
+        width: 4px;
+        height: 22px;
+        border-radius: 2px;
+        background: #e5484d;
+    }
+    Text {
+        x: 30px;
+        y: 16px;
+        width: root.width - 48px;
+        height: 26px;
+        text: root.heading;
+        color: PopupTheme.text;
+        font-size: 15px;
+        font-weight: 600;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    alert-view := Rectangle {
+        x: 18px;
+        y: 48px;
+        width: root.width - 36px;
+        height: root.page-h;
+        clip: true;
+        alert-text := VerticalLayout {
+            y: root.content-y;
+            width: parent.width - 14px;
+            spacing: 2px;
+            alignment: start;
+            Text {
+                width: parent.width;
+                text: root.detail;
+                wrap: word-wrap;
+                color: PopupTheme.dim;
+                font-size: 12px;
+            }
+        }
+    }
+    // A bar at the right when the text is longer than the dialog. Click or
+    // drag anywhere on it: the thumb follows the pointer.
+    if alert-text.preferred-height > alert-view.height : ListScroll {
+        x: root.width - 30px;
+        y: 48px;
+        width: 12px;
+        height: alert-view.height;
+        content-height: alert-text.preferred-height;
+        page-height: alert-view.height;
+        content-y: root.content-y;
+        scroll-y(dy) => {
+            let lowest = alert-view.height - alert-text.preferred-height;
+            root.content-y = Math.max(lowest, Math.min(0px, dy));
+        }
+    }
+    Rectangle {
+        x: root.width - 98px;
+        y: root.height - 44px;
+        width: 80px;
+        height: 28px;
+        border-radius: 4px;
+        background: alert-close.has-hover ? PopupTheme.hover : PopupTheme.faint;
+        Text {
+            width: 100%;
+            height: 100%;
+            text: "Close";
+            color: PopupTheme.text;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        alert-close := TouchArea { clicked => { root.dismiss(); } }
     }
 }
 
@@ -4391,6 +4559,14 @@ export global NotesState {
     callback open();
 }
 
+// The clipboard button (see src/modules/clipboard.rs). A click opens the list
+// of copied text.
+export global ClipboardState {
+    // True while new copies are not recorded.
+    in property <bool> paused: false;
+    callback open();
+}
+
 // The stopwatch and timer button (see src/modules/stopwatch.rs).
 export global StopwatchState {
     // Elapsed time, or the time left on the timer.
@@ -4661,6 +4837,42 @@ component NotesModule inherits Rectangle {
     TouchArea { clicked => { NotesState.open(); } }
 }
 
+// A clipboard: a board with a clip along the top and two lines on the page.
+component ClipboardModule inherits Rectangle {
+    in property <bool> vertical;
+    opacity: ClipboardState.paused ? 0.4 : 1.0;
+    property <length> size: Math.min(root.width, root.height) * 0.46;
+    property <length> ox: (root.width - root.size) / 2;
+    property <length> oy: (root.height - root.size) / 2;
+    Rectangle {
+        x: root.ox;
+        y: root.oy + root.size * 0.12;
+        width: root.size;
+        height: root.size * 0.88;
+        border-radius: 2px;
+        background: transparent;
+        border-color: PanelTheme.text;
+        border-width: 1.5px;
+    }
+    Rectangle {
+        x: root.ox + root.size * 0.28;
+        y: root.oy;
+        width: root.size * 0.44;
+        height: root.size * 0.24;
+        border-radius: 2px;
+        background: PanelTheme.text;
+    }
+    Rectangle { x: root.ox + root.size * 0.22; y: root.oy + root.size * 0.46; width: root.size * 0.56; height: 1.5px; background: PanelTheme.text; }
+    Rectangle { x: root.ox + root.size * 0.22; y: root.oy + root.size * 0.68; width: root.size * 0.56; height: 1.5px; background: PanelTheme.text; }
+    TouchArea {
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.up && (event.button == PointerEventButton.left || event.button == PointerEventButton.right)) {
+                ClipboardState.open();
+            }
+        }
+    }
+}
+
 component StopwatchIcon inherits Rectangle {
     width: 16px;
     height: 16px;
@@ -4905,6 +5117,9 @@ export component PanelWindow inherits Window {
             icon: root.showdesktop-icon;
         }
         if slot.kind == "notes" : NotesModule {
+            vertical: root.vertical;
+        }
+        if slot.kind == "clipboard" : ClipboardModule {
             vertical: root.vertical;
         }
         if slot.kind == "stopwatch" : StopwatchModule {
@@ -5509,6 +5724,10 @@ export component LauncherPopup inherits Window {
 export component PanelMenu inherits Window {
     in property <[MenuEntry]> menu;
     callback menu_action(int);
+    // The Pin or Unpin button at the right end of a clipboard row.
+    callback menu_pin(int);
+    // The cross button at the right end of a clipboard row.
+    callback menu_remove(int);
 
     background: PopupTheme.background;
     default-font-family: PopupTheme.font;
@@ -5517,11 +5736,21 @@ export component PanelMenu inherits Window {
         y: i * 30px;
         width: root.width;
         height: 30px;
-        background: entry.kind == 0 && menu-row.has-hover ? PopupTheme.hover : transparent;
+        background: (entry.kind == 0 || entry.kind == 3 || entry.kind == 4) && menu-row.has-hover ? PopupTheme.hover : transparent;
 
-        if entry.kind == 0 : Text {
+        // The row target comes first, so the Pin or Unpin button sits above it
+        // and takes its own clicks.
+        menu-row := TouchArea {
+            clicked => {
+                if entry.kind == 0 || entry.kind == 3 || entry.kind == 4 || entry.kind == 5 {
+                    root.menu_action(i);
+                }
+            }
+        }
+
+        if entry.kind == 0 || entry.kind == 3 || entry.kind == 4 : Text {
             x: 12px;
-            width: parent.width - 24px;
+            width: parent.width - (entry.kind >= 3 ? 100px : 24px);
             height: parent.height;
             text: entry.label;
             color: PopupTheme.text;
@@ -5546,13 +5775,77 @@ export component PanelMenu inherits Window {
             height: 1px;
             background: PopupTheme.faint;
         }
+        // The clipboard recording switch is a real button with a tooltip.
+        if entry.kind == 5 : Rectangle {
+            x: 12px;
+            y: 3px;
+            width: parent.width - 24px;
+            height: 24px;
+            border-radius: 4px;
+            background: pause-ta.has-hover ? PopupTheme.hover : PopupTheme.faint;
 
-        menu-row := TouchArea {
-            clicked => {
-                if entry.kind == 0 {
-                    root.menu_action(i);
-                }
+            Text {
+                width: 100%;
+                height: 100%;
+                text: entry.label;
+                color: PopupTheme.text;
+                font-size: 11px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
             }
+            pause-ta := TouchArea { clicked => { root.menu_action(i); } }
+        }
+        // A short note under the clipboard recording button.
+        if entry.kind == 6 : Text {
+            x: 12px;
+            width: parent.width - 24px;
+            height: parent.height;
+            text: entry.label;
+            color: PopupTheme.dim;
+            font-size: 10px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+        // A clipboard row has a small Pin or Unpin button at the right end.
+        if entry.kind == 3 || entry.kind == 4 : Rectangle {
+            x: parent.width - 86px;
+            y: 4px;
+            width: 52px;
+            height: 22px;
+            border-radius: 4px;
+            background: pin-ta.has-hover ? PopupTheme.hover : PopupTheme.faint;
+
+            Text {
+                width: 100%;
+                height: 100%;
+                text: entry.kind == 3 ? "Unpin" : "Pin";
+                color: PopupTheme.text;
+                font-size: 10px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            pin-ta := TouchArea { clicked => { root.menu_pin(i); } }
+        }
+        // The cross removes only this clipboard entry.
+        if entry.kind == 3 || entry.kind == 4 : Rectangle {
+            x: parent.width - 30px;
+            y: 4px;
+            width: 22px;
+            height: 22px;
+            border-radius: 3px;
+            background: remove-hit.has-hover ? PopupTheme.hover : transparent;
+
+            Text {
+                width: 100%;
+                height: 100%;
+                text: "×";
+                color: remove-hit.has-hover ? PopupTheme.text : PopupTheme.dim;
+                font-size: 14px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            remove-hit := TouchArea { clicked => { root.menu_remove(i); } }
         }
     }
 }

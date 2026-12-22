@@ -14,6 +14,13 @@ pub const THICKNESS_MAX: i32 = 120;
 /// The most places the weather module keeps saved. The module's right-click
 /// menu lists all of them, so the list stays short.
 pub const WEATHER_LOCATIONS_MAX: usize = 6;
+/// The clipboard manager keeps this many recent text items (3 to 10) and this
+/// many pinned items (1 to 5). `validate` and the settings window share the
+/// limits.
+pub const CLIPBOARD_ITEMS_MIN: i32 = 3;
+pub const CLIPBOARD_ITEMS_MAX: i32 = 10;
+pub const CLIPBOARD_PINS_MIN: i32 = 1;
+pub const CLIPBOARD_PINS_MAX: i32 = 5;
 /// The most a bar corner may be rounded, logical pixels.
 pub const RADIUS_MAX: i32 = 40;
 
@@ -717,6 +724,46 @@ impl WeatherUnits {
     }
 }
 
+/// Where the weather comes from.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum WeatherProvider {
+    /// NWS in the United States, Open-Meteo elsewhere.
+    #[default]
+    Auto,
+    /// Open-Meteo everywhere.
+    OpenMeteo,
+    /// National Weather Service (United States only).
+    Nws,
+}
+
+impl WeatherProvider {
+    pub fn word(self) -> &'static str {
+        match self {
+            WeatherProvider::Auto => "auto",
+            WeatherProvider::OpenMeteo => "open-meteo",
+            WeatherProvider::Nws => "nws",
+        }
+    }
+
+    /// The order the settings choices show: Auto, Open-Meteo, NWS.
+    pub fn from_choice(value: i32) -> WeatherProvider {
+        match value {
+            1 => WeatherProvider::OpenMeteo,
+            2 => WeatherProvider::Nws,
+            _ => WeatherProvider::Auto,
+        }
+    }
+
+    pub fn choice(self) -> i32 {
+        match self {
+            WeatherProvider::Auto => 0,
+            WeatherProvider::OpenMeteo => 1,
+            WeatherProvider::Nws => 2,
+        }
+    }
+}
+
 /// The weather module: the conditions and the temperature on the bar.
 #[derive(Deserialize, Clone, Debug)]
 #[serde(default)]
@@ -728,6 +775,10 @@ pub struct WeatherCfg {
     pub units: WeatherUnits,
     /// Minutes between two reads of the weather. Copied from `[weather]`.
     pub refresh: i32,
+    /// Where the forecast comes from. Copied from `[weather]`.
+    pub provider: WeatherProvider,
+    /// Show severe weather alerts from NWS. Copied from `[weather]`.
+    pub alerts: bool,
     /// Saved places. Copied from `[weather]`.
     pub locations: Vec<String>,
     /// The frame under the module.
@@ -742,6 +793,8 @@ impl Default for WeatherCfg {
             city: "New York".to_string(),
             units: WeatherUnits::Imperial,
             refresh: 30,
+            provider: WeatherProvider::Auto,
+            alerts: true,
             locations: Vec::new(),
             style: FrameStyle::Flat,
             background: String::new(),
@@ -928,6 +981,10 @@ pub struct WeatherSharedCfg {
     pub units: WeatherUnits,
     /// Minutes between two reads of the weather.
     pub refresh: i32,
+    /// Where the forecast comes from: "auto", "open-meteo" or "nws".
+    pub provider: WeatherProvider,
+    /// Show severe weather alerts from NWS (United States only).
+    pub alerts: bool,
     /// Saved places, offered on the settings page and in the module's menu.
     pub locations: Vec<String>,
 }
@@ -938,8 +995,28 @@ impl Default for WeatherSharedCfg {
             city: WeatherCfg::default().city,
             units: WeatherUnits::Imperial,
             refresh: 30,
+            provider: WeatherProvider::Auto,
+            alerts: true,
             locations: Vec::new(),
         }
+    }
+}
+
+/// The clipboard manager belongs to the whole program: every clipboard module
+/// shows the same list. This is the top-level `[clipboard]` table. The pinned
+/// items are kept in `clipboard_pins.json` beside the config file.
+#[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub struct ClipboardCfg {
+    /// How many recent items the menu keeps.
+    pub items: i32,
+    /// How many items can be pinned.
+    pub pins: i32,
+}
+
+impl Default for ClipboardCfg {
+    fn default() -> Self {
+        ClipboardCfg { items: 8, pins: 5 }
     }
 }
 
@@ -2027,6 +2104,8 @@ pub struct Config {
     /// top-level `[weather]` table. The weather belongs to the whole program,
     /// so every weather module shows the same place.
     pub weather: WeatherSharedCfg,
+    /// The clipboard limits, from the top-level `[clipboard]` table.
+    pub clipboard: ClipboardCfg,
     /// The wallpaper, from the top-level `[wallpaper]` table. It belongs to the
     /// whole program, not to one bar.
     pub wallpaper: WallpaperCfg,
@@ -2086,6 +2165,8 @@ impl Config {
                     city: bar.weather.city.clone(),
                     units: bar.weather.units,
                     refresh: bar.weather.refresh,
+                    provider: bar.weather.provider,
+                    alerts: bar.weather.alerts,
                     locations: bar.weather.locations.clone(),
                 };
             }
@@ -2212,6 +2293,15 @@ impl Config {
         }
         places.truncate(WEATHER_LOCATIONS_MAX);
         self.weather.locations = places;
+        // The clipboard: keep the two limits inside the range the menu fits.
+        self.clipboard.items = self
+            .clipboard
+            .items
+            .clamp(CLIPBOARD_ITEMS_MIN, CLIPBOARD_ITEMS_MAX);
+        self.clipboard.pins = self
+            .clipboard
+            .pins
+            .clamp(CLIPBOARD_PINS_MIN, CLIPBOARD_PINS_MAX);
         // The wallpaper: make each field clean, and keep the screen list
         // short.
         self.wallpaper.picture = self.wallpaper.picture.trim().to_string();
@@ -2265,6 +2355,8 @@ impl Config {
             bar.weather.city = self.weather.city.clone();
             bar.weather.units = self.weather.units;
             bar.weather.refresh = self.weather.refresh;
+            bar.weather.provider = self.weather.provider;
+            bar.weather.alerts = self.weather.alerts;
             bar.weather.locations = self.weather.locations.clone();
         }
     }
@@ -2607,6 +2699,14 @@ pub fn set_weather_value(path: &Path, key: &str, value: &str) -> Result<(), Stri
     write_config(path, &old, new)
 }
 
+/// Set one key in the shared top-level `[clipboard]` table, keeping the rest of
+/// the file. Every clipboard module reads it, so one change reaches them all.
+pub fn set_clipboard_value(path: &Path, key: &str, value: &str) -> Result<(), String> {
+    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let new = set_table_key(&old, "clipboard", key, value)?;
+    write_config(path, &old, new)
+}
+
 /// Replace a list in one bar's `[bar.<section>]` table, keeping the rest of
 /// the file. The desktops names are saved this way.
 pub fn set_bar_list(
@@ -2684,8 +2784,9 @@ pub fn set_cursors_value(path: &Path, scheme: &str) -> Result<(), String> {
 }
 
 /// Keep the shared weather when another layout becomes the config. The place,
-/// the units, how often the weather reads again and the saved places belong to
-/// the whole program, so a layout switch does not change them.
+/// the units, how often the weather reads again, the provider, the alert
+/// option and the saved places belong to the whole program, so a layout switch
+/// does not change them.
 fn keep_weather(path: &Path, old: &WeatherSharedCfg) -> Result<(), String> {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let mut new = text.clone();
@@ -2693,10 +2794,27 @@ fn keep_weather(path: &Path, old: &WeatherSharedCfg) -> Result<(), String> {
         ("city", toml_string(&old.city)),
         ("units", toml_string(old.units.word())),
         ("refresh", old.refresh.to_string()),
+        ("provider", toml_string(old.provider.word())),
+        ("alerts", old.alerts.to_string()),
         ("locations", list_literal(&old.locations)),
     ];
     for (key, value) in pairs {
         new = set_table_key(&new, "weather", key, &value)?;
+    }
+    write_config(path, &text, new)
+}
+
+/// Keep the shared clipboard limits when another layout becomes the config.
+/// The clipboard belongs to the whole program, not to one look.
+fn keep_clipboard(path: &Path, old: &ClipboardCfg) -> Result<(), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let mut new = text.clone();
+    let pairs = [
+        ("items", old.items.to_string()),
+        ("pins", old.pins.to_string()),
+    ];
+    for (key, value) in pairs {
+        new = set_table_key(&new, "clipboard", key, &value)?;
     }
     write_config(path, &text, new)
 }
@@ -4014,6 +4132,9 @@ pub fn load_layout(name: &str) -> Result<String, String> {
         if let Err(e) = keep_weather(&config_path(), &old.weather) {
             crate::warn!("could not keep the weather: {e}");
         }
+        if let Err(e) = keep_clipboard(&config_path(), &old.clipboard) {
+            crate::warn!("could not keep the clipboard settings: {e}");
+        }
         if let Err(e) = keep_keys(&config_path(), &old.keys) {
             crate::warn!("could not keep the keys: {e}");
         }
@@ -4181,6 +4302,7 @@ pub fn load_builtin(index: usize) -> Result<String, String> {
         // layout brings its own title bar switch and skin; only the blacklist
         // is shared.
         let _ = keep_weather(&path, &old.weather);
+        let _ = keep_clipboard(&path, &old.clipboard);
         let _ = keep_keys(&path, &old.keys);
         let _ = keep_update(&path, &old.update);
         let _ = keep_titlebar_blacklist(&path, &old.titlebar.blacklist);
@@ -5363,6 +5485,33 @@ mod tests {
     }
 
     #[test]
+    fn clipboard_defaults_and_limits_are_safe() {
+        let c = Config::builtin();
+        assert_eq!(c.clipboard.items, 8);
+        assert_eq!(c.clipboard.pins, 5);
+        let c = Config::parse("[[bar]]\n[clipboard]\nitems = 99\npins = 0\n").unwrap();
+        assert_eq!(c.clipboard.items, CLIPBOARD_ITEMS_MAX);
+        assert_eq!(c.clipboard.pins, CLIPBOARD_PINS_MIN);
+        let c = Config::parse("[[bar]]\n[clipboard]\nitems = 1\npins = 9\n").unwrap();
+        assert_eq!(c.clipboard.items, CLIPBOARD_ITEMS_MIN);
+        assert_eq!(c.clipboard.pins, CLIPBOARD_PINS_MAX);
+    }
+
+    #[test]
+    fn set_clipboard_value_adds_the_table_when_missing() {
+        let path = temp_config(
+            "officiumsera_test_clipboard.toml",
+            "[[bar]]\n\n[bar.panel]\nedge = \"bottom\"\n",
+        );
+        set_clipboard_value(&path, "items", "6").unwrap();
+        set_clipboard_value(&path, "pins", "4").unwrap();
+        let c = Config::load(&path).unwrap();
+        assert_eq!(c.clipboard.items, 6);
+        assert_eq!(c.clipboard.pins, 4);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn every_builtin_layout_stays_clean_after_load() {
         for (i, (name, text)) in BUILTIN_LAYOUTS.iter().enumerate() {
             let path = temp_config(&format!("officiumsera_test_builtin_clean_{i}.toml"), text);
@@ -6084,6 +6233,8 @@ mod tests {
             city: "Paris".into(),
             units: WeatherUnits::Metric,
             refresh: 60,
+            provider: WeatherProvider::Nws,
+            alerts: false,
             locations: vec!["Paris".into(), "Rome".into()],
         };
         keep_weather(&path, &old).unwrap();
@@ -6091,12 +6242,35 @@ mod tests {
         assert_eq!(c.weather.city, "Paris");
         assert_eq!(c.weather.units, WeatherUnits::Metric);
         assert_eq!(c.weather.refresh, 60);
+        assert_eq!(c.weather.provider, WeatherProvider::Nws);
+        assert!(!c.weather.alerts);
         assert_eq!(c.weather.locations, vec!["Paris", "Rome"]);
         // A layout without the table gains one.
         std::fs::write(&path, "[[bar]]\n").unwrap();
         keep_weather(&path, &old).unwrap();
         assert_eq!(Config::load(&path).unwrap().weather.city, "Paris");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_weather_provider_defaults_to_auto_and_maps_choices() {
+        let c = Config::parse("[[bar]]\n").unwrap();
+        assert_eq!(c.weather.provider, WeatherProvider::Auto);
+        assert!(c.weather.alerts);
+        assert_eq!(WeatherProvider::default(), WeatherProvider::Auto);
+        let c =
+            Config::parse("[[bar]]\n\n[weather]\nprovider = \"nws\"\nalerts = false\n").unwrap();
+        assert_eq!(c.weather.provider, WeatherProvider::Nws);
+        assert!(!c.weather.alerts);
+        assert_eq!(c.bars[0].weather.provider, WeatherProvider::Nws);
+        assert!(!c.bars[0].weather.alerts);
+        let c = Config::parse("[[bar]]\n\n[weather]\nprovider = \"open-meteo\"\n").unwrap();
+        assert_eq!(c.weather.provider, WeatherProvider::OpenMeteo);
+        assert_eq!(WeatherProvider::from_choice(0), WeatherProvider::Auto);
+        assert_eq!(WeatherProvider::from_choice(1), WeatherProvider::OpenMeteo);
+        assert_eq!(WeatherProvider::from_choice(2), WeatherProvider::Nws);
+        assert_eq!(WeatherProvider::Nws.word(), "nws");
+        assert_eq!(WeatherProvider::Nws.choice(), 2);
     }
 
     #[test]

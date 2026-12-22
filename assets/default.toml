@@ -31,6 +31,17 @@ order = []
 order = []
 hidden = []
 
+# The clipboard manager belongs to the whole program: every clipboard module,
+# on every bar, shows the same list of copied text. Pinned items are saved in
+# clipboard_pins.json beside this file; recent items last until the program
+# closes. Text that a program marks as private, as password managers do, is
+# left out.
+[clipboard]
+# How many recent items the menu keeps (3 ... 10).
+items = 8
+# How many items can be pinned (1 ... 5).
+pins = 5
+
 # The weather belongs to the whole program: every weather module, on every bar,
 # shows the same place with the same units, and they read the weather together.
 # A bar's own `[bar.weather]` table sets only its frame and color. Loading
@@ -42,6 +53,14 @@ city = "New York"
 units = "imperial"
 # Minutes between two reads of the weather.
 refresh = 30
+# Where the forecast comes from: "auto" uses the National Weather Service for
+# places in the United States and Open-Meteo elsewhere; "open-meteo" and "nws"
+# force one service. NWS covers the United States only. Both need no key.
+provider = "auto"
+# Show severe weather alerts from the National Weather Service. NWS alerts
+# cover the United States only. When an alert is active, a red mark with !
+# shows on the weather module, and a click on it reads the alert.
+alerts = true
 # Places saved in the settings window. The module's right-click menu lists
 # them, so one click changes the place on every bar.
 locations = []

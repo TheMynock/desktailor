@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use slint::{ComponentHandle, Timer, TimerMode};
 
 use super::Module;
-use crate::config::BarCfg;
+use crate::config::{BarCfg, WeatherProvider};
 use crate::ui::{PanelWindow, WeatherState};
 use crate::weather::{self, Report, View};
 
@@ -31,6 +31,8 @@ struct Store {
     every: u64,
     city: String,
     metric: bool,
+    provider: WeatherProvider,
+    alerts: bool,
     /// The last error, logged by a bar when it shows the report.
     error: Option<String>,
 }
@@ -44,6 +46,8 @@ static STORE: Mutex<Store> = Mutex::new(Store {
     every: 30,
     city: String::new(),
     metric: false,
+    provider: WeatherProvider::Auto,
+    alerts: true,
     error: None,
 });
 
@@ -52,13 +56,17 @@ fn store() -> MutexGuard<'static, Store> {
 }
 
 /// Tell the store where the weather comes from and how often to read it. A new
-/// place or new units asks for a read at once.
-pub fn set_source(city: &str, metric: bool, every: u64) {
+/// place, new units, a new provider or a new alert option asks for a read at
+/// once.
+pub fn set_source(city: &str, metric: bool, every: u64, provider: WeatherProvider, alerts: bool) {
     let mut s = store();
-    let changed = s.city != city || s.metric != metric;
+    let changed =
+        s.city != city || s.metric != metric || s.provider != provider || s.alerts != alerts;
     s.city = city.to_string();
     s.metric = metric;
     s.every = every.max(1);
+    s.provider = provider;
+    s.alerts = alerts;
     if changed {
         s.asked = None;
     }
@@ -67,17 +75,17 @@ pub fn set_source(city: &str, metric: bool, every: u64) {
 /// Read the weather now, on a thread of its own. A read that is already on its
 /// way answers for this request too.
 pub fn request_refresh() {
-    let (city, metric) = {
+    let (city, metric, provider, alerts) = {
         let mut s = store();
         if s.busy {
             return;
         }
         s.busy = true;
         s.asked = Some(Instant::now());
-        (s.city.clone(), s.metric)
+        (s.city.clone(), s.metric, s.provider, s.alerts)
     };
     std::thread::spawn(move || {
-        let answer = weather::fetch(&city, metric);
+        let answer = weather::fetch(&city, metric, provider, alerts);
         let mut s = store();
         s.busy = false;
         match answer {
@@ -123,6 +131,10 @@ fn show(ui: &PanelWindow) {
     }
     if g.get_code() != code {
         g.set_code(code);
+    }
+    let alerts = report.as_ref().map(|r| r.alerts.len()).unwrap_or(0) as i32;
+    if g.get_alerts() != alerts {
+        g.set_alerts(alerts);
     }
     let open = crate::popup::weather_open();
     if g.get_open() != open {
@@ -171,6 +183,8 @@ impl Module for WeatherModule {
             &cfg.weather.city,
             cfg.weather.units.is_metric(),
             cfg.weather.refresh.max(1) as u64,
+            cfg.weather.provider,
+            cfg.weather.alerts,
         );
     }
 
@@ -193,6 +207,13 @@ impl Module for WeatherModule {
                 return;
             };
             crate::popup::show_weather(view, offset.get(), length.get());
+        });
+        // A click on the warning mark: read the active alert.
+        ui.global::<WeatherState>().on_alert(|| {
+            let view = store().view.clone();
+            if let Some(view) = view {
+                crate::popup::show_weather_alert(&view.alerts);
+            }
         });
         // Right click: the module's menu, with "Refresh now", the saved places
         // and the settings page.

@@ -44,8 +44,8 @@ use crate::config::{
 };
 use crate::player::FailAction;
 use crate::ui::{
-    AppItem, CalendarDay, CalendarWindow, CursorRow, LauncherPopup, MenuEntry, MiniItem,
-    MonitorPopup, MonitorRow, NotesWindow, NoticeItem, NotificationsPopup, PanelMenu,
+    AlertWindow, AppItem, CalendarDay, CalendarWindow, CursorRow, LauncherPopup, MenuEntry,
+    MiniItem, MonitorPopup, MonitorRow, NotesWindow, NoticeItem, NotificationsPopup, PanelMenu,
     PlayErrorWindow, PlaylistWindow, PopupTheme, PreviewPart, SearchHit, SettingsState,
     SettingsWindow, StopwatchWindow, SystemPopup, TaskEntry, TasksPopup, TitlebarItem, TrackItem,
     TrayItem, TrayPopup, UpdateWindow, WallpaperChoice, WeatherDayItem, WeatherPopup, WeatherStat,
@@ -77,6 +77,7 @@ const TIMER_PLAY_ERROR: usize = 43;
 const TIMER_UPDATE: usize = 44;
 /// Checks for a downloaded update that waits for a restart.
 const TIMER_UPDATE_POLL: usize = 45;
+const TIMER_ALERT: usize = 46;
 const TIMER_CALENDAR: usize = 35;
 const TIMER_NOTES: usize = 40;
 const TIMER_STOPWATCH: usize = 41;
@@ -276,6 +277,14 @@ struct UpdatePanel {
     shown: RefCell<String>,
 }
 
+/// The dialog that reads an active weather alert.
+struct AlertPanel {
+    surface: Surface,
+    ui: AlertWindow,
+    /// True while a button is held, so a drag draws at once.
+    dragging: Cell<bool>,
+}
+
 /// The notification panel beside the bell.
 struct NotificationsPanel {
     surface: Surface,
@@ -341,6 +350,8 @@ struct WeatherPanel {
     outside: Cell<u8>,
     /// The module on the bar, where the pointer rests just after it opens.
     keep: Cell<RECT>,
+    /// The alerts of the report the panel shows now.
+    alerts: RefCell<Vec<crate::weather::AlertView>>,
 }
 
 /// The system monitor detail panel under the monitor module.
@@ -400,6 +411,7 @@ thread_local! {
     static PLAYLIST: RefCell<Option<Rc<PlaylistPanel>>> = const { RefCell::new(None) };
     static PLAY_ERROR: RefCell<Option<Rc<PlayErrorPanel>>> = const { RefCell::new(None) };
     static UPDATE: RefCell<Option<Rc<UpdatePanel>>> = const { RefCell::new(None) };
+    static ALERT: RefCell<Option<Rc<AlertPanel>>> = const { RefCell::new(None) };
     static CALENDAR: RefCell<Option<Rc<CalendarPanel>>> = const { RefCell::new(None) };
     static NOTES: RefCell<Option<Rc<NotesPanel>>> = const { RefCell::new(None) };
     static STOPWATCH: RefCell<Option<Rc<StopwatchPanel>>> = const { RefCell::new(None) };
@@ -462,6 +474,10 @@ fn current_play_error() -> Option<Rc<PlayErrorPanel>> {
 
 fn current_update() -> Option<Rc<UpdatePanel>> {
     UPDATE.with(|p| p.borrow().clone())
+}
+
+fn current_alert() -> Option<Rc<AlertPanel>> {
+    ALERT.with(|a| a.borrow().clone())
 }
 
 fn current_calendar() -> Option<Rc<CalendarPanel>> {
@@ -964,6 +980,12 @@ pub fn init() {
             return;
         }
     };
+    ui.on_alert(|| {
+        if let Some(w) = current_weather() {
+            let alerts = w.alerts.borrow().clone();
+            show_weather_alert(&alerts);
+        }
+    });
     let _ = ui.show();
     let Some(surface) = Surface::new(hwnd, TIMER_WEATHER) else {
         crate::warn!("weather panel: Slint did not create a window");
@@ -975,6 +997,7 @@ pub fn init() {
             ui,
             outside: Cell::new(0),
             keep: Cell::new(RECT::default()),
+            alerts: RefCell::new(Vec::new()),
         }))
     });
 
@@ -1167,6 +1190,35 @@ pub fn init() {
     unsafe {
         SetTimer(hwnd, TIMER_UPDATE_POLL, 1000, None);
     }
+
+    // The weather alert dialog is a normal window too.
+    let hwnd = match create_alert_window() {
+        Ok(h) => h,
+        Err(e) => {
+            crate::warn!("weather alert: could not create the window: {e}");
+            return;
+        }
+    };
+    let ui = match AlertWindow::new() {
+        Ok(u) => u,
+        Err(e) => {
+            crate::warn!("weather alert: could not create the UI: {e}");
+            return;
+        }
+    };
+    ui.on_dismiss(hide_weather_alert);
+    let _ = ui.show();
+    let Some(surface) = Surface::new(hwnd, TIMER_ALERT) else {
+        crate::warn!("weather alert: Slint did not create a window");
+        return;
+    };
+    ALERT.with(|slot| {
+        *slot.borrow_mut() = Some(Rc::new(AlertPanel {
+            surface,
+            ui,
+            dragging: Cell::new(false),
+        }));
+    });
 
     // The calendar window is a normal window, made after the playlist so it
     // gets the next adapter.
@@ -1522,6 +1574,10 @@ pub fn refresh_theme() {
     if let Some(p) = current_update() {
         // The update dialog is a normal window too: it stays solid.
         apply!(p.ui, HWND::default());
+    }
+    if let Some(a) = current_alert() {
+        // The weather alert dialog is a normal window too: it stays solid.
+        apply!(a.ui, HWND::default());
     }
     if let Some(c) = current_calendar() {
         // The calendar window is a normal window too: it stays solid.
@@ -2142,11 +2198,15 @@ fn push_values() {
     g.set_volume_background(tint(&cfg.volume.background));
     g.set_media_style(cfg.media.style.code());
     g.set_media_background(tint(&cfg.media.background));
+    g.set_clipboard_items(all.clipboard.items);
+    g.set_clipboard_pins(all.clipboard.pins);
     g.set_showdesktop_background(tint(&cfg.showdesktop.background));
     g.set_desktops_names(cfg.desktops.names.join(", ").into());
     g.set_weather_city(cfg.weather.city.clone().into());
     g.set_weather_locations(strings(cfg.weather.locations.iter().cloned()));
     g.set_weather_units(if cfg.weather.units.is_metric() { 1 } else { 0 });
+    g.set_weather_provider(cfg.weather.provider.choice());
+    g.set_weather_alerts(cfg.weather.alerts);
     g.set_weather_refresh(match cfg.weather.refresh {
         ..=15 => 0,
         16..=30 => 1,
@@ -4315,6 +4375,17 @@ fn write_weather(key: &str, value: &str) {
     push_values();
 }
 
+/// Save one value of the shared clipboard settings, then show the values the
+/// file now holds. Every clipboard module follows.
+fn write_clipboard(key: &str, value: &str) {
+    let path = config_path();
+    if let Err(e) = crate::config::set_clipboard_value(&path, key, value) {
+        crate::warn!("settings: could not save the clipboard {key}: {e}");
+        return;
+    }
+    push_values();
+}
+
 /// Save one `[panel]` value, then show the values the file now holds.
 fn write_panel_option(key: &str, value: &str) {
     let path = config_path();
@@ -4343,6 +4414,29 @@ fn step_option(key: &str, delta: i32) {
         let next = (value + delta).clamp(min, max);
         if next != value {
             write_titlebar_custom(field, &next.to_string());
+        }
+        return;
+    }
+    if key == "clipboard.items" || key == "clipboard.pins" {
+        let clip = file_config().clipboard;
+        let (value, min, max, field) = if key == "clipboard.items" {
+            (
+                clip.items,
+                crate::config::CLIPBOARD_ITEMS_MIN,
+                crate::config::CLIPBOARD_ITEMS_MAX,
+                "items",
+            )
+        } else {
+            (
+                clip.pins,
+                crate::config::CLIPBOARD_PINS_MIN,
+                crate::config::CLIPBOARD_PINS_MAX,
+                "pins",
+            )
+        };
+        let next = (value + delta).clamp(min, max);
+        if next != value {
+            write_clipboard(field, &next.to_string());
         }
         return;
     }
@@ -4815,6 +4909,20 @@ fn choose_option(key: &str, value: i32) {
         write_weather("units", word);
         return;
     }
+    if key == "weather.provider" {
+        let word = format!(
+            "\"{}\"",
+            crate::config::WeatherProvider::from_choice(value).word()
+        );
+        // The provider is shared by every weather module.
+        write_weather("provider", &word);
+        return;
+    }
+    if key == "weather.alerts" {
+        // The alert option is shared by every weather module.
+        write_weather("alerts", if value == 0 { "false" } else { "true" });
+        return;
+    }
     if key == "clock.sunken" {
         write_option("clock", "sunken", if value == 0 { "false" } else { "true" });
         return;
@@ -5264,6 +5372,41 @@ fn create_update_window() -> Result<HWND, String> {
     }
 }
 
+/// The size of the weather alert dialog, logical pixels.
+const ALERT_W: i32 = 440;
+const ALERT_H: i32 = 360;
+
+fn create_alert_window() -> Result<HWND, String> {
+    unsafe {
+        let hinstance = GetModuleHandleW(None).map_err(|e| e.to_string())?;
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(alert_wnd_proc),
+            hInstance: hinstance.into(),
+            lpszClassName: w!("OfficiumseraAlertWindow"),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            ..Default::default()
+        };
+        let _ = RegisterClassExW(&wc);
+        CreateWindowExW(
+            PLAYLIST_EX_STYLE,
+            w!("OfficiumseraAlertWindow"),
+            w!("Desktailor Weather Alert"),
+            PLAYLIST_STYLE,
+            0,
+            0,
+            ALERT_W,
+            ALERT_H,
+            None,
+            None,
+            hinstance,
+            None,
+        )
+        .map_err(|e| e.to_string())
+    }
+}
+
 /// One option the settings search can find: its name, the page it is on, the
 /// page number, and extra words that also match it.
 struct SearchOption {
@@ -5286,6 +5429,7 @@ fn opt(title: &str, page: &str, target: i32, words: &'static str) -> SearchOptio
 fn module_options(kind: &str) -> &'static [&'static str] {
     match kind {
         "clock" => &["Face", "Box", "Date", "Background"],
+        "clipboard" => &["Recent items", "Pinned items"],
         "launcher" => &[
             "App rows",
             "Recent apps",
@@ -5314,8 +5458,10 @@ fn module_options(kind: &str) -> &'static [&'static str] {
         "weather" => &[
             "City",
             "Saved places",
+            "Provider",
             "Units",
             "Refresh",
+            "Alerts",
             "Style",
             "Background",
         ],
@@ -5357,6 +5503,7 @@ fn module_words(kind: &str) -> &'static str {
         "recycle" => "trash bin",
         "notes" => "notepad memo text",
         "stopwatch" => "timer countdown alarm",
+        "clipboard" => "copy paste cut text history pin pinned",
         "command" => "command script",
         "showdesktop" => "desktop minimize windows show corner",
         _ => "",
@@ -7755,8 +7902,9 @@ pub fn show_weather(view: crate::weather::View, anchor: i32, length: i32) {
     let dpi = (unsafe { GetDpiForWindow(w.surface.hwnd) } as i32).max(96);
     let scale = dpi as f32 / 96.0;
     let rows = view.days.len().clamp(1, 7) as i32;
+    let banner = if view.alerts.is_empty() { 0 } else { 30 };
     let width = (WX_W as f32 * scale).round() as i32;
-    let height = ((WX_TOP + rows * WX_ROW + WX_PAD) as f32 * scale).round() as i32;
+    let height = ((WX_TOP + banner + rows * WX_ROW + WX_PAD) as f32 * scale).round() as i32;
     set_weather(view);
     w.surface.resize(width, height, w.surface.dpi());
     w.outside.set(0);
@@ -7779,6 +7927,14 @@ pub fn set_weather(view: crate::weather::View) {
     w.ui.set_code(view.code);
     w.ui.set_temp(view.temp.into());
     w.ui.set_summary(view.summary.into());
+    w.ui.set_credit(view.credit.into());
+    let banner = match view.alerts.len() {
+        0 => String::new(),
+        1 => view.alerts[0].event.clone(),
+        n => format!("{n} weather alerts"),
+    };
+    w.ui.set_alert_text(banner.into());
+    *w.alerts.borrow_mut() = view.alerts.clone();
     let stats: Vec<WeatherStat> = view
         .stats
         .iter()
@@ -7810,6 +7966,186 @@ pub fn hide_weather() {
         w.surface.hide();
     }
     crate::host::request_pump();
+}
+
+/// Show the active weather alerts in their dialog.
+pub fn show_weather_alert(alerts: &[crate::weather::AlertView]) {
+    if alerts.is_empty() {
+        return;
+    }
+    let Some(a) = current_alert() else {
+        return;
+    };
+    let heading = if alerts.len() == 1 {
+        alerts[0].event.clone()
+    } else {
+        format!("{} weather alerts", alerts.len())
+    };
+    let detail = if alerts.len() == 1 {
+        alerts[0].detail.clone()
+    } else {
+        alerts
+            .iter()
+            .map(|alert| {
+                if alert.detail.is_empty() {
+                    alert.event.clone()
+                } else {
+                    format!("{}\n\n{}", alert.event, alert.detail)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n----------\n\n")
+    };
+    let detail = if detail.trim().is_empty() {
+        heading.clone()
+    } else {
+        detail
+    };
+    a.ui.set_heading(heading.into());
+    a.ui.set_detail(detail.into());
+    a.ui.set_content_y(0.0);
+    if a.surface.visible() {
+        a.surface.pump();
+        a.surface.paint_now();
+    } else {
+        show_alert_dialog(&a);
+    }
+}
+
+/// Close the weather alert dialog.
+pub fn hide_weather_alert() {
+    if let Some(a) = current_alert() {
+        a.surface.hide();
+    }
+    crate::host::request_pump();
+}
+
+/// Place the weather alert dialog on the screen and show it.
+fn show_alert_dialog(a: &AlertPanel) {
+    let dpi = a.surface.dpi();
+    let scale = dpi as f32 / 96.0;
+    let w = (ALERT_W as f32 * scale).round() as i32;
+    let h = (ALERT_H as f32 * scale).round() as i32;
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: w,
+        bottom: h,
+    };
+    unsafe {
+        let _ = AdjustWindowRectExForDpi(
+            &mut rc,
+            PLAYLIST_STYLE,
+            BOOL(0),
+            PLAYLIST_EX_STYLE,
+            dpi as u32,
+        );
+    }
+    let outer_w = rc.right - rc.left;
+    let outer_h = rc.bottom - rc.top;
+    let mon = crate::monitor_rect();
+    let x = mon.left + ((mon.right - mon.left) - outer_w) / 2;
+    let y = mon.top + ((mon.bottom - mon.top) - outer_h) / 3;
+    a.surface.resize(w, h, dpi);
+    a.surface.pump();
+    unsafe {
+        let _ = SetWindowPos(
+            a.surface.hwnd,
+            HWND_TOPMOST,
+            x,
+            y,
+            outer_w,
+            outer_h,
+            SWP_SHOWWINDOW,
+        );
+        let _ = SetForegroundWindow(a.surface.hwnd);
+    }
+    a.surface.pump();
+    a.surface.paint_now();
+}
+
+unsafe extern "system" fn alert_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let Some(a) = current_alert() else {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    };
+    let surface = &a.surface;
+    match msg {
+        WM_PAINT => {
+            surface.blit();
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_SIZE => {
+            let w = (lparam.0 & 0xFFFF) as i32;
+            let h = ((lparam.0 >> 16) & 0xFFFF) as i32;
+            surface.resize(w, h, surface.dpi());
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            hide_weather_alert();
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            surface.pump();
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            surface.track_leave();
+            let (x, y) = mouse_pos(lparam);
+            surface.pointer_moved(x, y);
+            if a.dragging.get() {
+                // A stream of mouse moves keeps WM_PAINT waiting, so draw the
+                // frame at once: the scroll bar follows the pointer smoothly.
+                surface.paint_now();
+            }
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            surface.pointer_exited();
+            LRESULT(0)
+        }
+        WM_SETFOCUS => {
+            surface.active(true);
+            LRESULT(0)
+        }
+        WM_KILLFOCUS => {
+            surface.active(false);
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let (x, y) = mouse_pos(lparam);
+            SetCapture(hwnd);
+            a.dragging.set(true);
+            surface.pointer_button(x, y, PointerEventButton::Left, true);
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = mouse_pos(lparam);
+            a.dragging.set(false);
+            surface.pointer_button(x, y, PointerEventButton::Left, false);
+            surface.release_capture();
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            a.dragging.set(false);
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let notches = ((wparam.0 >> 16) as u16 as i16 as i32) / 120;
+            if notches != 0 {
+                a.ui.invoke_scroll_steps(notches);
+                surface.pump();
+                surface.paint_now();
+            }
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
 }
 
 /// True while the weather panel is on screen.
@@ -8637,6 +8973,35 @@ fn activate(hwnd: HWND) {
 /// Show a right-click menu at the cursor, `width` x `height` device pixels.
 /// It opens upward, away from the bar, in a window of its own.
 pub fn show_menu(entries: Vec<MenuEntry>, width: i32, height: i32) {
+    let (x, y) = menu_place(width, height);
+    show_menu_at(entries, width, height, x, y);
+}
+
+/// Show the open menu again where it is, for a menu whose rows changed. The
+/// edge nearest the bar stays put, so the menu does not jump to the pointer.
+pub fn refresh_menu(entries: Vec<MenuEntry>, width: i32, height: i32) {
+    let Some(m) = current_menu() else {
+        return;
+    };
+    let mut rect = RECT::default();
+    if unsafe { GetWindowRect(m.surface.hwnd, &mut rect) }.is_err() {
+        show_menu(entries, width, height);
+        return;
+    }
+    let mon = crate::monitor_rect();
+    let x = rect.left.clamp(mon.left, (mon.right - width).max(mon.left));
+    let y = if crate::bar_edge() == Edge::Bottom {
+        // The menu opened upward from the bar: keep its bottom edge in place.
+        (rect.bottom - height).clamp(mon.top, (mon.bottom - height).max(mon.top))
+    } else {
+        // The menu opened downward or beside the bar: keep its top edge.
+        rect.top.clamp(mon.top, (mon.bottom - height).max(mon.top))
+    };
+    show_menu_at(entries, width, height, x, y);
+}
+
+/// Put a menu's rows on screen at `(x, y)`.
+fn show_menu_at(entries: Vec<MenuEntry>, width: i32, height: i32, x: i32, y: i32) {
     let Some(m) = current_menu() else {
         return;
     };
@@ -8646,7 +9011,6 @@ pub fn show_menu(entries: Vec<MenuEntry>, width: i32, height: i32) {
     m.ui.set_menu(slint::ModelRc::new(slint::VecModel::from(entries)));
     m.surface.resize(width, height, m.surface.dpi());
     m.outside.set(0);
-    let (x, y) = menu_place(width, height);
     m.surface.show_at(x, y, width, height);
     // The pointer is over the menu now. Watch it: when it leaves, the menu
     // closes, even if Windows does not send the leave message.

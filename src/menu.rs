@@ -60,6 +60,13 @@ enum Action {
     WallpaperSettings,
     /// Open the slideshow folder in Explorer.
     WallpaperOpenFolder,
+    /// Clipboard manager: copy an item back, pin, unpin or remove it.
+    ClipboardCopy(String),
+    ClipboardPin(String),
+    ClipboardUnpin(String),
+    ClipboardRemove(String),
+    /// Clipboard manager: turn recording on or off.
+    ClipboardPause,
 }
 
 /// The button the menu belongs to.
@@ -113,6 +120,10 @@ thread_local! {
     /// its click runs with no bar active; a pin or a move must still reach the
     /// bar the user opened the menu on.
     static MENU_BAR: Cell<usize> = const { Cell::new(0) };
+    /// The action behind the Pin or Unpin button of each menu row.
+    static ALT_ACTIONS: RefCell<Vec<Option<Action>>> = const { RefCell::new(Vec::new()) };
+    /// The action behind the cross button of each menu row.
+    static REMOVE_ACTIONS: RefCell<Vec<Option<Action>>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Connect the menu window's callback. Call it from a module's `start()`.
@@ -120,6 +131,22 @@ pub fn wire() {
     crate::popup::with_menu(|menu| {
         menu.on_menu_action(move |index| {
             let action = ACTIONS.with(|a| a.borrow().get(index as usize).cloned().flatten());
+            crate::popup::hide_menu();
+            if let Some(action) = action {
+                let bar = MENU_BAR.with(|b| b.get());
+                crate::with_bar(bar, || run(action));
+            }
+        });
+        menu.on_menu_pin(move |index| {
+            let action = ALT_ACTIONS.with(|a| a.borrow().get(index as usize).cloned().flatten());
+            crate::popup::hide_menu();
+            if let Some(action) = action {
+                let bar = MENU_BAR.with(|b| b.get());
+                crate::with_bar(bar, || run(action));
+            }
+        });
+        menu.on_menu_remove(move |index| {
+            let action = REMOVE_ACTIONS.with(|a| a.borrow().get(index as usize).cloned().flatten());
             crate::popup::hide_menu();
             if let Some(action) = action {
                 let bar = MENU_BAR.with(|b| b.get());
@@ -137,6 +164,8 @@ pub fn show(target: Target, cfg: &crate::config::BarCfg) {
     let height = ((entries.len() as i32 * ROW_LOGICAL + PAD_LOGICAL) as f32 * scale) as i32;
 
     ACTIONS.with(|a| *a.borrow_mut() = actions);
+    ALT_ACTIONS.with(|a| a.borrow_mut().clear());
+    REMOVE_ACTIONS.with(|a| a.borrow_mut().clear());
     MENU_BAR.with(|b| b.set(crate::active_bar()));
     crate::popup::show_menu(entries, width, height);
 }
@@ -270,7 +299,154 @@ fn run(action: Action) {
         Action::WallpaperRandom => crate::modules::wallpaper::menu_random(),
         Action::WallpaperSettings => crate::popup::show_module_page("wallpaper"),
         Action::WallpaperOpenFolder => crate::modules::wallpaper::open_folder(),
+        Action::ClipboardCopy(text) => crate::modules::clipboard::copy_text(&text),
+        Action::ClipboardPin(text) => {
+            crate::modules::clipboard::pin(&text);
+            refresh_clipboard();
+        }
+        Action::ClipboardUnpin(text) => {
+            crate::modules::clipboard::unpin(&text);
+            refresh_clipboard();
+        }
+        Action::ClipboardRemove(text) => {
+            crate::modules::clipboard::remove(&text);
+            refresh_clipboard();
+        }
+        Action::ClipboardPause => {
+            crate::modules::clipboard::toggle_paused();
+            refresh_clipboard();
+        }
     }
+}
+
+/// The rows of the clipboard menu, the action lists and its size.
+struct ClipboardMenu {
+    entries: Vec<MenuEntry>,
+    actions: Vec<Option<Action>>,
+    alt: Vec<Option<Action>>,
+    remove: Vec<Option<Action>>,
+    width: i32,
+    height: i32,
+}
+
+/// Build the rows, actions and size of the clipboard menu.
+fn clipboard_menu() -> ClipboardMenu {
+    let (pinned, recent) = crate::modules::clipboard::items();
+    let paused = crate::modules::clipboard::paused();
+    let mut entries = vec![
+        MenuEntry {
+            label: (if paused {
+                "Clipboard (paused)"
+            } else {
+                "Clipboard"
+            })
+            .into(),
+            kind: 1,
+        },
+        MenuEntry {
+            label: "".into(),
+            kind: 2,
+        },
+        MenuEntry {
+            label: (if paused {
+                "Resume recording"
+            } else {
+                "Pause recording"
+            })
+            .into(),
+            kind: 5,
+        },
+        MenuEntry {
+            label: "Browser add-ons copy passwords without a privacy marker.".into(),
+            kind: 6,
+        },
+        MenuEntry {
+            label: "".into(),
+            kind: 2,
+        },
+    ];
+    let mut actions: Vec<Option<Action>> =
+        vec![None, None, Some(Action::ClipboardPause), None, None];
+    let mut alt: Vec<Option<Action>> = vec![None, None, None, None, None];
+    let mut remove: Vec<Option<Action>> = vec![None, None, None, None, None];
+    if pinned.is_empty() && recent.is_empty() {
+        entries.push(MenuEntry {
+            label: "No copied text yet".into(),
+            kind: 1,
+        });
+        actions.push(None);
+        alt.push(None);
+        remove.push(None);
+    }
+    if !pinned.is_empty() {
+        entries.push(MenuEntry {
+            label: "Pinned".into(),
+            kind: 1,
+        });
+        actions.push(None);
+        alt.push(None);
+        remove.push(None);
+        for text in pinned {
+            entries.push(MenuEntry {
+                label: crate::modules::clipboard::snippet(&text).into(),
+                kind: 3,
+            });
+            actions.push(Some(Action::ClipboardCopy(text.clone())));
+            alt.push(Some(Action::ClipboardUnpin(text.clone())));
+            remove.push(Some(Action::ClipboardRemove(text)));
+        }
+    }
+    if !recent.is_empty() {
+        entries.push(MenuEntry {
+            label: "Recent".into(),
+            kind: 1,
+        });
+        actions.push(None);
+        alt.push(None);
+        remove.push(None);
+        for text in recent {
+            entries.push(MenuEntry {
+                label: crate::modules::clipboard::snippet(&text).into(),
+                kind: 4,
+            });
+            actions.push(Some(Action::ClipboardCopy(text.clone())));
+            alt.push(Some(Action::ClipboardPin(text.clone())));
+            remove.push(Some(Action::ClipboardRemove(text)));
+        }
+    }
+    let scale = dpi() as f32 / 96.0;
+    let width = (WIDTH_LOGICAL as f32 * scale) as i32;
+    let height = ((entries.len() as i32 * ROW_LOGICAL + PAD_LOGICAL) as f32 * scale) as i32;
+    ClipboardMenu {
+        entries,
+        actions,
+        alt,
+        remove,
+        width,
+        height,
+    }
+}
+
+/// Show the clipboard menu at the cursor: pinned items first, then the recent
+/// items. A click on a row copies it; the buttons at the right pin or unpin
+/// the item and remove it from the list.
+pub fn show_clipboard() {
+    let menu = clipboard_menu();
+    MENU_BAR.with(|b| b.set(crate::active_bar()));
+    ACTIONS.with(|a| *a.borrow_mut() = menu.actions);
+    ALT_ACTIONS.with(|a| *a.borrow_mut() = menu.alt);
+    REMOVE_ACTIONS.with(|a| *a.borrow_mut() = menu.remove);
+    crate::popup::show_menu(menu.entries, menu.width, menu.height);
+}
+
+/// Show the clipboard menu again in its own place after a pin, unpin or
+/// remove, so it stays next to the bar button.
+fn refresh_clipboard() {
+    let menu = clipboard_menu();
+    ACTIONS.with(|a| *a.borrow_mut() = menu.actions);
+    ALT_ACTIONS.with(|a| *a.borrow_mut() = menu.alt);
+    REMOVE_ACTIONS.with(|a| *a.borrow_mut() = menu.remove);
+    crate::popup::refresh_menu(menu.entries, menu.width, menu.height);
 }
 
 /// Show the wallpaper menu at the cursor: next, previous, random, the settings

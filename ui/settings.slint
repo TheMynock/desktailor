@@ -241,6 +241,9 @@ export global SettingsState {
     // The media module: its frame and its colour.
     in property <int> media-style: 0;
     in property <color> media-background: transparent;
+    // The clipboard module: how many recent and pinned items the menu keeps.
+    in property <int> clipboard-items: 8;
+    in property <int> clipboard-pins: 5;
     // The virtual desktops module: names for the desktops, comma separated.
     in-out property <string> desktops-names: "";
     callback set-desktops-names(string);
@@ -248,6 +251,9 @@ export global SettingsState {
     // frame and its colour.
     in-out property <string> weather-city: "";
     in property <int> weather-units: 0;
+    // 0 = Auto, 1 = Open-Meteo, 2 = NWS.
+    in property <int> weather-provider: 0;
+    in property <bool> weather-alerts: true;
     // 0 = 15, 1 = 30, 2 = 60, 3 = 120 minutes.
     in property <int> weather-refresh: 1;
     in property <int> weather-style: 0;
@@ -4925,8 +4931,21 @@ export component SettingsWindow inherits Window {
                 }
             }
             if SettingsState.module-kinds[SettingsState.page - 8] == "weather" : SettingRow {
+                label: "Provider";
+                help: "Auto uses the National Weather Service for places in the United States and Open-Meteo everywhere else. The National Weather Service covers the United States only. Both need no key.";
+                help-id: 4051;
+                Pick {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    options: ["Auto", "Open-Meteo", "NWS"];
+                    selected: SettingsState.weather-provider;
+                    picked(v) => { SettingsState.choose("weather.provider", v); }
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 8] == "weather" : SettingRow {
                 label: "Units";
-                help: "Imperial is Fahrenheit and miles per hour. Metric is Celsius and kilometers per hour. The weather comes from Open-Meteo, which needs no key.";
+                help: "Imperial is Fahrenheit and miles per hour. Metric is Celsius and kilometers per hour. Both weather services need no key.";
                 help-id: 4037;
                 Pick {
                     x: 150px;
@@ -4948,6 +4967,19 @@ export component SettingsWindow inherits Window {
                     options: ["15 min", "30 min", "1 hour", "2 hours"];
                     selected: SettingsState.weather-refresh;
                     picked(v) => { SettingsState.choose("weather.refresh", v); }
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 8] == "weather" : SettingRow {
+                label: "Alerts";
+                help: "Severe weather alerts come from the National Weather Service and cover places in the United States only. When an alert is active, a red mark with ! shows on the weather module. Click the mark to read the alert. Open-Meteo does not give alerts.";
+                help-id: 4052;
+                Check {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    text: "Show severe weather alerts";
+                    checked: SettingsState.weather-alerts;
+                    toggled(v) => { SettingsState.choose("weather.alerts", v ? 1 : 0); }
                 }
             }
             if SettingsState.module-kinds[SettingsState.page - 8] == "weather" : SettingRow {
@@ -5071,6 +5103,42 @@ export component SettingsWindow inherits Window {
                     height: 26px;
                     value: SettingsState.media-background;
                     key: "media.background";
+                }
+            }
+
+            // Clipboard: how many recent items it keeps, and how many can be
+            // pinned.
+            if SettingsState.module-kinds[SettingsState.page - 8] == "clipboard" : Text {
+                height: 44px;
+                text: "Keeps the last text items you copy or cut. Click the bar button to open the list, then click an item to copy it back. Pinned items stay until you unpin them. Text that a program marks as private, as password managers do, is left out.";
+                color: PopupTheme.dim;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+            if SettingsState.module-kinds[SettingsState.page - 8] == "clipboard" : SettingRow {
+                label: "Recent items";
+                help: "The menu keeps this many recent text items. The oldest drops off the list.";
+                help-id: 4049;
+                Stepper {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    value: SettingsState.clipboard-items;
+                    minus => { SettingsState.step("clipboard.items", -1); }
+                    plus => { SettingsState.step("clipboard.items", 1); }
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 8] == "clipboard" : SettingRow {
+                label: "Pinned items";
+                help: "The menu can hold this many pinned items. A new pin beyond the limit drops the oldest pin.";
+                help-id: 4050;
+                Stepper {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    value: SettingsState.clipboard-pins;
+                    minus => { SettingsState.step("clipboard.pins", -1); }
+                    plus => { SettingsState.step("clipboard.pins", 1); }
                 }
             }
         }

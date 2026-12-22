@@ -16,6 +16,7 @@
 //!  3. add it to `create()` and `is_builtin()` below.
 
 mod calendar;
+pub mod clipboard;
 mod clock;
 mod command;
 mod desktops;
@@ -178,6 +179,12 @@ pub const MODULES: &[ModuleInfo] = &[
         in_settings: true,
     },
     ModuleInfo {
+        kind: "clipboard",
+        title: "Clipboard",
+        size: "40",
+        in_settings: true,
+    },
+    ModuleInfo {
         kind: "stopwatch",
         title: "Stopwatch",
         size: "84",
@@ -220,6 +227,7 @@ pub fn default_size(kind: &str) -> &'static str {
 pub fn create(kind: &str) -> Option<Box<dyn Module>> {
     match kind {
         "calendar" => Some(Box::new(calendar::CalendarModule::new())),
+        "clipboard" => Some(Box::new(clipboard::ClipboardModule::new())),
         "clock" => Some(Box::new(clock::ClockModule::new())),
         "command" => Some(Box::new(command::CommandModule::new())),
         "desktops" => Some(Box::new(desktops::DesktopsModule::new())),
