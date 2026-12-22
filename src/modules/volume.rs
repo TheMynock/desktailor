@@ -19,6 +19,16 @@ struct State {
     muted: bool,
 }
 
+thread_local! {
+    /// The middle of the volume module on the bar, for the menu's mixer row.
+    static ANCHOR: Cell<i32> = const { Cell::new(0) };
+}
+
+/// Open the Windows volume mixer beside the bar's volume module.
+pub fn mixer() {
+    crate::popup::open_mixer(ANCHOR.with(|a| a.get()));
+}
+
 pub struct VolumeModule {
     state: Rc<RefCell<State>>,
     /// The volume's version when this module last read it. Two bars that show
@@ -64,6 +74,7 @@ impl Module for VolumeModule {
     fn set_slot(&mut self, offset: i32, length: i32) {
         self.offset.set(offset);
         self.length.set(length);
+        ANCHOR.with(|a| a.set(offset + length / 2));
     }
 
     fn start(&mut self, ui: &PanelWindow) {
@@ -77,12 +88,9 @@ impl Module for VolumeModule {
                 read(&ui, &state);
             }
         });
-        let offset = self.offset.clone();
-        let length = self.length.clone();
-        ui.global::<VolumeState>().on_mixer(move || {
-            let anchor = offset.get() + length.get() / 2;
-            crate::popup::open_mixer(anchor);
-        });
+        ui.global::<VolumeState>().on_mixer(mixer);
+        ui.global::<VolumeState>()
+            .on_context(|| crate::menu::show_module("volume"));
         read(ui, &self.state);
         // The volume can change from another program: read it again each
         // second, so the number on the bar stays true.
@@ -104,6 +112,17 @@ impl Module for VolumeModule {
             self.seen.set(version);
             read(ui, &self.state);
         }
+    }
+
+    fn pointer(&mut self, x: i32, y: i32) {
+        super::tip_in_slot(self.offset.get(), self.length.get(), x, y, || {
+            let st = self.state.borrow();
+            if st.muted {
+                format!("Volume\n{}% (muted)", st.percent)
+            } else {
+                format!("Volume\n{}%", st.percent)
+            }
+        });
     }
 }
 

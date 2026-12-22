@@ -98,17 +98,23 @@ export global ClockState {
     in property <bool> holiday-mark;
     // A click opens the calendar panel.
     callback toggle();
+    // Right click: the module's menu.
+    callback context();
 }
 
 // The name of the focused window (see src/modules/title.rs).
 export global TitleState {
     in property <string> title;
+    // Right click: the module's menu.
+    callback context();
 }
 
 // The output of the command module (see src/modules/command.rs).
 export global CommandState {
     in property <string> text;
     callback run();
+    // Right click: the module's menu.
+    callback context();
 }
 
 // The bar's own music player (see src/modules/media.rs and src/player.rs).
@@ -124,6 +130,8 @@ export global MediaState {
     callback next();
     // Open the playlist window.
     callback playlist();
+    // Right click: the module's menu.
+    callback context();
 }
 
 // The volume of the output device (see src/modules/volume.rs).
@@ -131,8 +139,10 @@ export global VolumeState {
     in property <int> percent;
     in property <bool> muted;
     callback toggle();
-    // Right or middle click: the Windows volume mixer.
+    // Middle click: the Windows volume mixer.
     callback mixer();
+    // Right click: the module's menu (mute, mixer, settings).
+    callback context();
 }
 
 // The weather on the bar (see src/modules/weather.rs). The days of the panel
@@ -251,6 +261,8 @@ export global MonitorState {
     // The detail panel is open: the module stays lit.
     in property <bool> open: false;
     callback toggle();
+    // Right click: the module's menu.
+    callback context();
 }
 
 // ---------------------------------------------------------------- clock ----
@@ -393,9 +405,17 @@ component ClockModule inherits Rectangle {
         border-radius: 3px;
         background: PanelTheme.holiday;
     }
-    // A click opens the calendar.
+    // Left click opens the calendar. Right click opens the module's menu.
     clock-ta := TouchArea {
-        clicked => { ClockState.toggle(); }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.up) {
+                if (event.button == PointerEventButton.right) {
+                    ClockState.context();
+                } else if (event.button == PointerEventButton.left) {
+                    ClockState.toggle();
+                }
+            }
+        }
     }
 }
 
@@ -1241,6 +1261,15 @@ component SystemModule inherits Rectangle {
 component DesktopsModule inherits Rectangle {
     in property <bool> vertical;
 
+    // Right click anywhere on the module: its menu.
+    TouchArea {
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.up && event.button == PointerEventButton.right) {
+                DesktopsState.context();
+            }
+        }
+    }
+
     if !root.vertical : Rectangle {
         x: 2px;
         y: (root.height - 26px) / 2;
@@ -1257,7 +1286,17 @@ component DesktopsModule inherits Rectangle {
             horizontal-alignment: center;
             vertical-alignment: center;
         }
-        dk-prev := TouchArea { clicked => { DesktopsState.prev(); } }
+        dk-prev := TouchArea {
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.up) {
+                    if (event.button == PointerEventButton.right) {
+                        DesktopsState.context();
+                    } else if (event.button == PointerEventButton.left) {
+                        DesktopsState.prev();
+                    }
+                }
+            }
+        }
     }
     if !root.vertical : Text {
         x: 28px;
@@ -1287,7 +1326,17 @@ component DesktopsModule inherits Rectangle {
             horizontal-alignment: center;
             vertical-alignment: center;
         }
-        dk-next := TouchArea { clicked => { DesktopsState.next(); } }
+        dk-next := TouchArea {
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.up) {
+                    if (event.button == PointerEventButton.right) {
+                        DesktopsState.context();
+                    } else if (event.button == PointerEventButton.left) {
+                        DesktopsState.next();
+                    }
+                }
+            }
+        }
     }
 
     if root.vertical : Rectangle {
@@ -1306,7 +1355,17 @@ component DesktopsModule inherits Rectangle {
             horizontal-alignment: center;
             vertical-alignment: center;
         }
-        dkv-prev := TouchArea { clicked => { DesktopsState.prev(); } }
+        dkv-prev := TouchArea {
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.up) {
+                    if (event.button == PointerEventButton.right) {
+                        DesktopsState.context();
+                    } else if (event.button == PointerEventButton.left) {
+                        DesktopsState.prev();
+                    }
+                }
+            }
+        }
     }
     if root.vertical : Text {
         x: 0px;
@@ -1336,7 +1395,17 @@ component DesktopsModule inherits Rectangle {
             horizontal-alignment: center;
             vertical-alignment: center;
         }
-        dkv-next := TouchArea { clicked => { DesktopsState.next(); } }
+        dkv-next := TouchArea {
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.up) {
+                    if (event.button == PointerEventButton.right) {
+                        DesktopsState.context();
+                    } else if (event.button == PointerEventButton.left) {
+                        DesktopsState.next();
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1366,6 +1435,15 @@ component TitleModule inherits Rectangle {
         horizontal-alignment: center;
         vertical-alignment: center;
         overflow: elide;
+    }
+
+    // Right click: the module's menu.
+    TouchArea {
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.up && event.button == PointerEventButton.right) {
+                TitleState.context();
+            }
+        }
     }
 }
 
@@ -1397,9 +1475,17 @@ component CommandModule inherits Rectangle {
         overflow: elide;
     }
 
-    // Click: run the command now.
+    // Left click: run the command now. Right click: the module's menu.
     run-area := TouchArea {
-        clicked => { CommandState.run(); }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.up) {
+                if (event.button == PointerEventButton.right) {
+                    CommandState.context();
+                } else if (event.button == PointerEventButton.left) {
+                    CommandState.run();
+                }
+            }
+        }
     }
 }
 
@@ -1488,11 +1574,14 @@ component VolumeModule inherits Rectangle {
         }
     }
 
-    // Left click: mute or unmute. Right or middle click: the volume mixer.
+    // Left click: mute or unmute. Middle click: the volume mixer. Right
+    // click: the module's menu.
     TouchArea {
         pointer-event(event) => {
             if (event.kind == PointerEventKind.up) {
-                if (event.button == PointerEventButton.right || event.button == PointerEventButton.middle) {
+                if (event.button == PointerEventButton.right) {
+                    VolumeState.context();
+                } else if (event.button == PointerEventButton.middle) {
                     VolumeState.mixer();
                 } else if (event.button == PointerEventButton.left) {
                     VolumeState.toggle();
@@ -1695,11 +1784,14 @@ component MediaModule inherits Rectangle {
     property <length> title-width: Math.max(0px, root.width - 6px - root.title-x);
     property <length> title-height: root.stacked ? Math.max(0px, root.height - root.key) : root.height;
 
-    // A click on the empty part or on the title opens the playlist.
+    // A left click on the empty part or on the title opens the playlist. A
+    // right click opens the module's menu.
     TouchArea {
         pointer-event(event) => {
             if (event.kind == PointerEventKind.up) {
-                if (event.button == PointerEventButton.left || event.button == PointerEventButton.right) {
+                if (event.button == PointerEventButton.right) {
+                    MediaState.context();
+                } else if (event.button == PointerEventButton.left) {
                     MediaState.playlist();
                 }
             }
@@ -1734,7 +1826,17 @@ component MediaModule inherits Rectangle {
             icon: 0;
             ink: PanelTheme.text;
         }
-        prev-key := TouchArea { clicked => { MediaState.prev(); } }
+        prev-key := TouchArea {
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.up) {
+                    if (event.button == PointerEventButton.right) {
+                        MediaState.context();
+                    } else if (event.button == PointerEventButton.left) {
+                        MediaState.prev();
+                    }
+                }
+            }
+        }
     }
 
     Rectangle {
@@ -1751,7 +1853,17 @@ component MediaModule inherits Rectangle {
             icon: MediaState.playing ? 2 : 1;
             ink: PanelTheme.text;
         }
-        play-key := TouchArea { clicked => { MediaState.toggle(); } }
+        play-key := TouchArea {
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.up) {
+                    if (event.button == PointerEventButton.right) {
+                        MediaState.context();
+                    } else if (event.button == PointerEventButton.left) {
+                        MediaState.toggle();
+                    }
+                }
+            }
+        }
     }
 
     Rectangle {
@@ -1768,7 +1880,17 @@ component MediaModule inherits Rectangle {
             icon: 3;
             ink: PanelTheme.text;
         }
-        next-key := TouchArea { clicked => { MediaState.next(); } }
+        next-key := TouchArea {
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.up) {
+                    if (event.button == PointerEventButton.right) {
+                        MediaState.context();
+                    } else if (event.button == PointerEventButton.left) {
+                        MediaState.next();
+                    }
+                }
+            }
+        }
     }
 
     if root.show-title && MediaState.has-track : Text {
@@ -2188,7 +2310,18 @@ component MonitorModule inherits Rectangle {
         }
     }
 
-    mon-ta := TouchArea { clicked => { MonitorState.toggle(); } }
+    // Left click: the detail panel. Right click: the module's menu.
+    mon-ta := TouchArea {
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.up) {
+                if (event.button == PointerEventButton.right) {
+                    MonitorState.context();
+                } else if (event.button == PointerEventButton.left) {
+                    MonitorState.toggle();
+                }
+            }
+        }
+    }
 }
 
 // The hidden tray icons, in a window of their own above the bar (see
@@ -4520,6 +4653,8 @@ export global KeyboardState {
     in property <string> label: "";
     // A click switches to the next installed layout.
     callback next();
+    // Right click: the module's menu.
+    callback context();
 }
 
 // The calendar button (see src/modules/calendar.rs). A click opens the same
@@ -4527,6 +4662,8 @@ export global KeyboardState {
 export global CalendarState {
     in property <string> label: "";
     callback open();
+    // Right click: the module's menu.
+    callback context();
 }
 
 // The recycle bin button (see src/modules/recycle.rs).
@@ -4541,6 +4678,8 @@ export global RecycleState {
 // The Show Desktop button (see src/modules/showdesktop.rs).
 export global ShowDesktopState {
     callback toggle();
+    // Right click: the module's menu.
+    callback context();
 }
 
 // The wallpaper button (see src/modules/wallpaper.rs).
@@ -4557,6 +4696,8 @@ export global NotesState {
     // The first line of the note, or "Notes" when it is empty.
     in property <string> label: "Notes";
     callback open();
+    // Right click: the module's menu.
+    callback context();
 }
 
 // The clipboard button (see src/modules/clipboard.rs). A click opens the list
@@ -4565,6 +4706,8 @@ export global ClipboardState {
     // True while new copies are not recorded.
     in property <bool> paused: false;
     callback open();
+    // Right click: the module's menu (pause, settings).
+    callback context();
 }
 
 // The virtual pet (see src/modules/pet.rs). A click pets it, and a right click
@@ -4589,6 +4732,8 @@ export global StopwatchState {
     in property <string> label: "0:00";
     in property <bool> running: false;
     callback open();
+    // Right click: the module's menu.
+    callback context();
 }
 
 // The virtual desktops module: switch to the desktop before or after this
@@ -4598,6 +4743,8 @@ export global DesktopsState {
     in property <string> label;
     callback prev();
     callback next();
+    // Right click: the module's menu.
+    callback context();
 }
 
 component KeyboardModule inherits Rectangle {
@@ -4612,7 +4759,17 @@ component KeyboardModule inherits Rectangle {
         vertical-alignment: center;
         overflow: elide;
     }
-    TouchArea { clicked => { KeyboardState.next(); } }
+    TouchArea {
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.up) {
+                if (event.button == PointerEventButton.right) {
+                    KeyboardState.context();
+                } else if (event.button == PointerEventButton.left) {
+                    KeyboardState.next();
+                }
+            }
+        }
+    }
 }
 
 component CalendarModule inherits Rectangle {
@@ -4628,7 +4785,17 @@ component CalendarModule inherits Rectangle {
         vertical-alignment: center;
         overflow: elide;
     }
-    TouchArea { clicked => { CalendarState.open(); } }
+    TouchArea {
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.up) {
+                if (event.button == PointerEventButton.right) {
+                    CalendarState.context();
+                } else if (event.button == PointerEventButton.left) {
+                    CalendarState.open();
+                }
+            }
+        }
+    }
 }
 
 // A small trash can: lid, handle and body.
@@ -4832,12 +4999,21 @@ component ShowDesktopModule inherits Rectangle {
     }
 
     // The whole cell is the click target, also for the transparent option.
+    // Left click hides or shows the desktop; right click opens the module's menu.
     sd-ta := TouchArea {
         x: 0px;
         y: 0px;
         width: parent.width;
         height: parent.height;
-        clicked => { ShowDesktopState.toggle(); }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.up) {
+                if (event.button == PointerEventButton.right) {
+                    ShowDesktopState.context();
+                } else if (event.button == PointerEventButton.left) {
+                    ShowDesktopState.toggle();
+                }
+            }
+        }
     }
 }
 
@@ -4850,7 +5026,17 @@ component NotesModule inherits Rectangle {
     Rectangle { x: root.ox; y: root.oy; width: root.size; height: root.size; border-radius: 2px; background: transparent; border-color: PanelTheme.text; border-width: 1.5px; }
     Rectangle { x: root.ox + root.size * 0.20; y: root.oy + root.size * 0.34; width: root.size * 0.60; height: 1.5px; background: PanelTheme.text; }
     Rectangle { x: root.ox + root.size * 0.20; y: root.oy + root.size * 0.58; width: root.size * 0.60; height: 1.5px; background: PanelTheme.text; }
-    TouchArea { clicked => { NotesState.open(); } }
+    TouchArea {
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.up) {
+                if (event.button == PointerEventButton.right) {
+                    NotesState.context();
+                } else if (event.button == PointerEventButton.left) {
+                    NotesState.open();
+                }
+            }
+        }
+    }
 }
 
 // A clipboard: a board with a clip along the top and two lines on the page.
@@ -4880,10 +5066,15 @@ component ClipboardModule inherits Rectangle {
     }
     Rectangle { x: root.ox + root.size * 0.22; y: root.oy + root.size * 0.46; width: root.size * 0.56; height: 1.5px; background: PanelTheme.text; }
     Rectangle { x: root.ox + root.size * 0.22; y: root.oy + root.size * 0.68; width: root.size * 0.56; height: 1.5px; background: PanelTheme.text; }
+    // Left click: the list of copied text. Right click: the module's menu.
     TouchArea {
         pointer-event(event) => {
-            if (event.kind == PointerEventKind.up && (event.button == PointerEventButton.left || event.button == PointerEventButton.right)) {
-                ClipboardState.open();
+            if (event.kind == PointerEventKind.up) {
+                if (event.button == PointerEventButton.right) {
+                    ClipboardState.context();
+                } else if (event.button == PointerEventButton.left) {
+                    ClipboardState.open();
+                }
             }
         }
     }
@@ -5108,7 +5299,17 @@ component StopwatchModule inherits Rectangle {
             horizontal-alignment: center; vertical-alignment: center; overflow: elide;
         }
     }
-    TouchArea { clicked => { StopwatchState.open(); } }
+    TouchArea {
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.up) {
+                if (event.button == PointerEventButton.right) {
+                    StopwatchState.context();
+                } else if (event.button == PointerEventButton.left) {
+                    StopwatchState.open();
+                }
+            }
+        }
+    }
 }
 
 // A small framed picture: a sun and two mountains.

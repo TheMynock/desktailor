@@ -272,4 +272,35 @@ impl Module for WeatherModule {
             show(ui);
         }
     }
+
+    fn pointer(&mut self, x: i32, y: i32) {
+        super::tip_in_slot(self.offset.get(), self.length.get(), x, y, || {
+            let s = store();
+            match &s.report {
+                Some(r) => {
+                    let city = if s.city.trim().is_empty() {
+                        r.place.clone()
+                    } else {
+                        s.city.clone()
+                    };
+                    let mut text = format!("Weather\n{city}: {}", r.temp_text());
+                    let alerts = r.alerts.len();
+                    if alerts > 0 {
+                        text.push_str(&format!(
+                            "\n{alerts} active severe weather alert{}",
+                            if alerts == 1 { "" } else { "s" }
+                        ));
+                    }
+                    text
+                }
+                None => {
+                    if s.city.trim().is_empty() {
+                        "Weather\nSet a city in settings".to_string()
+                    } else {
+                        format!("Weather\n{}", s.city)
+                    }
+                }
+            }
+        });
+    }
 }

@@ -1,7 +1,7 @@
 //! Keyboard layout: a short label (EN, DE, ...) and a click to switch to the
 //! next installed layout of the foreground window.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -21,6 +21,8 @@ const WM_INPUTLANGCHANGEREQUEST: u32 = 0x0050;
 pub struct KeyboardModule {
     timer: Timer,
     last: Rc<RefCell<String>>,
+    offset: Rc<Cell<i32>>,
+    length: Rc<Cell<i32>>,
 }
 
 impl KeyboardModule {
@@ -28,6 +30,8 @@ impl KeyboardModule {
         KeyboardModule {
             timer: Timer::default(),
             last: Rc::new(RefCell::new(String::from("?"))),
+            offset: Rc::new(Cell::new(0)),
+            length: Rc::new(Cell::new(0)),
         }
     }
 }
@@ -128,8 +132,15 @@ impl Module for KeyboardModule {
         Some(crate::layout::Size::Fixed(46 * _dpi / 96))
     }
 
+    fn set_slot(&mut self, offset: i32, length: i32) {
+        self.offset.set(offset);
+        self.length.set(length);
+    }
+
     fn start(&mut self, ui: &PanelWindow) {
         ui.global::<KeyboardState>().on_next(switch_next);
+        ui.global::<KeyboardState>()
+            .on_context(|| crate::menu::show_module("keyboard"));
         push(ui, &self.last);
         let weak = ui.as_weak();
         let last = self.last.clone();
@@ -139,5 +150,11 @@ impl Module for KeyboardModule {
                     push(&ui, &last);
                 }
             });
+    }
+
+    fn pointer(&mut self, x: i32, y: i32) {
+        super::tip_in_slot(self.offset.get(), self.length.get(), x, y, || {
+            format!("Keyboard layout\n{}\nClick to switch", self.last.borrow())
+        });
     }
 }

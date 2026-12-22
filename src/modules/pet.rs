@@ -243,6 +243,8 @@ pub struct PetModule {
     seen: Cell<Option<Instant>>,
     /// The kind code on the bar now.
     kind: i32,
+    offset: Rc<Cell<i32>>,
+    length: Rc<Cell<i32>>,
 }
 
 impl PetModule {
@@ -258,6 +260,8 @@ impl PetModule {
             }),
             seen: Cell::new(None),
             kind: 0,
+            offset: Rc::new(Cell::new(0)),
+            length: Rc::new(Cell::new(0)),
         }
     }
 }
@@ -271,6 +275,18 @@ impl Default for PetModule {
 impl Module for PetModule {
     fn kind(&self) -> &'static str {
         "pet"
+    }
+
+    fn set_slot(&mut self, offset: i32, length: i32) {
+        self.offset.set(offset);
+        self.length.set(length);
+    }
+
+    fn pointer(&mut self, x: i32, y: i32) {
+        super::tip_in_slot(self.offset.get(), self.length.get(), x, y, || {
+            let cfg = crate::config::file_config();
+            format!("{}\n{} · {}", cfg.pet.name, cfg.pet.kind.label(), mood())
+        });
     }
 
     fn start(&mut self, ui: &PanelWindow) {

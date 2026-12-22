@@ -4,9 +4,9 @@
 //! weather reader) can copy this shape: the command runs on a thread, so the
 //! bar never waits, and `poll` takes the answer when it is ready.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::os::windows::process::CommandExt;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
@@ -31,6 +31,20 @@ struct State {
     line: String,
 }
 
+thread_local! {
+    /// The command of the bar's module, so its menu can run it again.
+    static CURRENT: RefCell<Option<Weak<RefCell<State>>>> = const { RefCell::new(None) };
+}
+
+/// Run the command again now, from the module's menu.
+pub fn run_now() {
+    CURRENT.with(|c| {
+        if let Some(state) = c.borrow().as_ref().and_then(Weak::upgrade) {
+            run(&state);
+        }
+    });
+}
+
 pub struct CommandModule {
     state: Rc<RefCell<State>>,
     /// Runs the command again, on the interval the config gives.
@@ -39,6 +53,8 @@ pub struct CommandModule {
     weak: Option<slint::Weak<PanelWindow>>,
     /// The text on the bar now, so an unchanged text is not pushed again.
     shown: String,
+    offset: Rc<Cell<i32>>,
+    length: Rc<Cell<i32>>,
 }
 
 impl CommandModule {
@@ -52,6 +68,8 @@ impl CommandModule {
             timer: Timer::default(),
             weak: None,
             shown: String::new(),
+            offset: Rc::new(Cell::new(0)),
+            length: Rc::new(Cell::new(0)),
         }
     }
 
@@ -97,16 +115,40 @@ impl Module for CommandModule {
 
     fn start(&mut self, ui: &PanelWindow) {
         self.weak = Some(ui.as_weak());
+        CURRENT.with(|c| *c.borrow_mut() = Some(Rc::downgrade(&self.state)));
         let state = self.state.clone();
         ui.global::<CommandState>().on_run(move || {
             run(&state);
         });
+        ui.global::<CommandState>()
+            .on_context(|| crate::menu::show_module("command"));
         // Show the label, or the hint, before the first answer arrives.
         let text = display(&self.state.borrow());
         self.shown = text.clone();
         ui.global::<CommandState>().set_text(text.into());
         run(&self.state);
         self.restart();
+    }
+
+    fn set_slot(&mut self, offset: i32, length: i32) {
+        self.offset.set(offset);
+        self.length.set(length);
+    }
+
+    fn pointer(&mut self, x: i32, y: i32) {
+        super::tip_in_slot(self.offset.get(), self.length.get(), x, y, || {
+            let st = self.state.borrow();
+            let label = st.cfg.label.trim();
+            let command = st.cfg.command.trim();
+            let name = if label.is_empty() { "Command" } else { label };
+            if command.is_empty() {
+                format!("{name}\nNo command set")
+            } else if st.line.is_empty() {
+                format!("{name}\n{command}")
+            } else {
+                format!("{name}\n{command}\n{}", st.line)
+            }
+        });
     }
 
     fn poll(&mut self, ui: &PanelWindow) {

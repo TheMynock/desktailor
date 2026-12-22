@@ -65,14 +65,29 @@ enum Action {
     ClipboardPin(String),
     ClipboardUnpin(String),
     ClipboardRemove(String),
-    /// Clipboard manager: turn recording on or off.
+    /// Clipboard manager: turn recording on or off, and keep its list menu
+    /// open for the next item.
     ClipboardPause,
+    /// Clipboard manager: turn recording on or off, and close the menu.
+    ClipboardPauseOnly,
     /// Virtual pet: pet, feed or play with it.
     PetPet,
     PetFeed,
     PetPlay,
     /// Open the settings window on the virtual pet page.
     PetSettings,
+    /// Open the settings window on the page of any module.
+    ModuleSettings(String),
+    /// Command module: run its command again now.
+    CommandRun,
+    /// Media module: the player controls.
+    MediaPrev,
+    MediaToggle,
+    MediaNext,
+    MediaPlaylist,
+    /// Volume module: mute or unmute, and open the Windows mixer.
+    VolumeMute,
+    VolumeMixer,
 }
 
 /// The button the menu belongs to.
@@ -322,11 +337,156 @@ fn run(action: Action) {
             crate::modules::clipboard::toggle_paused();
             refresh_clipboard();
         }
+        Action::ClipboardPauseOnly => {
+            crate::modules::clipboard::toggle_paused();
+        }
         Action::PetPet => crate::modules::pet::interact(crate::modules::pet::PetAction::Pet),
         Action::PetFeed => crate::modules::pet::interact(crate::modules::pet::PetAction::Feed),
         Action::PetPlay => crate::modules::pet::interact(crate::modules::pet::PetAction::Play),
         Action::PetSettings => crate::popup::show_module_page("pet"),
+        Action::ModuleSettings(kind) => crate::popup::show_module_page(&kind),
+        Action::CommandRun => crate::modules::command::run_now(),
+        Action::MediaPrev => {
+            crate::player::prev();
+            crate::host::request_pump();
+        }
+        Action::MediaToggle => {
+            crate::player::toggle();
+            crate::host::request_pump();
+        }
+        Action::MediaNext => {
+            crate::player::next();
+            crate::host::request_pump();
+        }
+        Action::MediaPlaylist => crate::modules::media::show_playlist(),
+        Action::VolumeMute => {
+            let muted = crate::volume::muted().unwrap_or(false);
+            crate::volume::set_muted(!muted);
+            crate::host::request_pump();
+        }
+        Action::VolumeMixer => crate::modules::volume::mixer(),
     }
+}
+
+/// Add one action row of a module menu.
+fn action_row(
+    entries: &mut Vec<MenuEntry>,
+    actions: &mut Vec<Option<Action>>,
+    label: &str,
+    action: Action,
+) {
+    entries.push(MenuEntry {
+        label: label.into(),
+        kind: 0,
+    });
+    actions.push(Some(action));
+}
+
+/// Add a separator row to a menu.
+fn separator(entries: &mut Vec<MenuEntry>, actions: &mut Vec<Option<Action>>) {
+    entries.push(MenuEntry {
+        label: "".into(),
+        kind: 2,
+    });
+    actions.push(None);
+}
+
+/// Show the shared menu of a module at the cursor: its name, the actions that
+/// fit it, then its settings page. Command has no page, so its menu only runs
+/// it again.
+pub fn show_module(kind: &str) {
+    let title = crate::modules::title(kind).unwrap_or(kind);
+    let mut entries = vec![
+        MenuEntry {
+            label: title.into(),
+            kind: 1,
+        },
+        MenuEntry {
+            label: "".into(),
+            kind: 2,
+        },
+    ];
+    let mut actions: Vec<Option<Action>> = vec![None, None];
+    match kind {
+        "media" => {
+            let playing = crate::player::view().playing;
+            action_row(
+                &mut entries,
+                &mut actions,
+                "Previous track",
+                Action::MediaPrev,
+            );
+            action_row(
+                &mut entries,
+                &mut actions,
+                if playing { "Pause" } else { "Play" },
+                Action::MediaToggle,
+            );
+            action_row(&mut entries, &mut actions, "Next track", Action::MediaNext);
+            action_row(
+                &mut entries,
+                &mut actions,
+                "Open playlist",
+                Action::MediaPlaylist,
+            );
+            separator(&mut entries, &mut actions);
+        }
+        "volume" => {
+            let muted = crate::volume::muted().unwrap_or(false);
+            action_row(
+                &mut entries,
+                &mut actions,
+                if muted { "Unmute" } else { "Mute" },
+                Action::VolumeMute,
+            );
+            action_row(
+                &mut entries,
+                &mut actions,
+                "Open volume mixer",
+                Action::VolumeMixer,
+            );
+            separator(&mut entries, &mut actions);
+        }
+        "clipboard" => {
+            let paused = crate::modules::clipboard::paused();
+            action_row(
+                &mut entries,
+                &mut actions,
+                if paused {
+                    "Resume recording"
+                } else {
+                    "Pause recording"
+                },
+                Action::ClipboardPauseOnly,
+            );
+            separator(&mut entries, &mut actions);
+        }
+        "command" => {
+            action_row(
+                &mut entries,
+                &mut actions,
+                "Run command now",
+                Action::CommandRun,
+            );
+        }
+        _ => {}
+    }
+    if kind != "command" {
+        action_row(
+            &mut entries,
+            &mut actions,
+            &format!("{title} settings..."),
+            Action::ModuleSettings(kind.to_string()),
+        );
+    }
+    MENU_BAR.with(|b| b.set(crate::active_bar()));
+    let scale = dpi() as f32 / 96.0;
+    let width = (WIDTH_LOGICAL as f32 * scale) as i32;
+    let height = ((entries.len() as i32 * ROW_LOGICAL + PAD_LOGICAL) as f32 * scale) as i32;
+    ACTIONS.with(|a| *a.borrow_mut() = actions);
+    ALT_ACTIONS.with(|a| a.borrow_mut().clear());
+    REMOVE_ACTIONS.with(|a| a.borrow_mut().clear());
+    crate::popup::show_menu(entries, width, height);
 }
 
 /// The rows of the clipboard menu, the action lists and its size.
@@ -424,6 +584,20 @@ fn clipboard_menu() -> ClipboardMenu {
             remove.push(Some(Action::ClipboardRemove(text)));
         }
     }
+    entries.push(MenuEntry {
+        label: "".into(),
+        kind: 2,
+    });
+    entries.push(MenuEntry {
+        label: "Clipboard settings...".into(),
+        kind: 0,
+    });
+    actions.push(None);
+    actions.push(Some(Action::ModuleSettings("clipboard".into())));
+    alt.push(None);
+    alt.push(None);
+    remove.push(None);
+    remove.push(None);
     let scale = dpi() as f32 / 96.0;
     let width = (WIDTH_LOGICAL as f32 * scale) as i32;
     let height = ((entries.len() as i32 * ROW_LOGICAL + PAD_LOGICAL) as f32 * scale) as i32;
@@ -615,12 +789,22 @@ pub fn show_recycle() {
             label: "Empty".into(),
             kind: 0,
         },
+        MenuEntry {
+            label: "".into(),
+            kind: 2,
+        },
+        MenuEntry {
+            label: "Recycle bin settings...".into(),
+            kind: 0,
+        },
     ];
     let actions = vec![
         None,
         None,
         Some(Action::RecycleOpen),
         Some(Action::RecycleEmpty),
+        None,
+        Some(Action::ModuleSettings("recycle".into())),
     ];
     MENU_BAR.with(|b| b.set(crate::active_bar()));
 

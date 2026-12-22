@@ -29,6 +29,8 @@ pub struct ClockModule {
     /// Where the module sits on the bar, for the calendar panel.
     offset: Rc<Cell<i32>>,
     length: Rc<Cell<i32>>,
+    /// The time and date, for the tooltip.
+    tip: Rc<RefCell<String>>,
 }
 
 impl ClockModule {
@@ -40,6 +42,7 @@ impl ClockModule {
             given: Rc::new(Cell::new(0)),
             offset: Rc::new(Cell::new(0)),
             length: Rc::new(Cell::new(48)),
+            tip: Rc::new(RefCell::new(String::new())),
         }
     }
 }
@@ -108,20 +111,23 @@ impl Module for ClockModule {
                 crate::popup::open_calendar(offset.get(), length.get());
             }
         });
+        ui.global::<ClockState>()
+            .on_context(|| crate::menu::show_module("clock"));
         // What the marks were read for: today's date and the reminders revision.
         let seen = Rc::new(Cell::new((0i32, 0u32, 0u32, u64::MAX)));
         let marks = Rc::new(Cell::new((false, false)));
         let fired = Rc::new(RefCell::new(Vec::<String>::new()));
         refresh_marks(&seen, &marks);
-        update(ui, format.get(), marks.get());
+        update(ui, format.get(), marks.get(), &self.tip);
         let weak = ui.as_weak();
+        let tip = self.tip.clone();
         // Setting an unchanged property doesn't trigger a repaint, so polling
         // twice a second costs essentially nothing while the minute is stable.
         self.timer
             .start(TimerMode::Repeated, Duration::from_millis(500), move || {
                 if let Some(ui) = weak.upgrade() {
                     refresh_marks(&seen, &marks);
-                    update(&ui, format.get(), marks.get());
+                    update(&ui, format.get(), marks.get(), &tip);
                 }
                 check_alarms(&fired);
             });
@@ -130,6 +136,12 @@ impl Module for ClockModule {
     fn set_slot(&mut self, offset: i32, length: i32) {
         self.offset.set(offset);
         self.length.set(length);
+    }
+
+    fn pointer(&mut self, x: i32, y: i32) {
+        super::tip_in_slot(self.offset.get(), self.length.get(), x, y, || {
+            self.tip.borrow().clone()
+        });
     }
 }
 
@@ -184,7 +196,7 @@ fn refresh_marks(seen: &Rc<Cell<(i32, u32, u32, u64)>>, marks: &Rc<Cell<(bool, b
     ));
 }
 
-fn update(ui: &PanelWindow, format: ClockFormat, marks: (bool, bool)) {
+fn update(ui: &PanelWindow, format: ClockFormat, marks: (bool, bool), tip: &Rc<RefCell<String>>) {
     let t = unsafe { GetLocalTime() };
     let day = DAYS[(t.wDayOfWeek as usize).min(6)];
     let month = MONTHS[(t.wMonth as usize).clamp(1, 12) - 1];
@@ -200,12 +212,20 @@ fn update(ui: &PanelWindow, format: ClockFormat, marks: (bool, bool)) {
         let ampm = if t.wHour < 12 { "am" } else { "pm" };
         (hour12.to_string(), ampm.to_string())
     };
+    let minutes = format!("{:02}", t.wMinute);
+    let date = format!("{day} {} {month}", t.wDay);
+    let time = if ampm.is_empty() {
+        format!("{hours}:{minutes}")
+    } else {
+        format!("{hours}:{minutes} {ampm}")
+    };
+    *tip.borrow_mut() = format!("{time}\n{date}");
 
     let state = ui.global::<ClockState>();
     state.set_hours(hours.into());
-    state.set_minutes(format!("{:02}", t.wMinute).into());
+    state.set_minutes(minutes.into());
     state.set_ampm(ampm.into());
-    state.set_date(format!("{day} {} {month}", t.wDay).into());
+    state.set_date(date.into());
     if state.get_reminder_mark() != marks.0 {
         state.set_reminder_mark(marks.0);
     }

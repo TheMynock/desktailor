@@ -116,6 +116,8 @@ pub struct MonitorModule {
     timer: Timer,
     /// True while this module holds a share of the shared sampler.
     sampler: bool,
+    /// The summary the tooltip shows, updated with each reading.
+    tip: Rc<RefCell<String>>,
 }
 
 impl MonitorModule {
@@ -129,6 +131,7 @@ impl MonitorModule {
             bar: 0,
             timer: Timer::default(),
             sampler: false,
+            tip: Rc::new(RefCell::new(String::new())),
         }
     }
 }
@@ -160,7 +163,29 @@ fn sync_open(ui: &PanelWindow, open: bool) {
 }
 
 /// Put the snapshot on the bar and keep the open panel in step.
-fn show(ui: &PanelWindow, parts: Parts, snapshot: &Snapshot, mode: BarMode, history: &History) {
+fn show(
+    ui: &PanelWindow,
+    parts: Parts,
+    snapshot: &Snapshot,
+    mode: BarMode,
+    history: &History,
+    tip: &Rc<RefCell<String>>,
+) {
+    let mut lines: Vec<String> = Vec::new();
+    if parts.cpu {
+        if let Some(cpu) = snapshot.cpu {
+            lines.push(format!("CPU {:.0}%", cpu));
+        }
+    }
+    if parts.memory && snapshot.mem_total > 0 {
+        let pct = snapshot.mem_used as f32 / snapshot.mem_total as f32 * 100.0;
+        lines.push(format!("Memory {:.0}%", pct));
+    }
+    *tip.borrow_mut() = if lines.is_empty() {
+        "System monitor\nClick for details".to_string()
+    } else {
+        format!("System monitor\n{}\nClick for details", lines.join(" · "))
+    };
     let g = ui.global::<MonitorState>();
     let cells: Vec<MonitorCell> = monitor::bar_cells(parts, snapshot, mode)
         .into_iter()
@@ -239,6 +264,8 @@ impl Module for MonitorModule {
                 dpi(),
             );
         });
+        ui.global::<MonitorState>()
+            .on_context(|| crate::menu::show_module("monitor"));
 
         let snapshot = monitor::sample();
         self.history.borrow_mut().push(&snapshot);
@@ -248,12 +275,14 @@ impl Module for MonitorModule {
             &snapshot,
             self.mode.get(),
             &self.history.borrow(),
+            &self.tip,
         );
 
         let weak = ui.as_weak();
         let parts = self.parts.clone();
         let mode = self.mode.clone();
         let history = self.history.clone();
+        let tip = self.tip.clone();
         self.timer
             .start(TimerMode::Repeated, Duration::from_secs(1), move || {
                 let Some(ui) = weak.upgrade() else {
@@ -264,7 +293,14 @@ impl Module for MonitorModule {
                 crate::with_bar(bar, || {
                     let snapshot = monitor::sample();
                     history.borrow_mut().push(&snapshot);
-                    show(&ui, parts.get(), &snapshot, mode.get(), &history.borrow());
+                    show(
+                        &ui,
+                        parts.get(),
+                        &snapshot,
+                        mode.get(),
+                        &history.borrow(),
+                        &tip,
+                    );
                     if crate::popup::monitor_open() {
                         crate::popup::set_monitor(bar, parts.get(), &snapshot);
                     }
@@ -275,5 +311,11 @@ impl Module for MonitorModule {
     fn poll(&mut self, ui: &PanelWindow) {
         // The panel closes itself when the pointer leaves: clear the lit state.
         sync_open(ui, crate::popup::monitor_open());
+    }
+
+    fn pointer(&mut self, x: i32, y: i32) {
+        super::tip_in_slot(self.offset.get(), self.length.get(), x, y, || {
+            self.tip.borrow().clone()
+        });
     }
 }

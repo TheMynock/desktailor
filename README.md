@@ -15,6 +15,8 @@ that file for you.
 - Modules for the clock, tasks, launcher, search, tray icons, volume, weather,
   virtual pet, system monitor, virtual desktops, notes, clipboard manager,
   stopwatch and calendar.
+- Tooltips on the modules, and a right-click menu on each module with its own
+  settings page and quick actions.
 - A built-in music player with its own playlist window. It plays MP3, FLAC,
   WAV, OGG, Opus and M4A files, and reads `.m3u`, `.m3u8` and `.pls` playlists.
 - Title bar skins that repaint the frames of other programs, for 64-bit and

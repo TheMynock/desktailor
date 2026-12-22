@@ -18,7 +18,7 @@
 mod calendar;
 pub mod clipboard;
 mod clock;
-mod command;
+pub mod command;
 mod desktops;
 mod icons;
 mod keyboard;
@@ -34,7 +34,7 @@ mod system;
 mod tasks;
 pub mod title;
 pub mod tray;
-mod volume;
+pub mod volume;
 pub mod wallpaper;
 pub mod weather;
 
@@ -220,6 +220,84 @@ pub const MODULES: &[ModuleInfo] = &[
 /// The settings name of a module, or None for a module the table does not know.
 pub fn title(kind: &str) -> Option<&'static str> {
     MODULES.iter().find(|m| m.kind == kind).map(|m| m.title)
+}
+
+/// Show the tooltip of a module when the pointer is over its slot. `offset`
+/// and `length` are the module's place along the bar in device pixels. Call
+/// it from `Module::pointer`; `text` runs only when the pointer is inside.
+pub fn tip_in_slot(offset: i32, length: i32, x: i32, y: i32, text: impl FnOnce() -> String) {
+    tip_in_part(offset, length, x, y, None, text);
+}
+
+/// Like `tip_in_slot`, but for one part of the module, such as one button of
+/// the system module. `part` is the part's rectangle inside the slot in
+/// logical pixels: left, top, width, height. Nothing shows while that part is
+/// not under the pointer.
+pub fn tip_in_part(
+    offset: i32,
+    length: i32,
+    x: i32,
+    y: i32,
+    part: Option<(f32, f32, f32, f32)>,
+    text: impl FnOnce() -> String,
+) {
+    if length <= 0 {
+        return;
+    }
+    let cfg = crate::current_bar();
+    let horizontal = cfg.panel.edge.is_horizontal();
+    let along = if horizontal { x } else { y };
+    if along < offset || along >= offset + length {
+        return;
+    }
+    let dpi =
+        unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(crate::host::panel_hwnd()) } as i32;
+    let scale = dpi.max(96) as f32 / 96.0;
+    let inset = if cfg.panel.classic { 1.0 } else { 4.0 };
+    let thick = (cfg.panel.thickness as f32 - 2.0 * inset).max(0.0);
+    let slot_w = if horizontal {
+        length as f32 / scale
+    } else {
+        thick
+    };
+    let slot_h = if horizontal {
+        thick
+    } else {
+        length as f32 / scale
+    };
+    if let Some((lx, ly, lw, lh)) = part {
+        let local_x = if horizontal {
+            (x - offset) as f32 / scale
+        } else {
+            x as f32 / scale - inset
+        };
+        let local_y = if horizontal {
+            y as f32 / scale - inset
+        } else {
+            (y - offset) as f32 / scale
+        };
+        if local_x < lx || local_y < ly || local_x >= lx + lw || local_y >= ly + lh {
+            return;
+        }
+    }
+    let text = text();
+    if text.is_empty() {
+        return;
+    }
+    let (lx, ly, lw, lh) = part.unwrap_or((0.0, 0.0, slot_w, slot_h));
+    let (px, py) = if horizontal {
+        (offset as f32 / scale + lx, inset + ly)
+    } else {
+        (inset + lx, offset as f32 / scale + ly)
+    };
+    let (sx, sy) = crate::host::to_screen((px * scale).round() as i32, (py * scale).round() as i32);
+    let item = crate::tooltip::Item {
+        x: sx,
+        y: sy,
+        width: (lw * scale).round() as i32,
+        height: (lh * scale).round() as i32,
+    };
+    crate::tooltip::show(&text, item);
 }
 
 /// The size a module gets when it is added to a bar.

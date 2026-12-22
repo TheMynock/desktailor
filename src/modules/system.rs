@@ -9,7 +9,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use slint::ComponentHandle;
-use windows::Win32::UI::HiDpi::GetDpiForSystem;
+use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 
 use super::Module;
 use crate::layout::Size;
@@ -98,6 +98,69 @@ impl Module for SystemModule {
             let dpi = dpi();
             let anchor = bell_offset.get() + 2 * dpi / 96;
             crate::popup::show_notifications(anchor, dpi);
+        });
+    }
+
+    fn pointer(&mut self, x: i32, y: i32) {
+        let offset = self.offset.get();
+        let length = self.length.get();
+        if length <= 0 {
+            return;
+        }
+        let cfg = crate::current_bar();
+        let horizontal = cfg.panel.edge.is_horizontal();
+        let bell = self.bell.get();
+        let dpi = unsafe { GetDpiForWindow(crate::host::panel_hwnd()) } as i32;
+        let scale = dpi.max(96) as f32 / 96.0;
+        let inset = if cfg.panel.classic { 1.0 } else { 4.0 };
+        let thick = (cfg.panel.thickness as f32 - 2.0 * inset).max(0.0);
+        let slot_w = if horizontal {
+            length as f32 / scale
+        } else {
+            thick
+        };
+        let slot_h = if horizontal {
+            thick
+        } else {
+            length as f32 / scale
+        };
+        // The places of the two buttons, as SystemModule draws them in
+        // panel.slint: the bell first, the gear at the end.
+        let icon = 24.0_f32;
+        let bell_rect = if horizontal {
+            (2.0, (slot_h - icon) / 2.0, icon, icon)
+        } else {
+            ((slot_w - icon) / 2.0, 2.0, icon, icon)
+        };
+        let gear_x = if horizontal {
+            if bell {
+                slot_w - 26.0
+            } else {
+                (slot_w - icon) / 2.0
+            }
+        } else {
+            (slot_w - icon) / 2.0
+        };
+        let gear_y = if horizontal {
+            (slot_h - icon) / 2.0
+        } else if bell {
+            slot_h - 26.0
+        } else {
+            (slot_h - icon) / 2.0
+        };
+        let gear_rect = (gear_x, gear_y, icon, icon);
+        if bell {
+            super::tip_in_part(offset, length, x, y, Some(bell_rect), || {
+                let count = crate::notices::count();
+                if count == 1 {
+                    "Notifications\n1 notification".to_string()
+                } else {
+                    format!("Notifications\n{count} notifications")
+                }
+            });
+        }
+        super::tip_in_part(offset, length, x, y, Some(gear_rect), || {
+            "Settings\nRight click: system menu".to_string()
         });
     }
 

@@ -72,6 +72,8 @@ impl Module for CalendarModule {
                 crate::popup::open_calendar(offset.get(), length.get());
             }
         });
+        ui.global::<CalendarState>()
+            .on_context(|| crate::menu::show_module("calendar"));
         update(ui, &self.shown);
         let weak = ui.as_weak();
         let shown = self.shown.clone();
@@ -81,5 +83,18 @@ impl Module for CalendarModule {
                     update(&ui, &shown);
                 }
             });
+    }
+
+    fn pointer(&mut self, x: i32, y: i32) {
+        super::tip_in_slot(self.offset.get(), self.length.get(), x, y, || {
+            let label = self.shown.take();
+            let text = if label.is_empty() {
+                "Calendar\nClick to open the calendar".to_string()
+            } else {
+                format!("{label}\nClick to open the calendar")
+            };
+            self.shown.set(label);
+            text
+        });
     }
 }

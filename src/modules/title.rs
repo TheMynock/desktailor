@@ -81,6 +81,8 @@ impl Module for TitleModule {
 
     fn start(&mut self, ui: &PanelWindow) {
         self.listen();
+        ui.global::<TitleState>()
+            .on_context(|| crate::menu::show_module("title"));
         TITLE_DIRTY.store(true, Ordering::SeqCst);
         update(ui);
     }

@@ -289,6 +289,9 @@ struct AlertPanel {
 struct NotificationsPanel {
     surface: Surface,
     ui: NotificationsPopup,
+    /// The bar whose bell opened the panel. The panel stays beside that bell
+    /// when its rows change, also when another bar made the change.
+    bar: Cell<usize>,
     /// Checks in a row with the pointer away from the panel.
     outside: Cell<u8>,
     /// The bell on the bar. The pointer rests there just after opening.
@@ -722,6 +725,8 @@ pub fn init() {
             bar: Cell::new(0),
         }))
     });
+    // Connect the menu's click handlers once, for every module that opens one.
+    crate::menu::wire();
 
     let hwnd = match create_window(
         w!("OfficiumseraTrayWindow"),
@@ -1367,6 +1372,7 @@ pub fn init() {
         *slot.borrow_mut() = Some(Rc::new(NotificationsPanel {
             surface,
             ui,
+            bar: Cell::new(0),
             outside: Cell::new(0),
             keep: Cell::new(RECT::default()),
             anchor: Cell::new(0),
@@ -7741,7 +7747,7 @@ fn resize_notifications(n: &NotificationsPanel, rows: i32, stay: Option<RECT>) {
     let scale = dpi as f32 / 96.0;
     let w = (NOTIF_W as f32 * scale).round() as i32;
     let h = (notif_height(rows, n.expanded.get()) as f32 * scale).round() as i32;
-    let (x, y) = place(n.anchor.get(), w, h);
+    let (x, y) = crate::with_bar(n.bar.get(), || place(n.anchor.get(), w, h));
     n.surface.resize(w, h, n.surface.dpi());
     n.surface.show_at(x, y, w, h);
     if let Some(old) = stay {
@@ -7764,12 +7770,15 @@ pub fn show_notifications(anchor: i32, dpi: i32) {
     let Some(n) = current_notifications() else {
         return;
     };
+    let bar = crate::active_bar();
     close_panels(&[Panel::Notifications]);
     let dpi = dpi.max(96);
+    n.bar.set(bar);
     n.anchor.set(anchor);
     n.dpi.set(dpi);
     n.outside.set(0);
-    n.keep.set(keep_rect(anchor, 28, dpi));
+    n.keep
+        .set(crate::with_bar(bar, || keep_rect(anchor, 28, dpi)));
     n.stay.set(RECT::default());
     let rows = fill_notifications(&n);
     resize_notifications(&n, rows, None);

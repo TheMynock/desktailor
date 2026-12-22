@@ -1,7 +1,7 @@
 //! Media: previous, play/pause and next buttons for the bar's own music
 //! player, and the window of its playlist.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver};
@@ -16,6 +16,16 @@ use crate::ui::{MediaState, PanelWindow};
 
 /// The cover is kept small: the bar shows it at the height of the bar.
 const COVER_PX: u32 = 128;
+
+thread_local! {
+    /// Where the bar's media module starts, for the menu's playlist row.
+    static SLOT_OFFSET: Cell<i32> = const { Cell::new(0) };
+}
+
+/// Open the playlist beside the bar's media module, from its menu.
+pub fn show_playlist() {
+    crate::popup::open_playlist(SLOT_OFFSET.with(|o| o.get()));
+}
 
 struct State {
     /// The player's version when this module last read it.
@@ -94,11 +104,8 @@ impl Module for MediaModule {
             crate::host::request_pump();
         });
 
-        let state_playlist = self.state.clone();
-        g.on_playlist(move || {
-            let offset = state_playlist.borrow().slot_offset;
-            crate::popup::open_playlist(offset);
-        });
+        g.on_playlist(show_playlist);
+        g.on_context(|| crate::menu::show_module("media"));
 
         sync(ui, &self.state);
 
@@ -122,6 +129,8 @@ impl Module for MediaModule {
         let mut st = self.state.borrow_mut();
         st.slot_offset = offset;
         st.slot_length = length;
+        drop(st);
+        SLOT_OFFSET.with(|o| o.set(offset));
     }
 
     fn pointer(&mut self, x: i32, y: i32) {

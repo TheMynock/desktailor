@@ -140,6 +140,7 @@ struct State {
     /// Where the bar put this module, in device pixels along its main axis.
     /// The popup opens next to it.
     slot_offset: i32,
+    slot_length: i32,
 }
 
 pub struct LauncherModule {
@@ -1235,8 +1236,20 @@ impl Module for LauncherModule {
         crate::host::request_pump();
     }
 
-    fn set_slot(&mut self, offset: i32, _length: i32) {
-        self.state.borrow_mut().slot_offset = offset;
+    fn set_slot(&mut self, offset: i32, length: i32) {
+        let mut st = self.state.borrow_mut();
+        st.slot_offset = offset;
+        st.slot_length = length;
+    }
+
+    fn pointer(&mut self, x: i32, y: i32) {
+        let (offset, length) = {
+            let st = self.state.borrow();
+            (st.slot_offset, st.slot_length)
+        };
+        super::tip_in_slot(offset, length, x, y, || {
+            "Open the launcher\nRight click: Start menu".to_string()
+        });
     }
 
     fn poll(&mut self, ui: &PanelWindow) {

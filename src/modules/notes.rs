@@ -77,10 +77,29 @@ impl Module for NotesModule {
                 crate::popup::open_notes(offset.get(), length.get());
             }
         });
+        ui.global::<NotesState>()
+            .on_context(|| crate::menu::show_module("notes"));
         update(ui, &self.shown);
     }
 
     fn poll(&mut self, ui: &PanelWindow) {
         update(ui, &self.shown);
+    }
+
+    fn pointer(&mut self, x: i32, y: i32) {
+        super::tip_in_slot(self.offset.get(), self.length.get(), x, y, || {
+            let text = crate::popup::notes_text();
+            let first = text
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("");
+            let shown: String = first.chars().take(60).collect();
+            if shown.is_empty() {
+                "Notes\nClick to open".to_string()
+            } else {
+                format!("Notes\n{shown}")
+            }
+        });
     }
 }

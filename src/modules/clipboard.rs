@@ -5,6 +5,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
+use std::rc::Rc;
 
 use slint::ComponentHandle;
 
@@ -577,11 +578,17 @@ pub fn unpin(text: &str) {
     });
 }
 
-pub struct ClipboardModule;
+pub struct ClipboardModule {
+    offset: Rc<Cell<i32>>,
+    length: Rc<Cell<i32>>,
+}
 
 impl ClipboardModule {
     pub fn new() -> Self {
-        ClipboardModule
+        ClipboardModule {
+            offset: Rc::new(Cell::new(0)),
+            length: Rc::new(Cell::new(0)),
+        }
     }
 }
 
@@ -594,13 +601,37 @@ impl Module for ClipboardModule {
         Some(crate::layout::Size::Fixed(40 * dpi / 96))
     }
 
+    fn set_slot(&mut self, offset: i32, length: i32) {
+        self.offset.set(offset);
+        self.length.set(length);
+    }
+
     fn start(&mut self, ui: &PanelWindow) {
         let _ = listener();
         crate::menu::wire();
         let state = ui.global::<ClipboardState>();
         state.set_paused(paused());
         state.on_open(crate::menu::show_clipboard);
+        state.on_context(|| crate::menu::show_module("clipboard"));
         PANELS.with(|panels| panels.borrow_mut().push(ui.as_weak()));
+    }
+
+    fn pointer(&mut self, x: i32, y: i32) {
+        super::tip_in_slot(self.offset.get(), self.length.get(), x, y, || {
+            if paused() {
+                return "Clipboard (paused)\nClick to open".to_string();
+            }
+            let (pinned, recent) = items();
+            if pinned.is_empty() && recent.is_empty() {
+                "Clipboard\nNo copied text yet".to_string()
+            } else {
+                format!(
+                    "Clipboard\n{} pinned · {} recent",
+                    pinned.len(),
+                    recent.len()
+                )
+            }
+        });
     }
 }
 

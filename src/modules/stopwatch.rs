@@ -64,6 +64,8 @@ impl Module for StopwatchModule {
                 crate::popup::open_stopwatch(offset.get(), length.get());
             }
         });
+        ui.global::<StopwatchState>()
+            .on_context(|| crate::menu::show_module("stopwatch"));
         push(ui, &self.shown);
         let weak = ui.as_weak();
         let shown = self.shown.clone();
@@ -73,5 +75,16 @@ impl Module for StopwatchModule {
                     push(&ui, &shown);
                 }
             });
+    }
+
+    fn pointer(&mut self, x: i32, y: i32) {
+        super::tip_in_slot(self.offset.get(), self.length.get(), x, y, || {
+            let (label, running) = crate::popup::stopwatch_bar();
+            if running {
+                format!("Stopwatch (running)\n{label}")
+            } else {
+                format!("Stopwatch\n{label}")
+            }
+        });
     }
 }

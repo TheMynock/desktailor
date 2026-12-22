@@ -245,5 +245,7 @@ impl Module for ShowDesktopModule {
 
     fn start(&mut self, ui: &PanelWindow) {
         ui.global::<ShowDesktopState>().on_toggle(toggle_desktop);
+        ui.global::<ShowDesktopState>()
+            .on_context(|| crate::menu::show_module("showdesktop"));
     }
 }
