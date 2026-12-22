@@ -42,6 +42,17 @@ items = 8
 # How many items can be pinned (1 ... 5).
 pins = 5
 
+# The virtual pet belongs to the whole program: every pet module shows the
+# same pet. A bar's own `[bar.pet]` table sets only its frame and color.
+# Loading another layout keeps this table, so the pet keeps its kind and name.
+[pet]
+# The kind of pet: "cat", "dog", "robot", "bunny" or "fox". Each kind starts
+# with its own name: Mochi, Biscuit, Bolt, Clover or Maple.
+kind = "cat"
+# The pet's name, shown in its menu and on its settings page (24 letters at
+# most).
+name = "Mochi"
+
 # The weather belongs to the whole program: every weather module, on every bar,
 # shows the same place with the same units, and they read the weather together.
 # A bar's own `[bar.weather]` table sets only its frame and color. Loading
@@ -297,6 +308,14 @@ date = "below"
 # shows the same. `style` is "flat", "raised" or "sunken", and `background`
 # is the color of the cell.
 # [bar.weather]
+# style = "flat"
+
+# The virtual pet: a small cat, dog, robot, bunny or fox drawn on the bar. A
+# click pets it, and a right click opens its menu. The kind and the name are in
+# the shared [pet] table at the top of this file, so every pet module shows the
+# same pet. `style` is "flat", "raised" or "sunken", and `background` is the
+# color of the cell.
+# [bar.pet]
 # style = "flat"
 
 # The system monitor: CPU, memory, disk, network, GPU and battery. Each part

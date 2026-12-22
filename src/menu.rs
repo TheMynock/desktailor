@@ -67,6 +67,12 @@ enum Action {
     ClipboardRemove(String),
     /// Clipboard manager: turn recording on or off.
     ClipboardPause,
+    /// Virtual pet: pet, feed or play with it.
+    PetPet,
+    PetFeed,
+    PetPlay,
+    /// Open the settings window on the virtual pet page.
+    PetSettings,
 }
 
 /// The button the menu belongs to.
@@ -316,6 +322,10 @@ fn run(action: Action) {
             crate::modules::clipboard::toggle_paused();
             refresh_clipboard();
         }
+        Action::PetPet => crate::modules::pet::interact(crate::modules::pet::PetAction::Pet),
+        Action::PetFeed => crate::modules::pet::interact(crate::modules::pet::PetAction::Feed),
+        Action::PetPlay => crate::modules::pet::interact(crate::modules::pet::PetAction::Play),
+        Action::PetSettings => crate::popup::show_module_page("pet"),
     }
 }
 
@@ -614,6 +624,64 @@ pub fn show_recycle() {
     ];
     MENU_BAR.with(|b| b.set(crate::active_bar()));
 
+    let scale = dpi() as f32 / 96.0;
+    let width = (WIDTH_LOGICAL as f32 * scale) as i32;
+    let height = ((entries.len() as i32 * ROW_LOGICAL + PAD_LOGICAL) as f32 * scale) as i32;
+    ACTIONS.with(|a| *a.borrow_mut() = actions);
+    crate::popup::show_menu(entries, width, height);
+}
+
+/// Show the menu of the virtual pet at the cursor: its name, its mood and the
+/// three actions, then its settings page.
+pub fn show_pet() {
+    let name = crate::config::file_config().pet.name.clone();
+    let mood = crate::modules::pet::mood();
+    let message = crate::modules::pet::message();
+    let entries = vec![
+        MenuEntry {
+            label: name.into(),
+            kind: 1,
+        },
+        MenuEntry {
+            label: format!("{mood} · {message}").into(),
+            kind: 1,
+        },
+        MenuEntry {
+            label: "".into(),
+            kind: 2,
+        },
+        MenuEntry {
+            label: "Pet".into(),
+            kind: 0,
+        },
+        MenuEntry {
+            label: "Feed a treat".into(),
+            kind: 0,
+        },
+        MenuEntry {
+            label: "Play with a toy".into(),
+            kind: 0,
+        },
+        MenuEntry {
+            label: "".into(),
+            kind: 2,
+        },
+        MenuEntry {
+            label: "Pet settings...".into(),
+            kind: 0,
+        },
+    ];
+    let actions = vec![
+        None,
+        None,
+        None,
+        Some(Action::PetPet),
+        Some(Action::PetFeed),
+        Some(Action::PetPlay),
+        None,
+        Some(Action::PetSettings),
+    ];
+    MENU_BAR.with(|b| b.set(crate::active_bar()));
     let scale = dpi() as f32 / 96.0;
     let width = (WIDTH_LOGICAL as f32 * scale) as i32;
     let height = ((entries.len() as i32 * ROW_LOGICAL + PAD_LOGICAL) as f32 * scale) as i32;

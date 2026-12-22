@@ -26,6 +26,7 @@ pub mod launcher;
 pub mod media;
 mod monitor;
 mod notes;
+pub mod pet;
 pub mod recycle;
 mod showdesktop;
 mod stopwatch;
@@ -185,6 +186,12 @@ pub const MODULES: &[ModuleInfo] = &[
         in_settings: true,
     },
     ModuleInfo {
+        kind: "pet",
+        title: "Virtual pet",
+        size: "44",
+        in_settings: true,
+    },
+    ModuleInfo {
         kind: "stopwatch",
         title: "Stopwatch",
         size: "84",
@@ -236,6 +243,7 @@ pub fn create(kind: &str) -> Option<Box<dyn Module>> {
         "media" => Some(Box::new(media::MediaModule::new())),
         "monitor" => Some(Box::new(monitor::MonitorModule::new())),
         "notes" => Some(Box::new(notes::NotesModule::new())),
+        "pet" => Some(Box::new(pet::PetModule::new())),
         "recycle" => Some(Box::new(recycle::RecycleModule::new())),
         "showdesktop" => Some(Box::new(showdesktop::ShowDesktopModule::new())),
         "stopwatch" => Some(Box::new(stopwatch::StopwatchModule::new())),

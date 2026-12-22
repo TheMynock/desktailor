@@ -13,8 +13,8 @@ that file for you.
 
 - One or more bars on any screen edge, with a layout editor.
 - Modules for the clock, tasks, launcher, search, tray icons, volume, weather,
-  system monitor, virtual desktops, notes, clipboard manager, stopwatch and
-  calendar.
+  virtual pet, system monitor, virtual desktops, notes, clipboard manager,
+  stopwatch and calendar.
 - A built-in music player with its own playlist window. It plays MP3, FLAC,
   WAV, OGG, Opus and M4A files, and reads `.m3u`, `.m3u8` and `.pls` playlists.
 - Title bar skins that repaint the frames of other programs, for 64-bit and

@@ -931,6 +931,7 @@ pub fn init() {
     values.on_remove_layout(layout_file_remove);
     values.on_load_builtin(layout_builtin);
     values.on_set_weather_city(|text| weather_city(&text));
+    values.on_set_pet_name(|text| pet_name(&text));
     values.on_set_desktops_names(|text| desktops_names(&text));
     values.on_use_weather_location(use_saved_weather_location);
     values.on_forget_weather_location(forget_weather_location);
@@ -2200,6 +2201,15 @@ fn push_values() {
     g.set_media_background(tint(&cfg.media.background));
     g.set_clipboard_items(all.clipboard.items);
     g.set_clipboard_pins(all.clipboard.pins);
+    g.set_pet_kind(cfg.pet.kind.code());
+    g.set_pet_kinds(strings(
+        crate::config::PetKind::ALL
+            .iter()
+            .map(|kind| kind.label().to_string()),
+    ));
+    g.set_pet_name(cfg.pet.name.clone().into());
+    g.set_pet_style(cfg.pet.style.code());
+    g.set_pet_background(tint(&cfg.pet.background));
     g.set_showdesktop_background(tint(&cfg.showdesktop.background));
     g.set_desktops_names(cfg.desktops.names.join(", ").into());
     g.set_weather_city(cfg.weather.city.clone().into());
@@ -2675,6 +2685,26 @@ fn weather_city(text: &str) {
     let city = text.trim();
     let city = if city.is_empty() { "New York" } else { city };
     write_weather("city", &quoted(city));
+}
+
+/// The pet's name typed in the box. Enter saves it, and every pet module on
+/// every bar shows the same pet.
+fn pet_name(text: &str) {
+    let name: String = text
+        .trim()
+        .chars()
+        .take(crate::config::PET_NAME_MAX)
+        .collect();
+    let name = if name.is_empty() {
+        crate::config::file_config()
+            .pet
+            .kind
+            .default_name()
+            .to_string()
+    } else {
+        name
+    };
+    write_pet("name", &quoted(&name));
 }
 
 /// Use a saved place, from the settings page or the module's menu. Every
@@ -4375,6 +4405,17 @@ fn write_weather(key: &str, value: &str) {
     push_values();
 }
 
+/// Save one value of the shared pet settings, then show the values the file
+/// now holds. Every pet module follows.
+fn write_pet(key: &str, value: &str) {
+    let path = config_path();
+    if let Err(e) = crate::config::set_pet_value(&path, key, value) {
+        crate::warn!("settings: could not save the pet {key}: {e}");
+        return;
+    }
+    push_values();
+}
+
 /// Save one value of the shared clipboard settings, then show the values the
 /// file now holds. Every clipboard module follows.
 fn write_clipboard(key: &str, value: &str) {
@@ -4878,26 +4919,33 @@ fn choose_option(key: &str, value: i32) {
         write_weather("refresh", &minutes.to_string());
         return;
     }
-    if key == "tray.style"
-        || key == "system.style"
-        || key == "volume.style"
-        || key == "weather.style"
-        || key == "media.style"
-    {
-        let section = match key {
-            "tray.style" => "tray",
-            "system.style" => "system",
-            "weather.style" => "weather",
-            "media.style" => "media",
-            _ => "volume",
-        };
-        let word = match value {
-            1 => "\"raised\"",
-            2 => "\"sunken\"",
-            _ => "\"flat\"",
-        };
-        write_option(section, "style", word);
+    // The pet's kind is shared by every pet module. A new kind takes its own
+    // default name, unless the old name was the user's own.
+    if key == "pet.kind" {
+        let kind = crate::config::PetKind::from_choice(value);
+        let old = file_config().pet.clone();
+        let name = (old.name == old.kind.default_name()).then(|| kind.default_name().to_string());
+        let path = config_path();
+        if let Err(e) = crate::config::set_pet_kind(&path, kind, name.as_deref()) {
+            note(&format!("Could not save the pet kind: {e}"));
+        }
+        push_values();
         return;
+    }
+    // A module's frame. The task list has a frame of its own, below.
+    if let Some(section) = key.strip_suffix(".style") {
+        if matches!(
+            section,
+            "tray" | "system" | "volume" | "weather" | "pet" | "media"
+        ) {
+            let word = match value {
+                1 => "\"raised\"",
+                2 => "\"sunken\"",
+                _ => "\"flat\"",
+            };
+            write_option(section, "style", word);
+            return;
+        }
     }
     if key == "weather.units" {
         let word = if value == 0 {
@@ -5092,18 +5140,21 @@ fn pick_color(key: &str) {
         return;
     }
     let cfg = settings_bar_cfg(&file_config());
-    let current = match (section, field) {
-        ("panel", "background") => cfg.panel.background.clone(),
-        ("panel", "text_color") => cfg.panel.text_color.clone(),
-        ("launcher", "background") => cfg.launcher.background.clone(),
-        ("tasks", "background") => cfg.tasks.background.clone(),
-        ("tray", "background") => cfg.tray.background.clone(),
-        ("clock", "background") => cfg.clock.background.clone(),
-        ("system", "background") => cfg.system.background.clone(),
-        ("title", "background") => cfg.title.background.clone(),
-        ("media", "background") => cfg.media.background.clone(),
-        ("showdesktop", "background") => cfg.showdesktop.background.clone(),
-        _ => return,
+    let current = if section == "panel" {
+        match field {
+            "background" => cfg.panel.background.clone(),
+            "text_color" => cfg.panel.text_color.clone(),
+            _ => return,
+        }
+    } else if field == "background" {
+        // Every module with a color of its own is listed in one place on the
+        // bar config, so the picker and the bar agree on which ones have one.
+        match cfg.module_background(section) {
+            Some(text) => text.to_string(),
+            None => return,
+        }
+    } else {
+        return;
     };
     let Some(picked) = choose_color(s.surface.hwnd, &current) else {
         return;
@@ -5430,6 +5481,7 @@ fn module_options(kind: &str) -> &'static [&'static str] {
     match kind {
         "clock" => &["Face", "Box", "Date", "Background"],
         "clipboard" => &["Recent items", "Pinned items"],
+        "pet" => &["Kind", "Name", "Style", "Background"],
         "launcher" => &[
             "App rows",
             "Recent apps",
@@ -5504,6 +5556,7 @@ fn module_words(kind: &str) -> &'static str {
         "notes" => "notepad memo text",
         "stopwatch" => "timer countdown alarm",
         "clipboard" => "copy paste cut text history pin pinned",
+        "pet" => "virtual pet cat dog robot bunny fox companion mood feed play",
         "command" => "command script",
         "showdesktop" => "desktop minimize windows show corner",
         _ => "",
@@ -7077,12 +7130,23 @@ fn notes_path() -> std::path::PathBuf {
     crate::config::config_dir().join("notes.txt")
 }
 
+thread_local! {
+    /// The note text this program read or saved last. The bar button asks for
+    /// it on every wake-up, so it must not read the file each time.
+    static NOTE_TEXT: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
 /// The saved note text.
 pub fn notes_text() -> String {
-    std::fs::read_to_string(notes_path()).unwrap_or_default()
+    NOTE_TEXT.with(|slot| {
+        slot.borrow_mut()
+            .get_or_insert_with(|| std::fs::read_to_string(notes_path()).unwrap_or_default())
+            .clone()
+    })
 }
 
 fn save_notes(text: &str) {
+    NOTE_TEXT.with(|slot| *slot.borrow_mut() = Some(text.to_string()));
     let dir = crate::config::config_dir();
     let _ = std::fs::create_dir_all(&dir);
     if let Err(e) = std::fs::write(notes_path(), text) {

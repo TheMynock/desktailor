@@ -244,6 +244,12 @@ export global SettingsState {
     // The clipboard module: how many recent and pinned items the menu keeps.
     in property <int> clipboard-items: 8;
     in property <int> clipboard-pins: 5;
+    // The virtual pet: its kind, its shared name, its frame and its colour.
+    in property <int> pet-kind: 0;
+    in property <[string]> pet-kinds: [];
+    in-out property <string> pet-name: "";
+    in property <int> pet-style: 0;
+    in property <color> pet-background: transparent;
     // The virtual desktops module: names for the desktops, comma separated.
     in-out property <string> desktops-names: "";
     callback set-desktops-names(string);
@@ -312,6 +318,8 @@ export global SettingsState {
     callback use-weather-location(int);
     callback forget-weather-location(int);
     callback save-weather-location();
+    // The pet's name, saved when Enter is pressed in the box.
+    callback set-pet-name(string);
 
     // The tray page: every icon, and whether it is hidden.
     in property <[string]> tray-rows: [];
@@ -4331,6 +4339,19 @@ export component SettingsWindow inherits Window {
                 }
             }
             if SettingsState.module-kinds[SettingsState.page - 8] == "clock" : SettingRow {
+                label: "Date";
+                help: "Below puts the date on a second line. Beside puts it on the same line, with a small gap.";
+                help-id: 4022;
+                Pick {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    options: ["None", "Below", "Beside"];
+                    selected: SettingsState.clock-date;
+                    picked(v) => { SettingsState.choose("clock.date", v); }
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 8] == "clock" : SettingRow {
                 label: "Box";
                 help: "Sunken draws a pressed-in box behind the time, as the Windows 95 clock sat.";
                 help-id: 4021;
@@ -4344,16 +4365,14 @@ export component SettingsWindow inherits Window {
                 }
             }
             if SettingsState.module-kinds[SettingsState.page - 8] == "clock" : SettingRow {
-                label: "Date";
-                help: "Below puts the date on a second line. Beside puts it on the same line, with a small gap.";
-                help-id: 4022;
-                Pick {
+                label: "Background";
+                Swatch {
                     x: 150px;
                     y: 1px;
                     width: 250px;
-                    options: ["None", "Below", "Beside"];
-                    selected: SettingsState.clock-date;
-                    picked(v) => { SettingsState.choose("clock.date", v); }
+                    height: 26px;
+                    value: SettingsState.clock-background;
+                    key: "clock.background";
                 }
             }
 
@@ -4437,17 +4456,6 @@ export component SettingsWindow inherits Window {
                 }
             }
             if SettingsState.module-kinds[SettingsState.page - 8] == "launcher" : SettingRow {
-                label: "Background";
-                Swatch {
-                    x: 150px;
-                    y: 1px;
-                    width: 250px;
-                    height: 26px;
-                    value: SettingsState.launcher-background;
-                    key: "launcher.background";
-                }
-            }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "launcher" : SettingRow {
                 label: "Button";
                 help: "Raised puts a light and dark edge around the button.";
                 help-id: 4027;
@@ -4458,6 +4466,17 @@ export component SettingsWindow inherits Window {
                     options: ["Flat", "Raised"];
                     selected: SettingsState.launcher-raised;
                     picked(v) => { SettingsState.choose("launcher.raised", v); }
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 8] == "launcher" : SettingRow {
+                label: "Background";
+                Swatch {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    height: 26px;
+                    value: SettingsState.launcher-background;
+                    key: "launcher.background";
                 }
             }
 
@@ -4557,6 +4576,17 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("tray.style", v); }
                 }
             }
+            if SettingsState.module-kinds[SettingsState.page - 8] == "tray" : SettingRow {
+                label: "Background";
+                Swatch {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    height: 26px;
+                    value: SettingsState.tray-background;
+                    key: "tray.background";
+                }
+            }
             if SettingsState.module-kinds[SettingsState.page - 8] == "tray" : VerticalLayout {
                 spacing: 2px;
 
@@ -4625,6 +4655,17 @@ export component SettingsWindow inherits Window {
                     options: ["Flat", "Raised"];
                     selected: SettingsState.tasks-style;
                     picked(v) => { SettingsState.choose("tasks.style", v); }
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 8] == "tasks" : SettingRow {
+                label: "Background";
+                Swatch {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    height: 26px;
+                    value: SettingsState.tasks-background;
+                    key: "tasks.background";
                 }
             }
             if SettingsState.module-kinds[SettingsState.page - 8] == "tasks" : SettingRow {
@@ -4707,6 +4748,17 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("system.style", v); }
                 }
             }
+            if SettingsState.module-kinds[SettingsState.page - 8] == "system" : SettingRow {
+                label: "Background";
+                Swatch {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    height: 26px;
+                    value: SettingsState.system-background;
+                    key: "system.background";
+                }
+            }
             // Show Desktop: the picture of the button, in two rows of three so
             // every name is readable, and its own colour.
             if SettingsState.module-kinds[SettingsState.page - 8] == "showdesktop" : Rectangle {
@@ -4754,50 +4806,6 @@ export component SettingsWindow inherits Window {
             // Every module can have a colour of its own. The swatch opens
             // Windows' colour picker; the bar's colour shows through when the
             // module has none.
-            if SettingsState.module-kinds[SettingsState.page - 8] == "tasks" : SettingRow {
-                label: "Background";
-                Swatch {
-                    x: 150px;
-                    y: 1px;
-                    width: 250px;
-                    height: 26px;
-                    value: SettingsState.tasks-background;
-                    key: "tasks.background";
-                }
-            }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "tray" : SettingRow {
-                label: "Background";
-                Swatch {
-                    x: 150px;
-                    y: 1px;
-                    width: 250px;
-                    height: 26px;
-                    value: SettingsState.tray-background;
-                    key: "tray.background";
-                }
-            }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "clock" : SettingRow {
-                label: "Background";
-                Swatch {
-                    x: 150px;
-                    y: 1px;
-                    width: 250px;
-                    height: 26px;
-                    value: SettingsState.clock-background;
-                    key: "clock.background";
-                }
-            }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "system" : SettingRow {
-                label: "Background";
-                Swatch {
-                    x: 150px;
-                    y: 1px;
-                    width: 250px;
-                    height: 26px;
-                    value: SettingsState.system-background;
-                    key: "system.background";
-                }
-            }
             if SettingsState.module-kinds[SettingsState.page - 8] == "title" : SettingRow {
                 label: "Background";
                 Swatch {
@@ -5103,6 +5111,71 @@ export component SettingsWindow inherits Window {
                     height: 26px;
                     value: SettingsState.media-background;
                     key: "media.background";
+                }
+            }
+
+            // Virtual pet: its name, its frame and its colour.
+            // Virtual pet: what kind of pet it is. The shared `[pet]` table
+            // keeps it, so every bar shows the same pet.
+            if SettingsState.module-kinds[SettingsState.page - 8] == "pet" : SettingRow {
+                label: "Kind";
+                help: "Cat, dog, robot, bunny or fox. A new kind takes its own name, unless you gave the old pet a name of your own.";
+                help-id: 4052;
+                Pick {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    options: SettingsState.pet-kinds;
+                    selected: SettingsState.pet-kind;
+                    picked(v) => { SettingsState.choose("pet.kind", v); }
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 8] == "pet" : SettingRow {
+                label: "Name";
+                help: "The pet's name, shown in its menu and in its mood line. Press Enter to save it. Every pet module on every bar shows the same pet.";
+                help-id: 4053;
+                Rectangle {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    height: 26px;
+                    border-radius: 4px;
+                    background: PopupTheme.faint;
+
+                    TextInput {
+                        x: 8px;
+                        y: 4px;
+                        width: parent.width - 16px;
+                        height: 18px;
+                        text <=> SettingsState.pet-name;
+                        color: PopupTheme.text;
+                        font-size: 13px;
+                        single-line: true;
+                        // Enter saves, so the menu does not change on each letter.
+                        accepted() => { SettingsState.set-pet-name(self.text); }
+                    }
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 8] == "pet" : SettingRow {
+                label: "Style";
+                Pick {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    options: ["Flat", "Raised", "Sunken"];
+                    selected: SettingsState.pet-style;
+                    picked(v) => { SettingsState.choose("pet.style", v); }
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 8] == "pet" : SettingRow {
+                label: "Background";
+                Swatch {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    height: 26px;
+                    value: SettingsState.pet-background;
+                    key: "pet.background";
                 }
             }
 

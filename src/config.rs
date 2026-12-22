@@ -14,6 +14,9 @@ pub const THICKNESS_MAX: i32 = 120;
 /// The most places the weather module keeps saved. The module's right-click
 /// menu lists all of them, so the list stays short.
 pub const WEATHER_LOCATIONS_MAX: usize = 6;
+/// The most letters a pet's name may have. The settings box and `validate`
+/// share the limit.
+pub const PET_NAME_MAX: usize = 24;
 /// The clipboard manager keeps this many recent text items (3 to 10) and this
 /// many pinned items (1 to 5). `validate` and the settings window share the
 /// limits.
@@ -800,6 +803,121 @@ impl Default for WeatherCfg {
             background: String::new(),
         }
     }
+}
+
+/// The kind of virtual pet the bar shows. The numbers match ui/panel.slint:
+/// 0 cat, 1 dog, 2 robot, 3 bunny, 4 fox.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum PetKind {
+    #[default]
+    Cat,
+    Dog,
+    Robot,
+    Bunny,
+    Fox,
+}
+
+impl PetKind {
+    /// Every kind, in the order the settings page lists them.
+    pub const ALL: [PetKind; 5] = [
+        PetKind::Cat,
+        PetKind::Dog,
+        PetKind::Robot,
+        PetKind::Bunny,
+        PetKind::Fox,
+    ];
+
+    /// The word the config file uses.
+    pub fn word(self) -> &'static str {
+        match self {
+            PetKind::Cat => "cat",
+            PetKind::Dog => "dog",
+            PetKind::Robot => "robot",
+            PetKind::Bunny => "bunny",
+            PetKind::Fox => "fox",
+        }
+    }
+
+    /// The name the settings page shows for this kind.
+    pub fn label(self) -> &'static str {
+        match self {
+            PetKind::Cat => "Cat",
+            PetKind::Dog => "Dog",
+            PetKind::Robot => "Robot",
+            PetKind::Bunny => "Bunny",
+            PetKind::Fox => "Fox",
+        }
+    }
+
+    /// The drawing code of the kind: the number ui/panel.slint reads.
+    pub fn code(self) -> i32 {
+        match self {
+            PetKind::Cat => 0,
+            PetKind::Dog => 1,
+            PetKind::Robot => 2,
+            PetKind::Bunny => 3,
+            PetKind::Fox => 4,
+        }
+    }
+
+    /// The kind to show for a number from the settings page.
+    pub fn from_choice(value: i32) -> PetKind {
+        PetKind::ALL
+            .get(value.max(0) as usize)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// The name a new pet of this kind starts with.
+    pub fn default_name(self) -> &'static str {
+        match self {
+            PetKind::Cat => "Mochi",
+            PetKind::Dog => "Biscuit",
+            PetKind::Robot => "Bolt",
+            PetKind::Bunny => "Clover",
+            PetKind::Fox => "Maple",
+        }
+    }
+}
+
+/// The virtual pet: its kind and its name, on the bar. Copied from the shared
+/// `[pet]` table.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct PetCfg {
+    /// The kind of pet: "cat", "dog", "robot", "bunny" or "fox". Copied
+    /// from `[pet]`.
+    pub kind: PetKind,
+    /// The pet's name. Copied from `[pet]`.
+    pub name: String,
+    /// The frame under the module.
+    pub style: FrameStyle,
+    /// Color of the cell, empty for the bar's own color.
+    pub background: String,
+}
+
+impl Default for PetCfg {
+    fn default() -> Self {
+        PetCfg {
+            kind: PetKind::Cat,
+            name: PetKind::Cat.default_name().to_string(),
+            style: FrameStyle::Flat,
+            background: String::new(),
+        }
+    }
+}
+
+/// The pet belongs to the whole program: every pet module, on every bar, shows
+/// the same pet. This is the top-level `[pet]` table. Each bar's own
+/// `[bar.pet]` table sets only its frame and its color.
+#[derive(Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct PetSharedCfg {
+    /// The kind of pet.
+    pub kind: PetKind,
+    /// The pet's name.
+    pub name: String,
 }
 
 /// How the wallpaper fills each screen.
@@ -1932,6 +2050,7 @@ pub struct BarCfg {
     pub media: MediaCfg,
     pub volume: VolumeCfg,
     pub weather: WeatherCfg,
+    pub pet: PetCfg,
     pub monitor: crate::monitor::Parts,
     pub desktops: DesktopsCfg,
     pub showdesktop: ShowDesktopCfg,
@@ -1959,28 +2078,38 @@ impl BarCfg {
             "media" => self.media.style,
             "volume" => self.volume.style,
             "weather" => self.weather.style,
+            "pet" => self.pet.style,
             "clock" if self.clock.sunken => FrameStyle::Sunken,
             _ => FrameStyle::Flat,
         }
     }
 
+    /// The color text of a module's cell, from its `[bar.<module>]` table.
+    /// None for a module with no color setting. `tint` and the settings
+    /// window's color picker share this list, so a new module adds one line
+    /// here.
+    pub fn module_background(&self, kind: &str) -> Option<&str> {
+        Some(match kind {
+            "launcher" => self.launcher.background.as_str(),
+            "tasks" => self.tasks.background.as_str(),
+            "tray" => self.tray.background.as_str(),
+            "clock" => self.clock.background.as_str(),
+            "system" => self.system.background.as_str(),
+            "title" => self.title.background.as_str(),
+            "command" => self.command.background.as_str(),
+            "media" => self.media.background.as_str(),
+            "volume" => self.volume.background.as_str(),
+            "weather" => self.weather.background.as_str(),
+            "pet" => self.pet.background.as_str(),
+            "showdesktop" => self.showdesktop.background.as_str(),
+            _ => return None,
+        })
+    }
+
     /// The color behind a module, when the module's own setting gives one.
     /// An empty setting means the bar's color shows through.
     pub fn tint(&self, kind: &str) -> Option<(u8, u8, u8)> {
-        let text = match kind {
-            "launcher" => &self.launcher.background,
-            "tasks" => &self.tasks.background,
-            "tray" => &self.tray.background,
-            "clock" => &self.clock.background,
-            "system" => &self.system.background,
-            "title" => &self.title.background,
-            "command" => &self.command.background,
-            "media" => &self.media.background,
-            "volume" => &self.volume.background,
-            "weather" => &self.weather.background,
-            "showdesktop" => &self.showdesktop.background,
-            _ => return None,
-        };
+        let text = self.module_background(kind)?;
         if text.trim().is_empty() {
             None
         } else {
@@ -2029,6 +2158,9 @@ impl BarCfg {
         }
         // A read every few seconds would only cost network and power.
         self.weather.refresh = self.weather.refresh.clamp(5, 1440);
+        if self.pet.name.trim().is_empty() {
+            self.pet.name = PetCfg::default().name;
+        }
         if parse_color(&p.background).is_none() {
             crate::warn!("bad background color \"{}\"; using default", p.background);
             p.background = PanelCfg::default().background;
@@ -2104,6 +2236,9 @@ pub struct Config {
     /// top-level `[weather]` table. The weather belongs to the whole program,
     /// so every weather module shows the same place.
     pub weather: WeatherSharedCfg,
+    /// The pet's kind and name, from the top-level `[pet]` table. The pet
+    /// belongs to the whole program, so every pet module shows the same pet.
+    pub pet: PetSharedCfg,
     /// The clipboard limits, from the top-level `[clipboard]` table.
     pub clipboard: ClipboardCfg,
     /// The wallpaper, from the top-level `[wallpaper]` table. It belongs to the
@@ -2168,6 +2303,17 @@ impl Config {
                     provider: bar.weather.provider,
                     alerts: bar.weather.alerts,
                     locations: bar.weather.locations.clone(),
+                };
+            }
+        }
+        // Before the shared `[pet]` table, each bar kept its own copy of the
+        // name. The first bar that shows the pet says what the file means.
+        if !text.lines().any(|l| l.trim() == "[pet]") {
+            let first = cfg.bars.iter().position(|b| b.shows("pet")).unwrap_or(0);
+            if let Some(bar) = cfg.bars.get(first) {
+                cfg.pet = PetSharedCfg {
+                    kind: bar.pet.kind,
+                    name: bar.pet.name.clone(),
                 };
             }
         }
@@ -2293,6 +2439,12 @@ impl Config {
         }
         places.truncate(WEATHER_LOCATIONS_MAX);
         self.weather.locations = places;
+        // The pet: one name for the whole program, cut to the length the
+        // settings box allows, and the kind's own name when it is empty.
+        self.pet.name = self.pet.name.trim().chars().take(PET_NAME_MAX).collect();
+        if self.pet.name.is_empty() {
+            self.pet.name = self.pet.kind.default_name().to_string();
+        }
         // The clipboard: keep the two limits inside the range the menu fits.
         self.clipboard.items = self
             .clipboard
@@ -2358,6 +2510,8 @@ impl Config {
             bar.weather.provider = self.weather.provider;
             bar.weather.alerts = self.weather.alerts;
             bar.weather.locations = self.weather.locations.clone();
+            bar.pet.kind = self.pet.kind;
+            bar.pet.name = self.pet.name.clone();
         }
     }
 
@@ -2575,28 +2729,30 @@ pub fn set_value(
 /// One parsed config, with the file stamp it was read at.
 struct ConfigCacheEntry {
     path: PathBuf,
-    len: u64,
-    modified: u128,
+    stamp: (u64, u128),
     cfg: Config,
 }
 
 static CONFIG_CACHE: Mutex<Option<ConfigCacheEntry>> = Mutex::new(None);
 
-/// The file stamp `load_cached` uses: its length and modified time. The
+/// The file stamp `load_cached` uses: its length and a hash of its bytes. The
 /// reload code compares it to skip a reload when the file has not changed.
+/// The bytes matter: Windows can give two quick writes of the same length the
+/// same modified time, and a style word like "raised" and "sunken" has the
+/// same length, so the size and the time alone would miss the change.
 pub fn file_stamp_of(path: &Path) -> Option<(u64, u128)> {
-    file_stamp(path)
+    let bytes = std::fs::read(path).ok()?;
+    Some(stamp_of(&bytes))
 }
 
-fn file_stamp(path: &Path) -> Option<(u64, u128)> {
-    let meta = std::fs::metadata(path).ok()?;
-    let modified = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    Some((meta.len(), modified))
+/// The stamp of a file's bytes: the length, and a 64-bit FNV-1a hash.
+fn stamp_of(bytes: &[u8]) -> (u64, u128) {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in bytes {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    (bytes.len() as u64, hash as u128)
 }
 
 fn invalidate_config_cache() {
@@ -2606,21 +2762,22 @@ fn invalidate_config_cache() {
 /// Read the config, reusing the last parse when the file has not changed.
 /// Most settings changes ask for the same file several times in a row.
 pub fn load_cached(path: &Path) -> Result<Config, String> {
-    let stamp = file_stamp(path);
-    if let Some((len, modified)) = stamp {
+    let stamp = file_stamp_of(path);
+    if let Some(stamp) = stamp {
         let cache = CONFIG_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(entry) = cache.as_ref() {
-            if entry.path == path && entry.len == len && entry.modified == modified {
+            if entry.path == path && entry.stamp == stamp {
                 return Ok(entry.cfg.clone());
             }
         }
     }
     let cfg = Config::load(path)?;
-    if let Some((len, modified)) = stamp {
+    // The load can repair the file: stamp the file as it is now, so the next
+    // call reuses this parse.
+    if let Some(stamp) = file_stamp_of(path).or(stamp) {
         *CONFIG_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(ConfigCacheEntry {
             path: path.to_path_buf(),
-            len,
-            modified,
+            stamp,
             cfg: cfg.clone(),
         });
     }
@@ -2696,6 +2853,26 @@ pub fn set_launcher_list(path: &Path, key: &str, entries: &[String]) -> Result<(
 pub fn set_weather_value(path: &Path, key: &str, value: &str) -> Result<(), String> {
     let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let new = set_table_key(&old, "weather", key, value)?;
+    write_config(path, &old, new)
+}
+
+/// Set one key in the shared top-level `[pet]` table, keeping the rest of the
+/// file. Every pet module reads it, so one change reaches them all.
+pub fn set_pet_value(path: &Path, key: &str, value: &str) -> Result<(), String> {
+    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let new = set_table_key(&old, "pet", key, value)?;
+    write_config(path, &old, new)
+}
+
+/// Change the pet's kind in the shared `[pet]` table. When `name` is given,
+/// the name changes in the same write, so a reload never shows the new kind
+/// with the old name.
+pub fn set_pet_kind(path: &Path, kind: PetKind, name: Option<&str>) -> Result<(), String> {
+    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let mut new = set_table_key(&old, "pet", "kind", &toml_string(kind.word()))?;
+    if let Some(name) = name {
+        new = set_table_key(&new, "pet", "name", &toml_string(name))?;
+    }
     write_config(path, &old, new)
 }
 
@@ -2800,6 +2977,21 @@ fn keep_weather(path: &Path, old: &WeatherSharedCfg) -> Result<(), String> {
     ];
     for (key, value) in pairs {
         new = set_table_key(&new, "weather", key, &value)?;
+    }
+    write_config(path, &text, new)
+}
+
+/// Keep the shared pet when another layout becomes the config. The kind and
+/// the name belong to the whole program, not to one look.
+fn keep_pet(path: &Path, old: &PetSharedCfg) -> Result<(), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let mut new = text.clone();
+    let pairs = [
+        ("kind", toml_string(old.kind.word())),
+        ("name", toml_string(&old.name)),
+    ];
+    for (key, value) in pairs {
+        new = set_table_key(&new, "pet", key, &value)?;
     }
     write_config(path, &text, new)
 }
@@ -3452,6 +3644,8 @@ fn write_bar_look(
             "background",
             toml_string(&src.weather.background),
         ),
+        ("pet", "style", toml_string(src.pet.style.word())),
+        ("pet", "background", toml_string(&src.pet.background)),
         ("monitor", "cpu", src.monitor.cpu.to_string()),
         ("monitor", "memory", src.monitor.memory.to_string()),
         ("monitor", "disk", src.monitor.disk.to_string()),
@@ -4132,6 +4326,9 @@ pub fn load_layout(name: &str) -> Result<String, String> {
         if let Err(e) = keep_weather(&config_path(), &old.weather) {
             crate::warn!("could not keep the weather: {e}");
         }
+        if let Err(e) = keep_pet(&config_path(), &old.pet) {
+            crate::warn!("could not keep the pet: {e}");
+        }
         if let Err(e) = keep_clipboard(&config_path(), &old.clipboard) {
             crate::warn!("could not keep the clipboard settings: {e}");
         }
@@ -4302,6 +4499,7 @@ pub fn load_builtin(index: usize) -> Result<String, String> {
         // layout brings its own title bar switch and skin; only the blacklist
         // is shared.
         let _ = keep_weather(&path, &old.weather);
+        let _ = keep_pet(&path, &old.pet);
         let _ = keep_clipboard(&path, &old.clipboard);
         let _ = keep_keys(&path, &old.keys);
         let _ = keep_update(&path, &old.update);
@@ -6464,5 +6662,87 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn each_pet_kind_has_its_own_default_name_and_code() {
+        let mut names: Vec<&str> = Vec::new();
+        for (i, kind) in PetKind::ALL.iter().enumerate() {
+            assert_eq!(kind.code(), i as i32);
+            assert_eq!(PetKind::from_choice(i as i32), *kind);
+            assert!(!kind.default_name().is_empty());
+            assert!(kind.default_name().chars().count() <= PET_NAME_MAX);
+            assert!(!names.contains(&kind.default_name()));
+            names.push(kind.default_name());
+            let text = format!("[[bar]]\n\n[pet]\nkind = \"{}\"\n", kind.word());
+            let c = Config::parse(&text).unwrap();
+            assert_eq!(c.pet.kind, *kind);
+            assert_eq!(c.bars[0].pet.kind, *kind);
+            assert_eq!(c.pet.name, kind.default_name());
+        }
+        assert_eq!(PetKind::from_choice(-1), PetKind::Cat);
+        assert_eq!(PetKind::from_choice(99), PetKind::Cat);
+    }
+
+    #[test]
+    fn the_pet_name_is_shared_and_kept_clean() {
+        // A file from before the shared table keeps the name of the first bar
+        // that shows the pet.
+        let c = Config::parse("[[bar]]\n\n[bar.pet]\nname = \"Pip\"\n").unwrap();
+        assert_eq!(c.pet.name, "Pip");
+        assert_eq!(c.bars[0].pet.name, "Pip");
+        // An empty name takes the kind's own name, and a long name is cut.
+        let c = Config::parse("[[bar]]\n\n[pet]\nkind = \"robot\"\nname = \"   \"\n").unwrap();
+        assert_eq!(c.pet.name, "Bolt");
+        let long = "x".repeat(40);
+        let c = Config::parse(&format!("[[bar]]\n\n[pet]\nname = \"{long}\"\n")).unwrap();
+        assert_eq!(c.pet.name.chars().count(), PET_NAME_MAX);
+    }
+
+    #[test]
+    fn changing_the_pet_kind_writes_the_kind_and_the_name_together() {
+        let path = std::env::temp_dir().join(format!(
+            "officiumsera-pet-{}-{:?}.toml",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::write(&path, "[[bar]]\n\n[pet]\nname = \"Mochi\"\n").unwrap();
+        set_pet_kind(&path, PetKind::Dog, Some("Biscuit")).unwrap();
+        let c = Config::load(&path).unwrap();
+        assert_eq!(c.pet.kind, PetKind::Dog);
+        assert_eq!(c.pet.name, "Biscuit");
+        // The kind alone keeps the name the user gave.
+        set_pet_value(&path, "name", "\"Rex\"").unwrap();
+        set_pet_kind(&path, PetKind::Fox, None).unwrap();
+        let c = Config::load(&path).unwrap();
+        assert_eq!(c.pet.kind, PetKind::Fox);
+        assert_eq!(c.pet.name, "Rex");
+        // A layout switch keeps the pet, and a layout without the table gains
+        // one.
+        std::fs::write(&path, "[[bar]]\n").unwrap();
+        let old = PetSharedCfg {
+            kind: PetKind::Robot,
+            name: "Bolt".into(),
+        };
+        keep_pet(&path, &old).unwrap();
+        let c = Config::load(&path).unwrap();
+        assert_eq!(c.pet.kind, PetKind::Robot);
+        assert_eq!(c.pet.name, "Bolt");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_file_stamp_sees_a_change_of_the_same_length() {
+        let path = std::env::temp_dir().join(format!(
+            "officiumsera-stamp-{}-{:?}.toml",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::write(&path, "style = \"raised\"\n").unwrap();
+        let first = file_stamp_of(&path).unwrap();
+        assert_eq!(first, file_stamp_of(&path).unwrap());
+        std::fs::write(&path, "style = \"sunken\"\n").unwrap();
+        assert_ne!(first, file_stamp_of(&path).unwrap());
+        let _ = std::fs::remove_file(&path);
     }
 }

@@ -1,17 +1,18 @@
 //! Notes: a small notepad window. The note is saved to notes.txt in the
 //! config folder; the bar button shows the first line.
+//!
+//! The notes window wakes the bar after each save (`host::request_pump()`), so
+//! the button reads the changed note in `poll` and needs no timer of its own.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Duration;
 
-use slint::{ComponentHandle, Timer, TimerMode};
+use slint::ComponentHandle;
 
 use super::Module;
 use crate::ui::{NotesState, PanelWindow};
 
 pub struct NotesModule {
-    timer: Timer,
     shown: Rc<RefCell<String>>,
     offset: Rc<Cell<i32>>,
     length: Rc<Cell<i32>>,
@@ -20,7 +21,6 @@ pub struct NotesModule {
 impl NotesModule {
     pub fn new() -> Self {
         NotesModule {
-            timer: Timer::default(),
             shown: Rc::new(RefCell::new(String::new())),
             offset: Rc::new(Cell::new(0)),
             length: Rc::new(Cell::new(48)),
@@ -78,13 +78,9 @@ impl Module for NotesModule {
             }
         });
         update(ui, &self.shown);
-        let weak = ui.as_weak();
-        let shown = self.shown.clone();
-        self.timer
-            .start(TimerMode::Repeated, Duration::from_millis(500), move || {
-                if let Some(ui) = weak.upgrade() {
-                    update(&ui, &shown);
-                }
-            });
+    }
+
+    fn poll(&mut self, ui: &PanelWindow) {
+        update(ui, &self.shown);
     }
 }
