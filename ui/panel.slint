@@ -81,7 +81,8 @@ export struct MenuEntry {
     // 0 = clickable, 1 = title, 2 = separator,
     // 3 = pinned clipboard item (trailing Unpin and cross buttons),
     // 4 = recent clipboard item (trailing Pin and cross buttons),
-    // 5 = clipboard recording button, 6 = clipboard hint line
+    // 5 = clipboard recording button, 6 = clipboard hint line,
+    // 7 = dimmed action row that does nothing
     kind: int,
 }
 
@@ -122,6 +123,10 @@ export global MediaState {
     in property <string> title;
     in property <bool> playing;
     in property <bool> has-track;
+    // False when the source does not offer that button, so it is dimmed.
+    in property <bool> can-prev: true;
+    in property <bool> can-toggle: true;
+    in property <bool> can-next: true;
     // The cover of the current song, from its tags.
     in property <bool> has-cover;
     in property <image> cover;
@@ -1818,7 +1823,8 @@ component MediaModule inherits Rectangle {
         width: root.key;
         height: root.key;
         border-radius: 4px;
-        background: prev-key.has-hover ? #ffffff28 : transparent;
+        opacity: MediaState.can-prev ? 1 : 0.35;
+        background: (prev-key.has-hover && MediaState.can-prev) ? #ffffff28 : transparent;
 
         MediaGlyph {
             width: parent.width;
@@ -1831,7 +1837,7 @@ component MediaModule inherits Rectangle {
                 if (event.kind == PointerEventKind.up) {
                     if (event.button == PointerEventButton.right) {
                         MediaState.context();
-                    } else if (event.button == PointerEventButton.left) {
+                    } else if (event.button == PointerEventButton.left && MediaState.can-prev) {
                         MediaState.prev();
                     }
                 }
@@ -1845,7 +1851,8 @@ component MediaModule inherits Rectangle {
         width: root.key;
         height: root.key;
         border-radius: 4px;
-        background: play-key.has-hover ? #ffffff28 : transparent;
+        opacity: MediaState.can-toggle ? 1 : 0.35;
+        background: (play-key.has-hover && MediaState.can-toggle) ? #ffffff28 : transparent;
 
         MediaGlyph {
             width: parent.width;
@@ -1858,7 +1865,7 @@ component MediaModule inherits Rectangle {
                 if (event.kind == PointerEventKind.up) {
                     if (event.button == PointerEventButton.right) {
                         MediaState.context();
-                    } else if (event.button == PointerEventButton.left) {
+                    } else if (event.button == PointerEventButton.left && MediaState.can-toggle) {
                         MediaState.toggle();
                     }
                 }
@@ -1872,7 +1879,8 @@ component MediaModule inherits Rectangle {
         width: root.key;
         height: root.key;
         border-radius: 4px;
-        background: next-key.has-hover ? #ffffff28 : transparent;
+        opacity: MediaState.can-next ? 1 : 0.35;
+        background: (next-key.has-hover && MediaState.can-next) ? #ffffff28 : transparent;
 
         MediaGlyph {
             width: parent.width;
@@ -1885,7 +1893,7 @@ component MediaModule inherits Rectangle {
                 if (event.kind == PointerEventKind.up) {
                     if (event.button == PointerEventButton.right) {
                         MediaState.context();
-                    } else if (event.button == PointerEventButton.left) {
+                    } else if (event.button == PointerEventButton.left && MediaState.can-next) {
                         MediaState.next();
                     }
                 }
@@ -6157,6 +6165,18 @@ export component PanelMenu inherits Window {
             height: parent.height;
             text: entry.label;
             color: PopupTheme.text;
+            font-size: 12px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        // A dimmed action row: the source does not offer this button.
+        if entry.kind == 7 : Text {
+            x: 12px;
+            width: parent.width - 24px;
+            height: parent.height;
+            text: entry.label;
+            color: PopupTheme.dim;
+            opacity: 0.6;
             font-size: 12px;
             vertical-alignment: center;
             overflow: elide;

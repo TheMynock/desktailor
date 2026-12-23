@@ -347,15 +347,15 @@ fn run(action: Action) {
         Action::ModuleSettings(kind) => crate::popup::show_module_page(&kind),
         Action::CommandRun => crate::modules::command::run_now(),
         Action::MediaPrev => {
-            crate::player::prev();
+            crate::modules::media::menu_prev();
             crate::host::request_pump();
         }
         Action::MediaToggle => {
-            crate::player::toggle();
+            crate::modules::media::menu_toggle();
             crate::host::request_pump();
         }
         Action::MediaNext => {
-            crate::player::next();
+            crate::modules::media::menu_next();
             crate::host::request_pump();
         }
         Action::MediaPlaylist => crate::modules::media::show_playlist(),
@@ -391,6 +391,15 @@ fn separator(entries: &mut Vec<MenuEntry>, actions: &mut Vec<Option<Action>>) {
     actions.push(None);
 }
 
+/// Add a dimmed row to a menu. It does nothing when clicked.
+fn disabled_row(entries: &mut Vec<MenuEntry>, actions: &mut Vec<Option<Action>>, label: &str) {
+    entries.push(MenuEntry {
+        label: label.into(),
+        kind: 7,
+    });
+    actions.push(None);
+}
+
 /// Show the shared menu of a module at the cursor: its name, the actions that
 /// fit it, then its settings page. Command has no page, so its menu only runs
 /// it again.
@@ -409,26 +418,45 @@ pub fn show_module(kind: &str) {
     let mut actions: Vec<Option<Action>> = vec![None, None];
     match kind {
         "media" => {
-            let playing = crate::player::view().playing;
-            action_row(
-                &mut entries,
-                &mut actions,
-                "Previous track",
-                Action::MediaPrev,
-            );
-            action_row(
-                &mut entries,
-                &mut actions,
-                if playing { "Pause" } else { "Play" },
-                Action::MediaToggle,
-            );
-            action_row(&mut entries, &mut actions, "Next track", Action::MediaNext);
-            action_row(
-                &mut entries,
-                &mut actions,
-                "Open playlist",
-                Action::MediaPlaylist,
-            );
+            let source = crate::modules::media::menu_source();
+            let (playing, can_prev, can_toggle, can_next) = match source {
+                crate::config::MediaSource::Local => {
+                    (crate::player::view().playing, true, true, true)
+                }
+                crate::config::MediaSource::Session => {
+                    let view = crate::session::view();
+                    (view.playing, view.can_prev, view.can_toggle, view.can_next)
+                }
+            };
+            if can_prev {
+                action_row(
+                    &mut entries,
+                    &mut actions,
+                    "Previous track",
+                    Action::MediaPrev,
+                );
+            } else {
+                disabled_row(&mut entries, &mut actions, "Previous track");
+            }
+            let label = if playing { "Pause" } else { "Play" };
+            if can_toggle {
+                action_row(&mut entries, &mut actions, label, Action::MediaToggle);
+            } else {
+                disabled_row(&mut entries, &mut actions, label);
+            }
+            if can_next {
+                action_row(&mut entries, &mut actions, "Next track", Action::MediaNext);
+            } else {
+                disabled_row(&mut entries, &mut actions, "Next track");
+            }
+            if source == crate::config::MediaSource::Local {
+                action_row(
+                    &mut entries,
+                    &mut actions,
+                    "Open playlist",
+                    Action::MediaPlaylist,
+                );
+            }
             separator(&mut entries, &mut actions);
         }
         "volume" => {

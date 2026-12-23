@@ -663,10 +663,52 @@ pub struct CommandCfg {
     pub background: String,
 }
 
-/// The media module: controls for the bar's own music player.
+/// Where the media module gets the song and where its buttons go.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum MediaSource {
+    /// The bar's own player and its playlist.
+    #[default]
+    Local,
+    /// The Windows media session: a browser tab or another player that
+    /// shows in the Windows media controls.
+    Session,
+}
+
+impl MediaSource {
+    /// The word the config file uses.
+    pub fn word(self) -> &'static str {
+        match self {
+            MediaSource::Local => "local",
+            MediaSource::Session => "session",
+        }
+    }
+
+    /// The choice at that place in the settings list.
+    pub fn from_choice(value: i32) -> Self {
+        if value == 1 {
+            MediaSource::Session
+        } else {
+            MediaSource::Local
+        }
+    }
+
+    /// The place in the settings list.
+    pub fn choice(self) -> i32 {
+        match self {
+            MediaSource::Local => 0,
+            MediaSource::Session => 1,
+        }
+    }
+}
+
+/// The media module: controls for the bar's own music player or the
+/// Windows media session.
 #[derive(Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct MediaCfg {
+    /// The bar's own player, or the Windows media session.
+    pub source: MediaSource,
     /// The frame under the module.
     pub style: FrameStyle,
     /// Color of the cell, empty for the bar's own color.
@@ -676,6 +718,7 @@ pub struct MediaCfg {
 impl Default for MediaCfg {
     fn default() -> Self {
         MediaCfg {
+            source: MediaSource::Local,
             style: FrameStyle::Flat,
             background: String::new(),
         }
@@ -3633,6 +3676,7 @@ fn write_bar_look(
             "background",
             toml_string(&src.command.background),
         ),
+        ("media", "source", toml_string(src.media.source.word())),
         ("media", "style", toml_string(src.media.style.word())),
         ("media", "background", toml_string(&src.media.background)),
         ("volume", "steps", src.volume.steps.to_string()),

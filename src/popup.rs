@@ -2203,6 +2203,7 @@ fn push_values() {
     g.set_volume_steps(cfg.volume.steps);
     g.set_volume_style(cfg.volume.style.code());
     g.set_volume_background(tint(&cfg.volume.background));
+    g.set_media_source(cfg.media.source.choice());
     g.set_media_style(cfg.media.style.code());
     g.set_media_background(tint(&cfg.media.background));
     g.set_clipboard_items(all.clipboard.items);
@@ -4938,6 +4939,11 @@ fn choose_option(key: &str, value: i32) {
         push_values();
         return;
     }
+    if key == "media.source" {
+        let word = crate::config::MediaSource::from_choice(value).word();
+        write_option("media", "source", &format!("\"{word}\""));
+        return;
+    }
     // A module's frame. The task list has a frame of its own, below.
     if let Some(section) = key.strip_suffix(".style") {
         if matches!(
@@ -5526,7 +5532,7 @@ fn module_options(kind: &str) -> &'static [&'static str] {
         "monitor" => &["CPU", "Memory", "Disk", "Network", "GPU", "Battery"],
         "desktops" => &["Names"],
         "showdesktop" => &["Icon", "Background"],
-        "media" => &["Style", "Background"],
+        "media" => &["Source", "Style", "Background"],
         "wallpaper" => &[
             "Screen",
             "Mode",
@@ -5553,7 +5559,7 @@ fn module_words(kind: &str) -> &'static str {
         "title" => "window title",
         "volume" => "sound speaker mute",
         "weather" => "temperature forecast",
-        "media" => "music player playlist",
+        "media" => "music player playlist source windows media session browser jango spotify",
         "wallpaper" => "desktop background picture slideshow solid color preset monitor screen",
         "desktops" => "virtual desktops workspaces names",
         "keyboard" => "language input layout",

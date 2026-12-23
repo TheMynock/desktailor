@@ -297,7 +297,7 @@ pub(crate) fn take_string(raw: PWSTR) -> String {
 
 /// The AppUserModelID on a window, if it has one. Packaged apps set this, and
 /// it is what the shell uses to name their jump list file.
-fn window_aumid(hwnd: isize) -> Option<String> {
+pub(crate) fn window_aumid(hwnd: isize) -> Option<String> {
     if hwnd == 0 {
         return None;
     }

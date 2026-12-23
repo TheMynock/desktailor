@@ -1194,6 +1194,11 @@ pub fn remove_user() {
     });
 }
 
+/// True while a bar shows the media module with the bar's own player.
+pub fn in_use() -> bool {
+    STATE.with(|s| s.borrow().users > 0)
+}
+
 /// What the bar shows about the current song.
 pub fn view() -> View {
     drain_imports();

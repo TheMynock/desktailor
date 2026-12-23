@@ -299,12 +299,15 @@ date = "below"
 # steps = 1
 # style = "flat"
 
-# The media module: previous, play/pause, next and the current song. A left
-# click on the song opens the playlist window, where you add files, a folder,
-# or an .m3u, .m3u8 or .pls playlist. A right click opens the module's menu.
-# `style` is "flat", "raised" or "sunken", and `background` is the color of
-# the cell.
+# The media module: previous, play/pause, next and the current song. `source`
+# is "local" for the bar's own player, or "session" for the Windows media
+# session: a radio page in a browser (for example Jango), or another player
+# that shows in the Windows media card. With the local source, a left click on
+# the song opens the playlist window, where you add files, a folder, or an
+# .m3u, .m3u8 or .pls playlist. A right click opens the module's menu. `style`
+# is "flat", "raised" or "sunken", and `background` is the color of the cell.
 # [bar.media]
+# source = "local"
 # style = "flat"
 
 # The weather module: the conditions and the temperature. A click opens the

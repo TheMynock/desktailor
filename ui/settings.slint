@@ -238,7 +238,8 @@ export global SettingsState {
     in property <int> volume-steps: 1;
     in property <int> volume-style: 0;
     in property <color> volume-background: transparent;
-    // The media module: its frame and its colour.
+    // The media module: its source, its frame and its colour.
+    in property <int> media-source: 0;
     in property <int> media-style: 0;
     in property <color> media-background: transparent;
     // The clipboard module: how many recent and pinned items the menu keeps.
@@ -5083,13 +5084,24 @@ export component SettingsWindow inherits Window {
                 }
             }
 
-            // Media: the bar's own music player.
+            // Media: the bar's own music player or the Windows media session.
             if SettingsState.module-kinds[SettingsState.page - 8] == "media" : Text {
-                height: 44px;
-                text: "Plays audio files from its own playlist: MP3, FLAC, WAV, OGG and M4A. A click on the module opens the playlist, where you can add music files or an .m3u, .m3u8 or .pls playlist, add a folder, save the list, or clear it.";
+                height: 58px;
+                text: "Plays audio files from its own playlist (MP3, FLAC, WAV, OGG and M4A), or controls the Windows media session: a radio page in a browser, or another player that shows in the Windows media card. With the bar's own player, a click on the module opens the playlist.";
                 color: PopupTheme.dim;
                 font-size: 11px;
                 wrap: word-wrap;
+            }
+            if SettingsState.module-kinds[SettingsState.page - 8] == "media" : SettingRow {
+                label: "Source";
+                Pick {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    options: ["Desktailor player", "Windows media session"];
+                    selected: SettingsState.media-source;
+                    picked(v) => { SettingsState.choose("media.source", v); }
+                }
             }
             if SettingsState.module-kinds[SettingsState.page - 8] == "media" : SettingRow {
                 label: "Style";

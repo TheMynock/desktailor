@@ -25,6 +25,7 @@ mod player;
 mod popup;
 mod power;
 mod search;
+mod session;
 mod taskbar;
 mod titlebar;
 mod tooltip;
@@ -1550,19 +1551,19 @@ unsafe fn handle_message(
                 keys::HOTKEY_LAUNCHER => toggle_launcher(),
                 keys::HOTKEY_SETTINGS => crate::popup::show_settings(),
                 keys::HOTKEY_MEDIA_PLAY => {
-                    crate::player::toggle();
+                    crate::modules::media::hotkey_play();
                     crate::host::request_pump();
                 }
                 keys::HOTKEY_MEDIA_NEXT => {
-                    crate::player::next();
+                    crate::modules::media::hotkey_next();
                     crate::host::request_pump();
                 }
                 keys::HOTKEY_MEDIA_PREV => {
-                    crate::player::prev();
+                    crate::modules::media::hotkey_prev();
                     crate::host::request_pump();
                 }
                 keys::HOTKEY_MEDIA_STOP => {
-                    crate::player::stop();
+                    crate::modules::media::hotkey_stop();
                     crate::host::request_pump();
                 }
                 _ => {}
@@ -1780,6 +1781,8 @@ fn main() -> windows::core::Result<()> {
         // The keys belong to the first bar's window: it lives as long as the
         // bars do.
         keys::bind(bar_hwnd(0));
+        // Follow the Windows media session, for browsers and other players.
+        session::start();
         // The popups must exist before the modules start: the launcher hooks
         // its callbacks up while starting.
         popup::init();
