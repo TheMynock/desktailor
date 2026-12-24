@@ -53,6 +53,10 @@ pub trait Module {
     fn preferred_size(&self, _dpi: i32) -> Option<Size> {
         None
     }
+    /// False when the module has nothing to show and leaves the bar.
+    fn on_bar(&self) -> bool {
+        true
+    }
     /// Called once when the module becomes active. Push initial data into the
     /// UI and start any timers.
     fn start(&mut self, ui: &PanelWindow);

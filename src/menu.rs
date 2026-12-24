@@ -85,6 +85,8 @@ enum Action {
     MediaToggle,
     MediaNext,
     MediaPlaylist,
+    /// Media module: switch the bar's own player or the Windows media session.
+    MediaSource(crate::config::MediaSource),
     /// Volume module: mute or unmute, and open the Windows mixer.
     VolumeMute,
     VolumeMixer,
@@ -359,6 +361,7 @@ fn run(action: Action) {
             crate::host::request_pump();
         }
         Action::MediaPlaylist => crate::modules::media::show_playlist(),
+        Action::MediaSource(source) => crate::modules::media::set_source(source),
         Action::VolumeMute => {
             let muted = crate::volume::muted().unwrap_or(false);
             crate::volume::set_muted(!muted);
@@ -456,6 +459,27 @@ pub fn show_module(kind: &str) {
                     "Open playlist",
                     Action::MediaPlaylist,
                 );
+            }
+            separator(&mut entries, &mut actions);
+            match source {
+                crate::config::MediaSource::Local => {
+                    disabled_row(&mut entries, &mut actions, "Source: Desktailor player");
+                    action_row(
+                        &mut entries,
+                        &mut actions,
+                        "Switch to Windows media session",
+                        Action::MediaSource(crate::config::MediaSource::Session),
+                    );
+                }
+                crate::config::MediaSource::Session => {
+                    action_row(
+                        &mut entries,
+                        &mut actions,
+                        "Switch to Desktailor player",
+                        Action::MediaSource(crate::config::MediaSource::Local),
+                    );
+                    disabled_row(&mut entries, &mut actions, "Source: Windows media session");
+                }
             }
             separator(&mut entries, &mut actions);
         }

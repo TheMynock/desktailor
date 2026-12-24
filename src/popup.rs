@@ -1944,6 +1944,11 @@ fn push_values() {
     let p = &cfg.panel;
     g.set_edge(p.edge.choice());
     g.set_dock(p.mode == Mode::Dock);
+    g.set_mode(match p.mode {
+        Mode::Full => 0,
+        Mode::Dock => 1,
+        Mode::Island => 2,
+    });
     g.set_autohide(p.autohide);
     // The screens, and the one this bar sits on. The list counts from 0, the
     // config file from 1.
@@ -3958,6 +3963,16 @@ fn settings_visible() -> bool {
     current_settings().is_some_and(|s| s.surface.visible())
 }
 
+/// Show a source picked from the media module's menu on an open settings
+/// window.
+pub fn refresh_media_source(source: crate::config::MediaSource) {
+    if let Some(s) = current_settings() {
+        s.ui.global::<SettingsState>()
+            .set_media_source(source.choice());
+        s.surface.pump();
+    }
+}
+
 /// Refresh the module pages after a change outside the settings window: a pin
 /// from the app list or the task list, a tray drag.
 pub fn refresh_module_lists() {
@@ -4412,6 +4427,17 @@ fn write_weather(key: &str, value: &str) {
     push_values();
 }
 
+/// Save one value of the shared media settings, then show the values the
+/// file now holds. Every bar's media module follows.
+fn write_media(key: &str, value: &str) {
+    let path = config_path();
+    if let Err(e) = crate::config::set_media_value(&path, key, value) {
+        crate::warn!("settings: could not save the media {key}: {e}");
+        return;
+    }
+    push_values();
+}
+
 /// Save one value of the shared pet settings, then show the values the file
 /// now holds. Every pet module follows.
 fn write_pet(key: &str, value: &str) {
@@ -4430,6 +4456,53 @@ fn write_clipboard(key: &str, value: &str) {
     if let Err(e) = crate::config::set_clipboard_value(&path, key, value) {
         crate::warn!("settings: could not save the clipboard {key}: {e}");
         return;
+    }
+    push_values();
+}
+
+/// Pick island mode for the settings bar: a capsule close to the edge. The
+/// modules that show a peek in the closed capsule (media, volume and
+/// weather), the stopwatch and the monitor go in the middle by default; the
+/// clock and the gear stay at the end. A monitor added here shows only the
+/// battery.
+fn choose_island() {
+    let all = file_config();
+    let index = settings_bar();
+    let Some(bar) = all.bars.get(index) else {
+        return;
+    };
+    write_panel_option("mode", "\"island\"");
+    let d = crate::config::PanelCfg::default();
+    if bar.panel.dock_margin == d.dock_margin {
+        write_panel_option("dock_margin", &crate::config::ISLAND_MARGIN.to_string());
+    }
+    let missing_center: Vec<&str> = ["media", "volume", "weather", "stopwatch", "monitor"]
+        .into_iter()
+        .filter(|kind| !bar.shows(kind))
+        .collect();
+    let added_monitor = missing_center.contains(&"monitor");
+    let clock_missing = !bar.shows("clock");
+    if missing_center.is_empty() && !clock_missing {
+        return;
+    }
+    let (start, mut center, mut end) = layout_tables(bar);
+    for kind in missing_center {
+        center.push(default_item(kind));
+    }
+    if clock_missing {
+        end.push(default_item("clock"));
+    }
+    let path = config_path();
+    if let Err(e) = crate::config::set_layout(&path, index, &start, &center, &end) {
+        crate::warn!("settings: could not save the island modules: {e}");
+    }
+    if added_monitor {
+        for part in ["cpu", "memory", "disk", "network", "gpu", "battery"] {
+            let value = if part == "battery" { "true" } else { "false" };
+            if let Err(e) = crate::config::set_value(&path, index, "monitor", part, value) {
+                crate::warn!("settings: could not save the monitor {part}: {e}");
+            }
+        }
     }
     push_values();
 }
@@ -4941,7 +5014,7 @@ fn choose_option(key: &str, value: i32) {
     }
     if key == "media.source" {
         let word = crate::config::MediaSource::from_choice(value).word();
-        write_option("media", "source", &format!("\"{word}\""));
+        write_media("source", &format!("\"{word}\""));
         return;
     }
     // A module's frame. The task list has a frame of its own, below.
@@ -5018,9 +5091,16 @@ fn choose_option(key: &str, value: i32) {
         write_panel_option("monitor", &(value.max(0) + 1).to_string());
         return;
     }
+    // Island mode starts as a thin capsule with the peek modules, the
+    // stopwatch and the monitor in the middle, and the clock at the end.
+    if key == "mode" && value == 2 {
+        choose_island();
+        return;
+    }
     let (name, text) = match (key, value) {
         ("mode", 0) => ("mode", "\"full\""),
         ("mode", 1) => ("mode", "\"dock\""),
+        ("mode", 2) => ("mode", "\"island\""),
         ("autohide", 0) => ("autohide", "false"),
         ("autohide", 1) => ("autohide", "true"),
         ("font", 0) => ("font", "\"Segoe UI\""),
@@ -5641,7 +5721,7 @@ fn search_hits(g: &SettingsState, text: &str) -> Vec<SearchHit> {
         ),
         opt("Bar name", "Bar", 1, "rename"),
         opt("Edge", "Bar", 1, "position top bottom left right"),
-        opt("Mode", "Bar", 1, "whole edge dock"),
+        opt("Mode", "Bar", 1, "whole edge dock island"),
         opt("Screen", "Bar", 1, "monitor display"),
         opt("Auto-hide", "Bar", 1, "hide edge"),
         opt("Bar thickness", "Bar", 1, "height size"),
@@ -7557,6 +7637,19 @@ pub fn stopwatch_bar() -> (String, bool) {
         return (fmt_bar(left), s.timer_running.get());
     }
     ("0:00".to_string(), false)
+}
+
+/// The running stopwatch or countdown timer: its time text and the word that
+/// says which one. None when neither runs.
+pub fn stopwatch_running() -> Option<(String, &'static str)> {
+    let s = current_stopwatch()?;
+    if s.sw_running.get() {
+        Some((fmt_bar(sw_ms(&s)), "Stopwatch"))
+    } else if s.timer_running.get() {
+        Some((fmt_bar(timer_left_now(&s)), "Timer"))
+    } else {
+        None
+    }
 }
 
 /// True while the stopwatch window is on screen.

@@ -430,6 +430,12 @@ pub fn battery_present() -> bool {
     read_battery().is_some()
 }
 
+/// True when at least one turned-on part has something to show. A monitor
+/// with only the battery on a machine without one has nothing to show.
+pub fn has_content(parts: Parts) -> bool {
+    !active_kinds(parts, battery_present()).is_empty()
+}
+
 // In this version of the windows crate the PDH handles are plain `isize`
 // values, not named types.
 type PdhQuery = isize;

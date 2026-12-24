@@ -11,6 +11,11 @@ use crate::layout::{Item, Regions, Size};
 /// settings window use the same two numbers.
 pub const THICKNESS_MIN: i32 = 32;
 pub const THICKNESS_MAX: i32 = 120;
+/// The thickness of a closed island capsule, logical pixels. The bar's
+/// `thickness` sets only the height of the expanded row.
+pub const ISLAND_CAPSULE: i32 = 32;
+/// The default gap between an island and its screen edge.
+pub const ISLAND_MARGIN: i32 = 3;
 /// The most places the weather module keeps saved. The module's right-click
 /// menu lists all of them, so the list stays short.
 pub const WEATHER_LOCATIONS_MAX: usize = 6;
@@ -126,6 +131,7 @@ impl Edge {
 pub enum Mode {
     Full,
     Dock,
+    Island,
 }
 
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -707,7 +713,8 @@ impl MediaSource {
 #[derive(Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct MediaCfg {
-    /// The bar's own player, or the Windows media session.
+    /// The bar's own player, or the Windows media session. Copied from the
+    /// shared `[media]` table.
     pub source: MediaSource,
     /// The frame under the module.
     pub style: FrameStyle,
@@ -721,6 +728,24 @@ impl Default for MediaCfg {
             source: MediaSource::Local,
             style: FrameStyle::Flat,
             background: String::new(),
+        }
+    }
+}
+
+/// The source of every media module, from the top-level `[media]` table.
+/// The media belongs to the whole program: every media module, on every
+/// bar, shows the same song from the same player.
+#[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub struct MediaSharedCfg {
+    /// The bar's own player, or the Windows media session.
+    pub source: MediaSource,
+}
+
+impl Default for MediaSharedCfg {
+    fn default() -> Self {
+        MediaSharedCfg {
+            source: MediaSource::Local,
         }
     }
 }
@@ -2284,6 +2309,9 @@ pub struct Config {
     pub pet: PetSharedCfg,
     /// The clipboard limits, from the top-level `[clipboard]` table.
     pub clipboard: ClipboardCfg,
+    /// The media source, from the top-level `[media]` table. Every media
+    /// module, on every bar, shows the same song from it.
+    pub media: MediaSharedCfg,
     /// The wallpaper, from the top-level `[wallpaper]` table. It belongs to the
     /// whole program, not to one bar.
     pub wallpaper: WallpaperCfg,
@@ -2360,6 +2388,14 @@ impl Config {
                 };
             }
         }
+        // Before the shared `[media]` table, each bar kept its own source.
+        // The first bar that shows the media module says what the file means.
+        if !text.lines().any(|l| l.trim() == "[media]") {
+            let first = cfg.bars.iter().position(|b| b.shows("media")).unwrap_or(0);
+            if let Some(bar) = cfg.bars.get(first) {
+                cfg.media.source = bar.media.source;
+            }
+        }
         Ok(cfg)
     }
 
@@ -2396,6 +2432,28 @@ impl Config {
         }
         // The file must read back: a repair that does not read is not saved.
         let mut cfg = Config::parse_raw(&fixed)?;
+        // An island sits closer to its edge than a dock. The bar's thickness
+        // sets only the open row, so a bar made an island with the first
+        // island capsule thickness (32) goes back to the default thickness.
+        let mut island_fix: Vec<usize> = Vec::new();
+        for (i, bar) in cfg.bars.iter_mut().enumerate() {
+            if bar.panel.mode != Mode::Island {
+                continue;
+            }
+            let d = PanelCfg::default();
+            let mut changed = false;
+            if bar.panel.dock_margin == d.dock_margin {
+                bar.panel.dock_margin = ISLAND_MARGIN;
+                changed = true;
+            }
+            if bar.panel.thickness == ISLAND_CAPSULE && bar.panel.dock_margin == ISLAND_MARGIN {
+                bar.panel.thickness = d.thickness;
+                changed = true;
+            }
+            if changed {
+                island_fix.push(i);
+            }
+        }
         let before: Vec<Edge> = cfg.bars.iter().map(|b| b.panel.edge).collect();
         cfg.validate();
         if fixed != text {
@@ -2410,6 +2468,16 @@ impl Config {
                 let value = toml_string(bar.panel.edge.word());
                 if let Err(e) = set_bar_key(path, i, "panel", "edge", &value) {
                     crate::warn!("could not save the edge of bar {i}: {e}");
+                }
+            }
+        }
+        for i in island_fix {
+            for (key, value) in [
+                ("thickness", cfg.bars[i].panel.thickness.to_string()),
+                ("dock_margin", cfg.bars[i].panel.dock_margin.to_string()),
+            ] {
+                if let Err(e) = set_bar_key(path, i, "panel", key, &value) {
+                    crate::warn!("could not save the island {key} of bar {i}: {e}");
                 }
             }
         }
@@ -2555,6 +2623,7 @@ impl Config {
             bar.weather.locations = self.weather.locations.clone();
             bar.pet.kind = self.pet.kind;
             bar.pet.name = self.pet.name.clone();
+            bar.media.source = self.media.source;
         }
     }
 
@@ -2899,6 +2968,14 @@ pub fn set_weather_value(path: &Path, key: &str, value: &str) -> Result<(), Stri
     write_config(path, &old, new)
 }
 
+/// Set one key in the shared top-level `[media]` table, keeping the rest of
+/// the file. Every media module reads it, so one change reaches them all.
+pub fn set_media_value(path: &Path, key: &str, value: &str) -> Result<(), String> {
+    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let new = set_table_key(&old, "media", key, value)?;
+    write_config(path, &old, new)
+}
+
 /// Set one key in the shared top-level `[pet]` table, keeping the rest of the
 /// file. Every pet module reads it, so one change reaches them all.
 pub fn set_pet_value(path: &Path, key: &str, value: &str) -> Result<(), String> {
@@ -3021,6 +3098,14 @@ fn keep_weather(path: &Path, old: &WeatherSharedCfg) -> Result<(), String> {
     for (key, value) in pairs {
         new = set_table_key(&new, "weather", key, &value)?;
     }
+    write_config(path, &text, new)
+}
+
+/// Keep the shared media source when another layout becomes the config.
+/// The source belongs to the whole program, not to one look.
+fn keep_media(path: &Path, old: &MediaSharedCfg) -> Result<(), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let new = set_table_key(&text, "media", "source", &toml_string(old.source.word()))?;
     write_config(path, &text, new)
 }
 
@@ -3593,6 +3678,7 @@ fn write_bar_look(
     let mode = match p.mode {
         Mode::Full => "full",
         Mode::Dock => "dock",
+        Mode::Island => "island",
     };
     let taskbar = p.hide_native_taskbar.word();
     let values = [
@@ -3676,7 +3762,6 @@ fn write_bar_look(
             "background",
             toml_string(&src.command.background),
         ),
-        ("media", "source", toml_string(src.media.source.word())),
         ("media", "style", toml_string(src.media.style.word())),
         ("media", "background", toml_string(&src.media.background)),
         ("volume", "steps", src.volume.steps.to_string()),
@@ -4370,6 +4455,9 @@ pub fn load_layout(name: &str) -> Result<String, String> {
         if let Err(e) = keep_weather(&config_path(), &old.weather) {
             crate::warn!("could not keep the weather: {e}");
         }
+        if let Err(e) = keep_media(&config_path(), &old.media) {
+            crate::warn!("could not keep the media source: {e}");
+        }
         if let Err(e) = keep_pet(&config_path(), &old.pet) {
             crate::warn!("could not keep the pet: {e}");
         }
@@ -4543,6 +4631,7 @@ pub fn load_builtin(index: usize) -> Result<String, String> {
         // layout brings its own title bar switch and skin; only the blacklist
         // is shared.
         let _ = keep_weather(&path, &old.weather);
+        let _ = keep_media(&path, &old.media);
         let _ = keep_pet(&path, &old.pet);
         let _ = keep_clipboard(&path, &old.clipboard);
         let _ = keep_keys(&path, &old.keys);

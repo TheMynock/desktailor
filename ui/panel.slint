@@ -130,6 +130,9 @@ export global MediaState {
     // The cover of the current song, from its tags.
     in property <bool> has-cover;
     in property <image> cover;
+    // How far the track has played and its length, in seconds; 0 when unknown.
+    in property <float> position: 0;
+    in property <float> duration: 0;
     callback prev();
     callback toggle();
     callback next();
@@ -5408,6 +5411,33 @@ export component PanelWindow inherits Window {
     // `[bar.showdesktop] icon`: 0 none, 1 window, 2 monitor, 3 overlap,
     // 4 desktop, 5 classic.
     in property <int> showdesktop-icon: 1;
+    // `[bar.panel] mode = "island"`: a floating pill at the middle of its edge.
+    in property <bool> island: false;
+    // True while the island shows only its small pill, not the module row.
+    in property <bool> island-compact: false;
+    // The time shown in the compact pill, from host.rs. The short one has
+    // no am/pm mark, for the narrow pill along a side.
+    in property <string> compact-time: "";
+    in property <string> compact-time-short: "";
+    // A dynamic island peek in the closed capsule: 0 none, 1 media, 2 volume,
+    // 3 weather, 4 weather alert, 5 notification, 6 stopwatch or timer,
+    // 7 battery charging.
+    in property <int> island-peek: 0;
+    in property <string> peek-title: "";
+    in property <string> peek-sub: "";
+    // The media progress ring on the closed capsule: the whole track and the
+    // played part as path commands in a box island-ring-w by island-ring-h.
+    in property <bool> island-ring-show: false;
+    in property <string> island-ring-track: "";
+    in property <string> island-ring-progress: "";
+    in property <float> island-ring-w: 1;
+    in property <float> island-ring-h: 1;
+    // Click the compact pill: open the module row.
+    callback island-toggle();
+    // Click a peek: open the module row, or read the alert.
+    callback island-peek-click();
+    // Right click a peek: hide it now.
+    callback island-peek-dismiss();
 
     // Clear, so the rounded corners show the desktop through the window.
     background: transparent;
@@ -5420,8 +5450,393 @@ export component PanelWindow inherits Window {
         y: 0px;
         width: 100%;
         height: 100%;
-        border-radius: root.corner-radius;
+        border-radius: root.island && root.corner-radius <= 0px ? root.height / 2 : root.corner-radius;
         background: root.bar-background;
+    }
+
+    // Media progress around the outer edge of the closed island capsule.
+    if root.island && root.island-ring-show : Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+
+        Path {
+            width: 100%;
+            height: 100%;
+            viewbox-width: root.island-ring-w;
+            viewbox-height: root.island-ring-h;
+            commands: root.island-ring-track;
+            fill: transparent;
+            stroke: PanelTheme.text;
+            stroke-width: 2px;
+            opacity: 0.2;
+        }
+        Path {
+            width: 100%;
+            height: 100%;
+            viewbox-width: root.island-ring-w;
+            viewbox-height: root.island-ring-h;
+            commands: root.island-ring-progress;
+            fill: transparent;
+            stroke: PanelTheme.text;
+            stroke-width: 2px;
+        }
+    }
+
+    // The island when closed: a small pill with the time and, while a song
+    // plays, its cover or a music note. A bar along the top or bottom lays the
+    // items out in a row; a bar along a side stacks them in a column.
+    if root.island && root.island-compact : Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+
+        // A dynamic island peek: the reason the closed island woke up.
+        if root.island-peek != 0 : Rectangle {
+            x: 0px;
+            y: 0px;
+            width: 100%;
+            height: 100%;
+
+            if root.vertical : VerticalLayout {
+                x: 2px;
+                y: 4px;
+                width: root.width - 4px;
+                height: root.height - 8px;
+                alignment: center;
+                spacing: 3px;
+
+                if root.island-peek == 1 : HorizontalLayout {
+                    alignment: center;
+                    if MediaState.has-cover : Rectangle {
+                        width: 20px;
+                        height: 20px;
+                        border-radius: 10px;
+                        clip: true;
+                        Image {
+                            width: 100%;
+                            height: 100%;
+                            source: MediaState.cover;
+                            image-fit: cover;
+                        }
+                    }
+                    if !MediaState.has-cover : Text {
+                        text: "♪";
+                        color: PanelTheme.text;
+                        font-size: 14px;
+                    }
+                }
+                if root.island-peek == 2 : HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 18px;
+                        height: 18px;
+                        Path {
+                            x: 0px;
+                            y: 0px;
+                            width: 100%;
+                            height: 100%;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            commands: "M 2.5 8.5 L 8 8.5 L 14 2.5 L 14 21.5 L 8 15.5 L 2.5 15.5 Z";
+                            fill: VolumeState.muted ? #ff3b30 : #ffffff;
+                            stroke: #000000;
+                            stroke-width: 1.6px;
+                        }
+                    }
+                }
+                if root.island-peek == 3 : HorizontalLayout {
+                    alignment: center;
+                    WeatherIcon {
+                        width: 20px;
+                        height: 20px;
+                        code: WeatherState.code;
+                    }
+                }
+                if root.island-peek == 4 : HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 20px;
+                        height: 20px;
+                        border-radius: 10px;
+                        background: #e5484d;
+                        Text {
+                            width: 100%;
+                            height: 100%;
+                            text: "!";
+                            color: #ffffff;
+                            font-size: 13px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                if root.island-peek == 7 : HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 20px;
+                        height: 20px;
+                        Path {
+                            x: 0px;
+                            y: 0px;
+                            width: 100%;
+                            height: 100%;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            commands: "M 12.5 1.5 L 4.5 13 L 10.5 13 L 9 22.5 L 18.5 10 L 12 10 Z";
+                            fill: PanelTheme.text;
+                        }
+                    }
+                }
+                Text {
+                    width: 100%;
+                    text: root.peek-title;
+                    color: PanelTheme.text;
+                    font-size: 10px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                    overflow: elide;
+                }
+                if root.peek-sub != "" : Text {
+                    width: 100%;
+                    text: root.peek-sub;
+                    color: PanelTheme.text;
+                    font-size: 8px;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                    overflow: elide;
+                    opacity: 0.7;
+                }
+            }
+
+            if !root.vertical : Rectangle {
+                x: 0px;
+                y: 0px;
+                width: 100%;
+                height: 100%;
+
+                // The cover, the speaker, the weather or the alert mark at the
+                // left. A notification has a small blue dot.
+                if root.island-peek == 1 : Rectangle {
+                    x: 12px;
+                    y: 6px;
+                    width: 20px;
+                    height: 20px;
+                    border-radius: 10px;
+                    clip: true;
+                    if MediaState.has-cover : Image {
+                        width: 100%;
+                        height: 100%;
+                        source: MediaState.cover;
+                        image-fit: cover;
+                    }
+                    if !MediaState.has-cover : Text {
+                        width: 100%;
+                        height: 100%;
+                        text: "♪";
+                        color: PanelTheme.text;
+                        font-size: 14px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+                if root.island-peek == 2 : Rectangle {
+                    x: 12px;
+                    y: 6px;
+                    width: 20px;
+                    height: 20px;
+                    Path {
+                        x: 0px;
+                        y: 0px;
+                        width: 100%;
+                        height: 100%;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: "M 2.5 8.5 L 8 8.5 L 14 2.5 L 14 21.5 L 8 15.5 L 2.5 15.5 Z";
+                        fill: VolumeState.muted ? #ff3b30 : #ffffff;
+                        stroke: #000000;
+                        stroke-width: 1.6px;
+                    }
+                }
+                if root.island-peek == 3 : WeatherIcon {
+                    x: 12px;
+                    y: 6px;
+                    width: 20px;
+                    height: 20px;
+                    code: WeatherState.code;
+                }
+                if root.island-peek == 4 : Rectangle {
+                    x: 12px;
+                    y: 6px;
+                    width: 20px;
+                    height: 20px;
+                    border-radius: 10px;
+                    background: #e5484d;
+                    Text {
+                        width: 100%;
+                        height: 100%;
+                        text: "!";
+                        color: #ffffff;
+                        font-size: 13px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+                if root.island-peek == 5 : Rectangle {
+                    x: 15px;
+                    y: 12px;
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    background: #3daee9;
+                }
+                if root.island-peek == 7 : Rectangle {
+                    x: 12px;
+                    y: 6px;
+                    width: 20px;
+                    height: 20px;
+                    Path {
+                        x: 0px;
+                        y: 0px;
+                        width: 100%;
+                        height: 100%;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        commands: "M 12.5 1.5 L 4.5 13 L 10.5 13 L 9 22.5 L 18.5 10 L 12 10 Z";
+                        fill: PanelTheme.text;
+                    }
+                }
+                // Peek text: a notification dot or a stopwatch leaves room at
+                // the left instead of the usual icon.
+                Text {
+                    x: root.island-peek == 6 ? 10px : (root.island-peek == 5 ? 30px : 42px);
+                    y: root.peek-sub != "" ? 3px : 0px;
+                    width: root.width - (root.island-peek == 6 ? 20px : (root.island-peek == 5 ? 42px : 54px));
+                    height: root.peek-sub != "" ? 15px : root.height;
+                    text: root.peek-title;
+                    color: PanelTheme.text;
+                    font-size: 12px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                if root.peek-sub != "" : Text {
+                    x: root.island-peek == 6 ? 10px : (root.island-peek == 5 ? 30px : 42px);
+                    y: 16px;
+                    width: root.width - (root.island-peek == 6 ? 20px : (root.island-peek == 5 ? 42px : 54px));
+                    height: 13px;
+                    text: root.peek-sub;
+                    color: PanelTheme.text;
+                    font-size: 9px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    opacity: 0.7;
+                }
+            }
+        }
+
+        if root.island-peek == 0 && root.vertical : VerticalLayout {
+            x: 0px;
+            y: 0px;
+            width: 100%;
+            height: 100%;
+            alignment: center;
+            spacing: 4px;
+
+            if MediaState.has-cover : HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 18px;
+                    height: 18px;
+                    border-radius: 9px;
+                    clip: true;
+                    Image {
+                        width: 100%;
+                        height: 100%;
+                        source: MediaState.cover;
+                        image-fit: cover;
+                    }
+                }
+            }
+            if !MediaState.has-cover && MediaState.has-track : Text {
+                text: "♪";
+                color: PanelTheme.text;
+                font-size: 14px;
+                horizontal-alignment: center;
+                width: 100%;
+            }
+            Text {
+                text: root.compact-time-short;
+                color: PanelTheme.text;
+                font-size: 10px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                width: 100%;
+                overflow: elide;
+            }
+        }
+
+        if root.island-peek == 0 && !root.vertical : HorizontalLayout {
+            x: 0px;
+            y: 0px;
+            width: 100%;
+            height: 100%;
+            alignment: center;
+            spacing: 6px;
+
+            if MediaState.has-cover : VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 18px;
+                    height: 18px;
+                    border-radius: 9px;
+                    clip: true;
+                    Image {
+                        width: 100%;
+                        height: 100%;
+                        source: MediaState.cover;
+                        image-fit: cover;
+                    }
+                }
+            }
+            if !MediaState.has-cover && MediaState.has-track : VerticalLayout {
+                alignment: center;
+                Text {
+                    text: "♪";
+                    color: PanelTheme.text;
+                    font-size: 14px;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Text {
+                    text: root.compact-time;
+                    color: PanelTheme.text;
+                    font-size: 14px;
+                    font-weight: 600;
+                }
+            }
+        }
+
+        island-touch := TouchArea {
+            clicked => {
+                if root.island-peek != 0 {
+                    root.island-peek-click();
+                } else {
+                    root.island-toggle();
+                }
+            }
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.up && event.button == PointerEventButton.right && root.island-peek != 0) {
+                    root.island-peek-dismiss();
+                }
+            }
+        }
     }
 
     for slot in root.slots : Rectangle {

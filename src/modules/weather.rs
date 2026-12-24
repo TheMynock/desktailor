@@ -72,6 +72,30 @@ pub fn set_source(city: &str, metric: bool, every: u64, provider: WeatherProvide
     }
 }
 
+/// The newest report for an island peek: the report version, the
+/// temperature, the conditions and the first active alert's name when
+/// there is one.
+pub fn report_peek() -> (u64, String, String, Option<String>) {
+    let s = store();
+    match &s.view {
+        Some(view) => (
+            s.version,
+            view.temp.clone(),
+            view.summary.clone(),
+            view.alerts.first().map(|a| a.event.clone()),
+        ),
+        None => (s.version, String::new(), String::new(), None),
+    }
+}
+
+/// Read the active weather alerts in their dialog.
+pub fn show_alert() {
+    let view = store().view.clone();
+    if let Some(view) = view {
+        crate::popup::show_weather_alert(&view.alerts);
+    }
+}
+
 /// Read the weather now, on a thread of its own. A read that is already on its
 /// way answers for this request too.
 pub fn request_refresh() {
@@ -131,6 +155,10 @@ fn show(ui: &PanelWindow) {
     }
     if g.get_code() != code {
         g.set_code(code);
+    }
+    let summary = report.as_ref().map(|r| r.summary()).unwrap_or("");
+    if g.get_summary() != summary {
+        g.set_summary(summary.into());
     }
     let alerts = report.as_ref().map(|r| r.alerts.len()).unwrap_or(0) as i32;
     if g.get_alerts() != alerts {

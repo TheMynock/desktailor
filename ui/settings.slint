@@ -13,6 +13,8 @@ export global SettingsState {
     in property <int> edge: 1;
     // false = the whole edge, true = a shorter dock that floats
     in property <bool> dock: false;
+    // 0 whole edge, 1 dock, 2 island
+    in property <int> mode: 0;
     // true = the bar waits past its edge until the mouse touches that edge
     in property <bool> autohide: false;
     // The screen the bar sits on: 0 is the main screen. The config file
@@ -3384,8 +3386,8 @@ export component SettingsWindow inherits Window {
                 x: 150px;
                 width: 250px;
                 y: 1px;
-                options: ["Whole edge", "Dock"];
-                selected: SettingsState.dock ? 1 : 0;
+                options: ["Whole edge", "Dock", "Island"];
+                selected: SettingsState.mode;
                 picked(v) => { SettingsState.choose("mode", v); }
             }
         }
@@ -3418,7 +3420,7 @@ export component SettingsWindow inherits Window {
 
         SettingRow {
             label: "Bar thickness";
-            help: "Bar thickness, 24 to 120 px.";
+            help: "Bar thickness, 32 to 120 px. On an island this is the height of the open row; the closed capsule stays 32 px.";
             help-id: 4012;
             Stepper {
                 x: 150px;
@@ -3432,7 +3434,7 @@ export component SettingsWindow inherits Window {
 
         SettingRow {
             label: "Dock maximum";
-            help: "Longest dock, in dock mode. 0 means one third of the screen edge, the largest size.";
+            help: "Longest dock or island, in dock or island mode. 0 means one third of the screen edge for a dock, and the whole edge for an island.";
             help-id: 4013;
             Stepper {
                 x: 150px;
@@ -3447,7 +3449,7 @@ export component SettingsWindow inherits Window {
 
         SettingRow {
             label: "Dock margin";
-            help: "Gap between the dock and the screen edge, in dock mode.";
+            help: "Gap between the dock or island and the screen edge, in dock or island mode.";
             help-id: 4014;
             Stepper {
                 x: 150px;
@@ -5086,8 +5088,8 @@ export component SettingsWindow inherits Window {
 
             // Media: the bar's own music player or the Windows media session.
             if SettingsState.module-kinds[SettingsState.page - 8] == "media" : Text {
-                height: 58px;
-                text: "Plays audio files from its own playlist (MP3, FLAC, WAV, OGG and M4A), or controls the Windows media session: a radio page in a browser, or another player that shows in the Windows media card. With the bar's own player, a click on the module opens the playlist.";
+                height: 72px;
+                text: "Plays audio files from its own playlist (MP3, FLAC, WAV, OGG and M4A), or controls the Windows media session: a radio page in a browser, or another player that shows in the Windows media card. Every media module, on every bar, follows this source and shows the same song. With the bar's own player, a click on the module opens the playlist.";
                 color: PopupTheme.dim;
                 font-size: 11px;
                 wrap: word-wrap;

@@ -46,6 +46,9 @@ pub struct Snapshot {
     pub key: String,
     /// The song picture, as the bytes the app gave Windows.
     pub artwork: Option<Arc<Vec<u8>>>,
+    /// How far the song has played and its length, in seconds; 0 when unknown.
+    pub position: f64,
+    pub duration: f64,
     /// Goes up on every change, so a module can skip updates it has drawn.
     pub version: u64,
 }
@@ -314,6 +317,10 @@ fn poll(
         None => (String::new(), String::new(), String::new()),
     };
     let has_track = !title.is_empty() || !artist.is_empty();
+    let (position, duration) = match session.GetTimelineProperties() {
+        Ok(tl) => timeline(&tl, playing),
+        Err(_) => (0.0, 0.0),
+    };
     let key = format!("{title}\u{1}{artist}\u{1}{album}");
     // Read the old snapshot, then the picture, outside the lock: the bar
     // reads the snapshot on the UI thread.
@@ -364,6 +371,8 @@ fn poll(
         can_next,
         key,
         artwork,
+        position,
+        duration,
         version: if changed {
             prev.version.wrapping_add(1)
         } else {
@@ -371,6 +380,35 @@ fn poll(
         },
     };
     *SNAPSHOT.lock().unwrap_or_else(|e| e.into_inner()) = Some(snapshot);
+}
+
+/// The played part and length of the song, from the session timeline. The
+/// position only counts up while the song plays.
+fn timeline(
+    tl: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionTimelineProperties,
+    playing: bool,
+) -> (f64, f64) {
+    let ticks = |v: windows::core::Result<windows::Foundation::TimeSpan>| {
+        v.map(|t| t.Duration).unwrap_or(0) as f64 / 10_000_000.0
+    };
+    let start = ticks(tl.StartTime());
+    let end = ticks(tl.EndTime());
+    let mut pos = ticks(tl.Position());
+    let dur = end - start;
+    if dur <= 0.0 {
+        return (0.0, 0.0);
+    }
+    if playing {
+        if let Ok(updated) = tl.LastUpdatedTime() {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos() as i64 / 100 + 116_444_736_000_000_000)
+                .unwrap_or(0);
+            let elapsed = (now - updated.UniversalTime).max(0) as f64 / 10_000_000.0;
+            pos += elapsed;
+        }
+    }
+    (pos.clamp(0.0, dur), dur)
 }
 
 /// No session: keep the old version, so the bar clears the song once.

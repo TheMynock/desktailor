@@ -117,6 +117,12 @@ struct BarWindow {
     /// The rectangle the shell keeps for the bar. When it changes, the shell
     /// must work the space out again, or a window stays over the bar.
     reserved: Option<RECT>,
+    /// True while an island bar shows its full row of modules.
+    island_open: bool,
+    /// When the pointer left an open island, for the auto-close.
+    island_left: Option<std::time::Instant>,
+    /// The peek in the closed capsule, with its end time: (ends, kind).
+    island_peek: Option<(std::time::Instant, u8)>,
 }
 
 // Slint objects aren't Send, so the bars live on the UI thread only.
@@ -240,6 +246,144 @@ fn set_bar_monitor(index: usize, rect: RECT) {
             b.monitor = Some(rect);
         }
     });
+}
+
+fn clear_bar_reserved(index: usize) {
+    WINDOWS.with(|w| {
+        if let Some(b) = w.borrow_mut().get_mut(index) {
+            b.reserved = None;
+        }
+    });
+}
+
+fn island_is_open(index: usize) -> bool {
+    WINDOWS.with(|w| {
+        w.borrow()
+            .get(index)
+            .map(|b| b.island_open)
+            .unwrap_or(false)
+    })
+}
+
+fn island_mark_left(index: usize, at: Option<std::time::Instant>) {
+    WINDOWS.with(|w| {
+        if let Some(b) = w.borrow_mut().get_mut(index) {
+            b.island_left = at;
+        }
+    });
+}
+
+fn island_left_at(index: usize) -> Option<std::time::Instant> {
+    WINDOWS.with(|w| w.borrow().get(index).and_then(|b| b.island_left))
+}
+
+/// Open or close an island bar. The host lays its modules out again, and the
+/// window takes its new size.
+pub fn set_island_open(index: usize, open: bool) {
+    let cfg = current_config();
+    let Some(bar) = cfg.bars.get(index) else {
+        return;
+    };
+    if bar.panel.mode != Mode::Island || island_is_open(index) == open {
+        return;
+    }
+    WINDOWS.with(|w| {
+        if let Some(b) = w.borrow_mut().get_mut(index) {
+            b.island_open = open;
+            b.island_left = None;
+            b.island_peek = None;
+        }
+    });
+    if let Some(h) = host_of(index) {
+        h.set_island_open(open);
+    }
+    let hwnd = bar_hwnd(index);
+    if !hwnd.0.is_null() {
+        position_appbar(hwnd, index, true);
+    }
+    // The resize already pumps for the new window size; pump again for the
+    // case where the window keeps its size (or cannot move now).
+    if let Some(h) = host_of(index) {
+        h.pump();
+    }
+}
+
+/// Show a peek in a closed island's capsule for `ms` milliseconds.
+pub fn set_island_peek(index: usize, kind: u8, ms: u64) {
+    let cfg = current_config();
+    let Some(bar) = cfg.bars.get(index) else {
+        return;
+    };
+    if bar.panel.mode != Mode::Island || island_is_open(index) {
+        return;
+    }
+    let until = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+    WINDOWS.with(|w| {
+        if let Some(b) = w.borrow_mut().get_mut(index) {
+            b.island_peek = Some((until, kind));
+        }
+    });
+    let hwnd = bar_hwnd(index);
+    if !hwnd.0.is_null() {
+        position_appbar(hwnd, index, true);
+    }
+}
+
+/// Right-click on an island peek: hide it at once, and put the window back
+/// to the small pill.
+pub fn dismiss_island_peek(index: usize) {
+    let had = WINDOWS.with(|w| {
+        w.borrow_mut()
+            .get_mut(index)
+            .and_then(|b| b.island_peek.take())
+            .is_some()
+    });
+    if !had {
+        return;
+    }
+    if let Some(h) = host_of(index) {
+        h.dismiss_peek();
+    }
+    let hwnd = bar_hwnd(index);
+    if !hwnd.0.is_null() {
+        position_appbar(hwnd, index, true);
+    }
+}
+
+/// Remove an island's peek, and put its window back to the small pill.
+pub fn clear_island_peek(index: usize) {
+    let had = WINDOWS.with(|w| {
+        w.borrow_mut()
+            .get_mut(index)
+            .and_then(|b| b.island_peek.take())
+            .is_some()
+    });
+    if !had {
+        return;
+    }
+    if let Some(h) = host_of(index) {
+        h.clear_island_peek_ui();
+    }
+    let hwnd = bar_hwnd(index);
+    if !hwnd.0.is_null() {
+        position_appbar(hwnd, index, true);
+    }
+}
+
+/// A click on an island peek: an alert opens its dialog, every other peek
+/// opens the module row.
+pub fn island_peek_click(index: usize) {
+    let kind = WINDOWS.with(|w| {
+        w.borrow()
+            .get(index)
+            .and_then(|b| b.island_peek.map(|(_, kind)| kind))
+    });
+    if kind == Some(4) {
+        clear_island_peek(index);
+        with_bar(index, crate::modules::weather::show_alert);
+    } else {
+        set_island_open(index, true);
+    }
 }
 
 /// Ask for a dock `px` device pixels long, on the active bar. The host adds up
@@ -470,6 +614,19 @@ unsafe extern "system" fn ctrl_handler(_ctrl_type: u32) -> BOOL {
 
 // ------------------------------------------------------------ fullscreen ----
 
+/// True when a fullscreen app covers the screen this bar is on. A fullscreen
+/// app on another screen leaves this bar alone: its peeks and its open row
+/// still work.
+fn covered_by_fullscreen(cfg: &Config, index: usize) -> bool {
+    if !FULLSCREEN.with(|f| f.get()) {
+        return false;
+    }
+    match FULLSCREEN_MON.with(|m| m.get()) {
+        Some(mon) => monitor_of_bar(cfg, index) == mon,
+        None => true,
+    }
+}
+
 /// Hide the bars on one screen: a fullscreen app owns that screen. The bars on
 /// the other screens stay where they are, and nothing moves them: the app finds
 /// the desktop as it left it.
@@ -576,7 +733,7 @@ fn autohide_tick() {
     }
     for index in 0..count {
         let p = &cfg.bars[index].panel;
-        if !p.autohide {
+        if !p.autohide || p.mode == Mode::Island {
             continue;
         }
         let Some(full) = WINDOWS.with(|w| w.borrow().get(index).and_then(|b| b.full)) else {
@@ -751,7 +908,10 @@ pub fn free_rect(mon: RECT) -> RECT {
             .iter()
             .enumerate()
             .filter(|(i, b)| {
-                b.panel.edge == edge && !b.panel.autohide && monitor_of_bar(&cfg, *i) == mon
+                b.panel.mode != Mode::Island
+                    && b.panel.edge == edge
+                    && !b.panel.autohide
+                    && monitor_of_bar(&cfg, *i) == mon
             })
             .map(|(_, b)| {
                 let margin = if b.panel.mode == Mode::Dock {
@@ -813,7 +973,7 @@ fn shell_register_bar(index: usize, cfg: &Config) {
     let Some((p, rc)) = bar_strip(cfg, index, panel_dpi(hwnd)) else {
         return;
     };
-    if p.autohide {
+    if p.autohide || p.mode == Mode::Island {
         return;
     }
     register_appbar(hwnd);
@@ -882,7 +1042,9 @@ fn edge_reserved(cfg: &Config, edge: Edge, dpi: i32, mon: RECT) -> i32 {
     cfg.bars
         .iter()
         .enumerate()
-        .filter(|(i, b)| b.panel.edge == edge && monitor_of_bar(cfg, *i) == mon)
+        .filter(|(i, b)| {
+            b.panel.mode != Mode::Island && b.panel.edge == edge && monitor_of_bar(cfg, *i) == mon
+        })
         .map(|(_, b)| {
             let margin = if b.panel.mode == Mode::Dock {
                 s(b.panel.dock_margin)
@@ -957,22 +1119,293 @@ fn off_screen(mut win: RECT, edge: Edge, mon: RECT) -> RECT {
     win
 }
 
+/// The length of an island peek along the edge, logical pixels.
+fn peek_length(kind: u8, horizontal: bool) -> i32 {
+    match (kind, horizontal) {
+        (1, true) => 230,
+        (1, false) => 150,
+        (2, true) => 130,
+        (2, false) => 84,
+        (3, true) => 160,
+        (3, false) => 104,
+        (4, true) => 320,
+        (4, false) => 176,
+        (5, true) => 210,
+        (5, false) => 120,
+        (6, true) => 150,
+        (6, false) => 100,
+        (7, true) => 140,
+        (7, false) => 96,
+        _ => {
+            if horizontal {
+                124
+            } else {
+                72
+            }
+        }
+    }
+}
+
+/// Width of a side island peek. A side capsule is only 32 px wide, which
+/// splits words on a narrow line, so a peek grows inward to fit its text.
+fn peek_width(kind: u8) -> i32 {
+    match kind {
+        1 => 132,
+        2 => 72,
+        3 => 104,
+        4 => 132,
+        5 => 132,
+        6 => 80,
+        7 => 80,
+        _ => config::ISLAND_CAPSULE,
+    }
+}
+
+/// Place an island bar: a floating pill at the middle of its edge. It keeps
+/// no room on the desktop, like an auto-hide bar. Closed, it is a small pill;
+/// open, it is as long as its modules need, up to the edge.
+fn position_island(hwnd: HWND, index: usize, cfg: &Config, p: &PanelCfg, dpi: i32, show: bool) {
+    let s = |v: i32| v * dpi / 96;
+    let mon = monitor_of_bar(cfg, index);
+    let was = bar_registered(index);
+    if was {
+        unregister_appbar(hwnd);
+        set_bar_registered(index, false);
+    }
+    let had_space = bar_reserved(index).is_some();
+    clear_bar_reserved(index);
+    let new_screen = matches!(bar_monitor(index), Some(prev) if prev != mon);
+    set_bar_monitor(index, mon);
+    if was || had_space || new_screen {
+        shell_needs_rebuild();
+    }
+    // The closed capsule is always thin. The bar's thickness sets only the
+    // height of the open row. A peek on a side edge is wider, so its text
+    // wraps at words and not in the middle of one.
+    let open = island_is_open(index);
+    let peek = WINDOWS.with(|w| {
+        w.borrow()
+            .get(index)
+            .and_then(|b| b.island_peek.map(|(_, kind)| kind))
+    });
+    let thickness = if open {
+        s(p.thickness)
+    } else {
+        match (peek, p.edge.is_horizontal()) {
+            (Some(kind), false) => s(peek_width(kind)),
+            _ => s(config::ISLAND_CAPSULE),
+        }
+    };
+    let margin = s(p.dock_margin);
+    let edge_len = if p.edge.is_horizontal() {
+        mon.right - mon.left
+    } else {
+        mon.bottom - mon.top
+    };
+    let len = if open {
+        let content = cfg
+            .bars
+            .get(index)
+            .map(|b| b.content_length(dpi))
+            .unwrap_or(0);
+        let asked = WINDOWS
+            .with(|w| w.borrow().get(index).map(|b| b.dock_want))
+            .unwrap_or(0)
+            .max(0);
+        let want = if asked > 0 { asked } else { content };
+        let limit = edge_len - 2 * margin;
+        let max_len = if p.dock_max_length > 0 {
+            s(p.dock_max_length).min(limit)
+        } else {
+            limit
+        };
+        want.min(max_len.max(1))
+    } else {
+        // Small pill: the time and maybe the song cover, or a peek with its
+        // own length. A pill along a side stacks its items, so it is shorter
+        // than one along the top or bottom.
+        let logical = match peek {
+            Some(kind) => peek_length(kind, p.edge.is_horizontal()),
+            None => {
+                if p.edge.is_horizontal() {
+                    124
+                } else {
+                    72
+                }
+            }
+        };
+        s(logical).min((edge_len - 2 * margin).max(1))
+    };
+    let mut win = RECT::default();
+    if p.edge.is_horizontal() {
+        win.left = mon.left + (edge_len - len) / 2;
+        win.right = win.left + len;
+        if p.edge == Edge::Top {
+            win.top = mon.top + margin;
+            win.bottom = win.top + thickness;
+        } else {
+            win.bottom = mon.bottom - margin;
+            win.top = win.bottom - thickness;
+        }
+    } else {
+        win.top = mon.top + (edge_len - len) / 2;
+        win.bottom = win.top + len;
+        if p.edge == Edge::Left {
+            win.left = mon.left + margin;
+            win.right = win.left + thickness;
+        } else {
+            win.right = mon.right - margin;
+            win.left = win.right - thickness;
+        }
+    }
+    win.left = win.left.max(mon.left);
+    win.top = win.top.max(mon.top);
+    win.right = win.right.min(mon.right).max(win.left);
+    win.bottom = win.bottom.min(mon.bottom).max(win.top);
+    set_bar_shown(index, true);
+    set_bar_full(index, win);
+    set_bar_rect(index, win);
+    unsafe {
+        let mut now = RECT::default();
+        if GetWindowRect(hwnd, &mut now).is_ok()
+            && IsWindowVisible(hwnd).as_bool()
+            && now.left == win.left
+            && now.top == win.top
+            && now.right == win.right
+            && now.bottom == win.bottom
+        {
+            return;
+        }
+        let mut flags = SWP_NOACTIVATE;
+        if show {
+            flags |= SWP_SHOWWINDOW;
+        }
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            win.left,
+            win.top,
+            win.right - win.left,
+            win.bottom - win.top,
+            flags,
+        );
+    }
+}
+
+/// Close an open island after the pointer has been away for a short time.
+fn island_tick() {
+    let cfg = current_config();
+    let count = WINDOWS.with(|w| w.borrow().len()).min(cfg.bars.len());
+    let now = std::time::Instant::now();
+    let mut any = false;
+    for (index, bar) in cfg.bars.iter().enumerate().take(count) {
+        if bar.panel.mode != Mode::Island || covered_by_fullscreen(&cfg, index) {
+            continue;
+        }
+        if island_is_open(index) {
+            any = true;
+            continue;
+        }
+        let mut pt = POINT::default();
+        let cursor_ok = unsafe { GetCursorPos(&mut pt) }.is_ok();
+        let peek = WINDOWS.with(|w| w.borrow().get(index).and_then(|b| b.island_peek));
+        let Some((until, kind)) = peek else {
+            continue;
+        };
+        if kind == 6 {
+            let running = crate::popup::stopwatch_running().is_some();
+            let dismissed = host_of(index).is_some_and(|h| h.live_dismissed());
+            if !running || dismissed {
+                clear_island_peek(index);
+            }
+            continue;
+        }
+        if now >= until {
+            clear_island_peek(index);
+            continue;
+        }
+        // Keep a peek open while the pointer rests on the capsule.
+        if !cursor_ok {
+            continue;
+        }
+        let Some(rc) = WINDOWS.with(|w| w.borrow().get(index).and_then(|b| b.rect)) else {
+            continue;
+        };
+        let inside = pt.x >= rc.left && pt.x < rc.right && pt.y >= rc.top && pt.y < rc.bottom;
+        if inside {
+            let hold = std::time::Duration::from_millis(1000);
+            let until = now + hold;
+            WINDOWS.with(|w| {
+                if let Some(b) = w.borrow_mut().get_mut(index) {
+                    if let Some(p) = b.island_peek.as_mut() {
+                        p.0 = until;
+                    }
+                }
+            });
+            if let Some(h) = host_of(index) {
+                h.hold_peek(1000);
+            }
+        }
+    }
+    if !any || popup::any_open() {
+        return;
+    }
+    let mut pt = POINT::default();
+    if unsafe { GetCursorPos(&mut pt) }.is_err() {
+        return;
+    }
+    for (index, bar) in cfg.bars.iter().enumerate().take(count) {
+        if bar.panel.mode != Mode::Island
+            || !island_is_open(index)
+            || covered_by_fullscreen(&cfg, index)
+        {
+            continue;
+        }
+        let Some(rc) = WINDOWS.with(|w| w.borrow().get(index).and_then(|b| b.rect)) else {
+            continue;
+        };
+        let inside = pt.x >= rc.left - AUTOHIDE_FRINGE
+            && pt.x < rc.right + AUTOHIDE_FRINGE
+            && pt.y >= rc.top - AUTOHIDE_FRINGE
+            && pt.y < rc.bottom + AUTOHIDE_FRINGE;
+        if inside {
+            island_mark_left(index, None);
+        } else if island_left_at(index).is_none() {
+            island_mark_left(index, Some(std::time::Instant::now()));
+        } else if island_left_at(index).is_some_and(|t| t.elapsed().as_millis() >= 2500) {
+            set_island_open(index, false);
+        }
+    }
+}
+
 /// Reserve space with the shell (QUERYPOS/SETPOS), then place the window.
 /// The resulting WM_SIZE tells the host to re-layout and redraw.
 /// `show` is false for the first placement at startup: it gives the bar the
 /// size it will have, so the first frame drawn is already the right layout.
 fn position_appbar(hwnd: HWND, index: usize, show: bool) {
-    // The screen belongs to the fullscreen app: no shell call at all now. The
-    // bars are placed again when the app is gone (see `fullscreen_tick`).
-    if FULLSCREEN.with(|f| f.get()) {
-        return;
-    }
     let cfg = current_config();
+    // The screen belongs to the fullscreen app: no shell call at all now. The
+    // bars are placed again when the app is gone (see `fullscreen_tick`). An
+    // island on another screen keeps working: it reserves no space, so it
+    // only moves its own window.
+    if FULLSCREEN.with(|f| f.get()) {
+        let island = cfg
+            .bars
+            .get(index)
+            .is_some_and(|b| b.panel.mode == Mode::Island);
+        if covered_by_fullscreen(&cfg, index) || !island {
+            return;
+        }
+    }
     let dpi = panel_dpi(hwnd);
     let Some((p, rc)) = bar_strip(&cfg, index, dpi) else {
         return;
     };
     let p = &p;
+    if p.mode == Mode::Island {
+        position_island(hwnd, index, &cfg, p, dpi, show);
+        return;
+    }
     let s = |v: i32| v * dpi / 96;
     let margin = if p.mode == Mode::Dock {
         s(p.dock_margin)
@@ -1307,6 +1740,9 @@ unsafe fn open_bar(index: usize) -> bool {
             registered: false,
             monitor: None,
             reserved: None,
+            island_open: false,
+            island_left: None,
+            island_peek: None,
         })
     });
     HOSTS.with(|h| h.borrow_mut().push(None));
@@ -1505,7 +1941,10 @@ unsafe fn handle_message(
                     shell_rebuild_tick();
                 }
                 TIMER_FULLSCREEN => fullscreen_tick(),
-                TIMER_AUTOHIDE => autohide_tick(),
+                TIMER_AUTOHIDE => {
+                    autohide_tick();
+                    island_tick();
+                }
                 TIMER_REAPPLY => {
                     // Explorer restarted: its new taskbar is visible again and
                     // every bar lost its registration.

@@ -33,6 +33,18 @@ pub fn show_playlist() {
     crate::popup::open_playlist(SLOT_OFFSET.with(|o| o.get()));
 }
 
+/// Save a new source for every media module, from the menu.
+pub fn set_source(source: MediaSource) {
+    let path = crate::config::config_path();
+    let value = format!("\"{}\"", source.word());
+    if let Err(e) = crate::config::set_media_value(&path, "source", &value) {
+        crate::warn!("media: could not save the source: {e}");
+        return;
+    }
+    crate::popup::refresh_media_source(source);
+    crate::request_reload();
+}
+
 /// Remember which source the open module menu belongs to.
 pub fn set_menu_source(source: MediaSource) {
     MENU_SOURCE.with(|s| s.set(source));
@@ -533,6 +545,8 @@ fn sync(ui: &PanelWindow, state: &Rc<RefCell<State>>) {
 
 fn sync_local(ui: &PanelWindow, state: &Rc<RefCell<State>>) {
     let view = player::view();
+    let g = ui.global::<MediaState>();
+    push_progress(&g, view.has_track, view.position, view.duration);
     let (show_cover, changed): (Option<Image>, bool) = {
         let mut st = state.borrow_mut();
         let cover_changed = st.cover.update(&view.track);
@@ -547,7 +561,6 @@ fn sync_local(ui: &PanelWindow, state: &Rc<RefCell<State>>) {
         crate::popup::sync_playlist();
         return;
     }
-    let g = ui.global::<MediaState>();
     push_controls(&g, true, true, true);
     if g.get_title().as_str() != view.title {
         g.set_title(view.title.into());
@@ -571,6 +584,8 @@ fn sync_local(ui: &PanelWindow, state: &Rc<RefCell<State>>) {
 /// Put the Windows media session's song and play state on the bar.
 fn sync_session(ui: &PanelWindow, state: &Rc<RefCell<State>>) {
     let view = session::view();
+    let g = ui.global::<MediaState>();
+    push_progress(&g, view.has_track, view.position, view.duration);
     let (show_cover, changed): (Option<Image>, bool) = {
         let mut st = state.borrow_mut();
         let bytes: Option<&[u8]> = view.artwork.as_ref().map(|b| b.as_slice());
@@ -585,7 +600,6 @@ fn sync_session(ui: &PanelWindow, state: &Rc<RefCell<State>>) {
     if !changed {
         return;
     }
-    let g = ui.global::<MediaState>();
     push_controls(&g, view.can_prev, view.can_toggle, view.can_next);
     let title = if !view.title.trim().is_empty() {
         view.title.trim()
@@ -607,6 +621,21 @@ fn sync_session(ui: &PanelWindow, state: &Rc<RefCell<State>>) {
     }
     if let Some(cover) = show_cover {
         g.set_cover(cover);
+    }
+}
+
+/// Put the played part and length of the song on the bar, in seconds.
+fn push_progress(g: &MediaState, has_track: bool, position: f64, duration: f64) {
+    let (pos, dur) = if has_track && duration > 0.0 {
+        (position.max(0.0) as f32, duration as f32)
+    } else {
+        (0.0, 0.0)
+    };
+    if (g.get_position() - pos).abs() > 0.001 {
+        g.set_position(pos);
+    }
+    if (g.get_duration() - dur).abs() > 0.001 {
+        g.set_duration(dur);
     }
 }
 

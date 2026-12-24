@@ -235,6 +235,10 @@ impl Module for MonitorModule {
         )))
     }
 
+    fn on_bar(&self) -> bool {
+        monitor::has_content(self.parts.get())
+    }
+
     fn set_slot(&mut self, offset: i32, length: i32) {
         self.offset.set(offset);
         self.length.set(length);

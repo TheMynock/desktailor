@@ -10,6 +10,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::time::{Duration, Instant};
 
 use slint::platform::software_renderer::{
     MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
@@ -22,6 +23,7 @@ use windows::Win32::Graphics::Gdi::{
     EndPaint, GetDC, ReleaseDC, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO,
     BITMAPINFOHEADER, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, PAINTSTRUCT,
 };
+use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, KillTimer, LoadCursorW, PostMessageW, SetCursor, SetTimer, UpdateLayeredWindow,
@@ -31,7 +33,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::config::{self, BarCfg};
 use crate::layout::{self, Metrics};
 use crate::modules::{self, Module};
-use crate::ui::{ModuleSlot, PanelTheme, PanelWindow};
+use crate::ui::{MediaState, ModuleSlot, PanelTheme, PanelWindow};
 
 /// Win32 timer id used to wake Slint.
 pub const TIMER_SLINT: usize = 3;
@@ -39,6 +41,10 @@ pub const TIMER_SLINT: usize = 3;
 /// Posted to the panel window to make the host run `pump()` (used by OS hooks
 /// in modules, which fire outside Slint's own timers).
 pub const WM_PUMP: u32 = WM_APP + 3;
+/// The last weather report seen on an island: report version, temperature,
+/// conditions and the first active alert's name.
+type WeatherPeek = (u64, String, String, Option<String>);
+
 /// Posted to the panel window when a module needs the bar laid out again
 /// (its content grew or shrank).
 pub const WM_RELAYOUT: u32 = WM_APP + 4;
@@ -202,6 +208,31 @@ pub struct Host {
     /// The length of the last logged layout, so a log line is written when the
     /// layout changes size, not on every redraw.
     logged_len: Cell<i32>,
+    /// True while an island bar shows its full row of modules.
+    island_open: Cell<bool>,
+    /// The last song seen on an island, for the peek on a new song.
+    last_media: RefCell<Option<(String, bool)>>,
+    /// The last count of notifications seen on an island.
+    last_notices: Cell<(u64, usize)>,
+    /// The peek the closed island shows now: 0 none, 1 media, 2 volume,
+    /// 3 weather, 4 weather alert, 5 notification.
+    peek_kind: Cell<i32>,
+    /// When the current peek ends.
+    peek_until: Cell<Option<Instant>>,
+    /// True while the closed island shows a live stopwatch or timer peek.
+    live_peek: Cell<bool>,
+    /// True after the user dismissed the stopwatch peek; it returns when the
+    /// stopwatch or timer stops.
+    live_off: Cell<bool>,
+    /// The last charging state seen on a bar with the battery monitor.
+    last_charging: Cell<Option<bool>>,
+    /// The size and progress the media ring was last built for.
+    last_ring: Cell<(i32, i32, i32, bool)>,
+    /// The last volume seen on an island, for the peek on a change.
+    last_volume: Cell<Option<(i32, bool)>>,
+    /// The last weather report seen: version, temperature, conditions and
+    /// the first active alert's name.
+    last_weather: RefCell<Option<WeatherPeek>>,
 }
 
 /// A DIB section and the memory DC that holds it, for the layered window. The
@@ -274,6 +305,9 @@ impl Host {
         let ui = PanelWindow::new().map_err(|e| format!("could not create UI: {e:?}"))?;
         ui.show().map_err(|e| format!("could not show UI: {e:?}"))?;
         let window = adapter(at).ok_or_else(|| "Slint created no window".to_string())?;
+        ui.on_island_toggle(move || crate::set_island_open(index, true));
+        ui.on_island_peek_click(move || crate::island_peek_click(index));
+        ui.on_island_peek_dismiss(move || crate::dismiss_island_peek(index));
 
         Ok(Rc::new(Host {
             hwnd,
@@ -288,6 +322,17 @@ impl Host {
             dib: RefCell::new(Vec::new()),
             mem: RefCell::new(None),
             logged_len: Cell::new(-1),
+            island_open: Cell::new(false),
+            last_media: RefCell::new(None),
+            last_notices: Cell::new((crate::notices::revision(), crate::notices::count())),
+            peek_kind: Cell::new(0),
+            peek_until: Cell::new(None),
+            live_peek: Cell::new(false),
+            live_off: Cell::new(false),
+            last_charging: Cell::new(None),
+            last_ring: Cell::new((0, 0, 0, false)),
+            last_volume: Cell::new(None),
+            last_weather: RefCell::new(None),
         }))
     }
 
@@ -299,6 +344,58 @@ impl Host {
     /// Open or close the launcher, as its own button does.
     pub fn toggle_launcher(&self) {
         self.ui.global::<crate::ui::LauncherState>().invoke_toggle();
+    }
+
+    /// Open or close the island row. The main window places it again.
+    pub fn set_island_open(&self, open: bool) {
+        if self.island_open.get() == open {
+            return;
+        }
+        if open {
+            self.clear_island_peek_ui();
+        }
+        self.island_open.set(open);
+        self.ui.set_island_compact(!open);
+        self.relayout();
+        // No pump here: the window is placed at its new size next, and the
+        // resize draws the first frame for that size. Pumping here would show
+        // the closed capsule in the old full-size window for one frame.
+    }
+
+    /// Remove a peek from the closed island's capsule.
+    pub fn clear_island_peek_ui(&self) {
+        if self.peek_kind.get() == 0 && self.peek_until.get().is_none() && !self.live_peek.get() {
+            return;
+        }
+        self.peek_kind.set(0);
+        self.peek_until.set(None);
+        self.live_peek.set(false);
+        self.ui.set_island_peek(0);
+        self.ui.set_peek_title("".into());
+        self.ui.set_peek_sub("".into());
+        self.window.request_redraw();
+    }
+
+    /// Right-click on a peek: hide it now. A stopwatch peek stays hidden
+    /// until the stopwatch or timer stops.
+    pub fn dismiss_peek(&self) {
+        if self.peek_kind.get() == 6 {
+            self.live_off.set(true);
+        }
+        self.clear_island_peek_ui();
+    }
+
+    /// True after the user dismissed the live stopwatch peek.
+    pub fn live_dismissed(&self) -> bool {
+        self.live_off.get()
+    }
+
+    /// Keep a transient peek open while the pointer rests on it.
+    pub fn hold_peek(&self, ms: u64) {
+        if self.peek_kind.get() != 0 && self.peek_kind.get() != 6 {
+            self.peek_until
+                .set(Some(Instant::now() + Duration::from_millis(ms)));
+        }
     }
 
     // ------------------------------------------------------------ config ---
@@ -376,6 +473,18 @@ impl Host {
         self.ui.set_clock_date(cfg.clock.date.code());
         self.ui.set_showdesktop_icon(cfg.showdesktop.icon.code());
         self.ui.set_corner_radius(cfg.panel.radius as f32);
+        let island = cfg.panel.mode == config::Mode::Island;
+        if !island {
+            self.island_open.set(false);
+            self.clear_island_peek_ui();
+            self.last_ring.set((0, 0, 0, false));
+            if self.ui.get_island_ring_show() {
+                self.ui.set_island_ring_show(false);
+            }
+        }
+        self.ui.set_island(island);
+        self.ui
+            .set_island_compact(island && !self.island_open.get());
         self.relayout();
         self.pump();
     }
@@ -472,15 +581,27 @@ impl Host {
                         }
                     }
                 }
+                // A module with nothing to show leaves the bar, so it takes
+                // no room and leaves no gap.
+                for list in [&mut regions.start, &mut regions.center, &mut regions.end] {
+                    list.retain(|item| {
+                        mods.iter()
+                            .find(|m| m.kind() == item.name)
+                            .is_none_or(|m| m.on_bar())
+                    });
+                }
             });
         }
 
-        // A dock is only as long as its modules need. Every module has said
-        // what it needs by now, so their sum is the length: the task list's
-        // buttons, the tray's icons and the gaps between them. Nothing here
-        // depends on the bar's current length, so the bar cannot chase its own
-        // size.
-        if cfg.panel.mode == config::Mode::Dock {
+        let island = cfg.panel.mode == config::Mode::Island;
+        let compact = island && !self.island_open.get();
+
+        // A dock, or an open island, is only as long as its modules need.
+        // Every module has said what it needs by now, so their sum is the
+        // length: the task list's buttons, the tray's icons and the gaps
+        // between them. Nothing here depends on the bar's current length, so
+        // the bar cannot chase its own size.
+        if cfg.panel.mode == config::Mode::Dock || (island && !compact) {
             let s = |v: i32| v * dpi / 96;
             let mut need = s(cfg.panel.padding) * 2;
             let mut count = 0;
@@ -497,6 +618,20 @@ impl Host {
             }
             need += s(cfg.panel.spacing) * (count - 1).max(0);
             crate::with_bar(self.index, || crate::set_dock_want(need));
+        }
+
+        if compact {
+            // A closed island is a small pill: no module sits on it. Tell the
+            // modules they have no place, so no tooltip opens on the pill.
+            let mut mods = self.modules.borrow_mut();
+            crate::with_bar(self.index, || {
+                for m in mods.iter_mut() {
+                    m.set_slot(0, 0);
+                }
+            });
+            self.ui
+                .set_slots(ModelRc::new(VecModel::from(Vec::<ModuleSlot>::new())));
+            return;
         }
 
         let placed = layout::compute(
@@ -597,8 +732,268 @@ impl Host {
                 }
             }
         });
+        if self.cfg.borrow().panel.mode == config::Mode::Island {
+            self.update_compact_time();
+            self.island_watch();
+            self.update_island_ring();
+        }
         self.render_if_needed();
         self.schedule_wakeup();
+    }
+
+    /// Put the time in the compact island pill, in the clock's 12 or 24 hour
+    /// face.
+    fn update_compact_time(&self) {
+        let t = unsafe { GetLocalTime() };
+        let cfg = self.cfg.borrow();
+        let (text, short) = if cfg.clock.format.is_24h() {
+            let s = format!("{:02}:{:02}", t.wHour, t.wMinute);
+            (s.clone(), s)
+        } else {
+            let h = match t.wHour % 12 {
+                0 => 12,
+                h => h,
+            };
+            let suffix = if t.wHour < 12 { "am" } else { "pm" };
+            (
+                format!("{h}:{:02} {suffix}", t.wMinute),
+                format!("{h}:{:02}", t.wMinute),
+            )
+        };
+        if self.ui.get_compact_time().as_str() != text {
+            self.ui.set_compact_time(text.into());
+        }
+        if self.ui.get_compact_time_short().as_str() != short {
+            self.ui.set_compact_time_short(short.into());
+        }
+    }
+
+    /// Watch the closed island's modules: a new song, a volume change, a new
+    /// weather report or alert, or a new notification shows a short peek in
+    /// the capsule. An alert takes priority over the other peeks.
+    fn island_watch(&self) {
+        let (title, playing) = {
+            let m = self.ui.global::<MediaState>();
+            (m.get_title().to_string(), m.get_playing())
+        };
+        let media_changed = {
+            let mut last = self.last_media.borrow_mut();
+            let changed = match last.as_ref() {
+                Some((old_title, _)) => playing && !title.is_empty() && title != *old_title,
+                None => false,
+            };
+            *last = Some((title.clone(), playing));
+            changed
+        };
+        let (percent, muted) = {
+            let v = self.ui.global::<crate::ui::VolumeState>();
+            (v.get_percent(), v.get_muted())
+        };
+        let volume_changed = match self.last_volume.get() {
+            Some((old_percent, old_muted)) => old_percent != percent || old_muted != muted,
+            None => false,
+        };
+        self.last_volume.set(Some((percent, muted)));
+        let weather = crate::modules::weather::report_peek();
+        let (weather_changed, alert_new) = {
+            let last = self.last_weather.borrow();
+            match last.as_ref() {
+                Some(old) => (
+                    old.0 != weather.0,
+                    weather.3.is_some() && old.3 != weather.3,
+                ),
+                None => (false, false),
+            }
+        };
+        *self.last_weather.borrow_mut() = Some(weather.clone());
+        let seen = (crate::notices::revision(), crate::notices::count());
+        let prev = self.last_notices.get();
+        self.last_notices.set(seen);
+        let new_notice = seen.0 != prev.0 && seen.1 > prev.1;
+        // Battery on charge: show a peek when the charger is plugged in, on a
+        // bar that shows the monitor's battery part.
+        let battery_started = if self.shows("monitor") && self.cfg.borrow().monitor.battery {
+            let battery = crate::monitor::sample()
+                .battery
+                .map(|b| (b.charging, b.percent));
+            let charging = battery.map(|(c, _)| c);
+            let started = self.last_charging.get() == Some(false) && charging == Some(true);
+            self.last_charging.set(charging);
+            if started {
+                battery.map(|(_, percent)| percent)
+            } else {
+                None
+            }
+        } else {
+            self.last_charging.set(None);
+            None
+        };
+        let stopped = crate::popup::stopwatch_running();
+        if stopped.is_none() {
+            self.live_off.set(false);
+        }
+        if self.island_open.get() {
+            return;
+        }
+        if alert_new && self.shows("weather") {
+            let alert = weather.3.clone().unwrap_or_default();
+            self.show_peek(4, &alert, "Weather alert", 12_000);
+        } else if media_changed && self.shows("media") {
+            self.show_peek(1, &title, "Now playing", 3_000);
+        } else if new_notice {
+            let (what, from) = {
+                let list = crate::notices::list();
+                match list.last() {
+                    Some(n) if !n.title.trim().is_empty() => (n.title.clone(), n.app.clone()),
+                    Some(n) => (n.app.clone(), String::new()),
+                    None => ("New notification".to_string(), String::new()),
+                }
+            };
+            let sub = if from.trim().is_empty() {
+                "Notification"
+            } else {
+                from.trim()
+            };
+            self.show_peek(5, &what, sub, 3_000);
+        } else if volume_changed && self.shows("volume") {
+            let value = if muted {
+                "Muted".to_string()
+            } else {
+                format!("{percent}%")
+            };
+            self.show_peek(2, &value, "Volume", 1_500);
+        } else if weather_changed && self.shows("weather") {
+            let temp = if weather.1.is_empty() {
+                "--".to_string()
+            } else {
+                weather.1.clone()
+            };
+            let sub = if weather.2.is_empty() {
+                "Weather"
+            } else {
+                weather.2.as_str()
+            };
+            self.show_peek(3, &temp, sub, 3_000);
+        } else if let Some(percent) = battery_started {
+            let value = match percent {
+                Some(p) => format!("{p}%"),
+                None => "Battery".to_string(),
+            };
+            self.show_peek(7, &value, "Charging", 5_000);
+        } else if let Some((label, which)) = stopped {
+            if !self.live_off.get() {
+                self.show_live_peek(&label, which);
+            }
+        }
+    }
+
+    /// Show the running stopwatch or timer as the closed island's live peek.
+    fn show_live_peek(&self, title: &str, sub: &str) {
+        let changed = self.peek_kind.get() != 6
+            || self.ui.get_peek_title().as_str() != title
+            || self.ui.get_peek_sub().as_str() != sub;
+        if !changed {
+            return;
+        }
+        let was = self.peek_kind.get() == 6;
+        if !was {
+            self.ui.set_island_peek(6);
+        }
+        self.ui.set_peek_title(title.into());
+        self.ui.set_peek_sub(sub.into());
+        self.peek_kind.set(6);
+        self.live_peek.set(true);
+        self.peek_until
+            .set(Some(Instant::now() + Duration::from_secs(86_400)));
+        if !was {
+            crate::set_island_peek(self.index, 6, 86_400_000);
+        }
+        self.window.request_redraw();
+    }
+
+    /// Put the media progress ring around the closed island capsule. The
+    /// ring runs from the top center clockwise around the pill and shows the
+    /// part of the song that has played.
+    fn update_island_ring(&self) {
+        let compact = self.cfg.borrow().panel.mode == config::Mode::Island
+            && !self.island_open.get()
+            && self.cfg.borrow().shows("media");
+        let progress = if compact {
+            let m = self.ui.global::<MediaState>();
+            let dur = m.get_duration();
+            if m.get_has_track() && dur > 0.5 {
+                Some((m.get_position() as f64 / dur as f64).clamp(0.0, 1.0) as f32)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let Some(frac) = progress else {
+            if self.last_ring.get().3 || self.ui.get_island_ring_show() {
+                self.last_ring.set((0, 0, 0, false));
+                self.ui.set_island_ring_show(false);
+            }
+            return;
+        };
+        let (w, h) = self.size.get();
+        let scale = (self.dpi.get().max(96) as f32) / 96.0;
+        let lw = (w as f32 / scale).round() as i32;
+        let lh = (h as f32 / scale).round() as i32;
+        let permille = (frac * 1000.0).round() as i32;
+        let key = (lw, lh, permille, true);
+        if self.last_ring.get() == key {
+            return;
+        }
+        self.last_ring.set(key);
+        if lw < 24 || lh < 8 {
+            self.ui.set_island_ring_show(false);
+            return;
+        }
+        let track = stadium_path(lw as f32, lh as f32, 2.0, 1.0);
+        let part = stadium_path(lw as f32, lh as f32, 2.0, frac);
+        self.ui.set_island_ring_w(lw as f32);
+        self.ui.set_island_ring_h(lh as f32);
+        self.ui.set_island_ring_track(track.into());
+        self.ui.set_island_ring_progress(part.into());
+        if !self.ui.get_island_ring_show() {
+            self.ui.set_island_ring_show(true);
+        }
+    }
+
+    /// Show a peek in the closed capsule for `ms` milliseconds.
+    fn show_peek(&self, kind: i32, title: &str, sub: &str, ms: u64) {
+        let now = Instant::now();
+        let current = self
+            .peek_until
+            .get()
+            .filter(|until| *until > now)
+            .map(|_| self.peek_kind.get());
+        // An alert stays until its time ends or the user clicks it.
+        if current == Some(4) && kind != 4 {
+            return;
+        }
+        // A side island is only 32 px wide: short labels fit there, and
+        // longer text is cut with "..." instead of split inside a word.
+        let sub = if self.ui.get_vertical() {
+            match kind {
+                1 => "Music",
+                2 => "Sound",
+                4 => "Alert",
+                5 if sub == "Notification" => "Notice",
+                _ => sub,
+            }
+        } else {
+            sub
+        };
+        self.ui.set_island_peek(kind);
+        self.ui.set_peek_title(title.into());
+        self.ui.set_peek_sub(sub.into());
+        self.peek_kind.set(kind);
+        self.live_peek.set(false);
+        self.peek_until.set(Some(now + Duration::from_millis(ms)));
+        crate::set_island_peek(self.index, kind as u8, ms);
+        self.window.request_redraw();
     }
 
     fn render_if_needed(&self) {
@@ -793,6 +1188,170 @@ impl Host {
     }
 }
 
+/// SVG path commands for a stadium shape `w` by `h`, inset by `inset`, from
+/// the top center clockwise for `frac` of its edge. Empty for no progress.
+fn stadium_path(w: f32, h: f32, inset: f32, frac: f32) -> String {
+    let frac = frac.clamp(0.0, 1.0);
+    if frac <= 0.001 {
+        return String::new();
+    }
+    let frac = if frac >= 0.999 { 1.0 } else { frac };
+    let m = inset;
+    let horizontal = w >= h;
+    let r = if horizontal {
+        ((h - 2.0 * m) / 2.0).max(0.0)
+    } else {
+        ((w - 2.0 * m) / 2.0).max(0.0)
+    };
+    let straight = if horizontal {
+        (w - h).max(0.0)
+    } else {
+        (h - w).max(0.0)
+    };
+    let per = 2.0 * straight + 2.0 * std::f32::consts::PI * r;
+    if per <= 0.0 {
+        return String::new();
+    }
+    let mut left = per * frac;
+    let mut pts: Vec<(f32, f32)> = vec![(w / 2.0, m)];
+    if horizontal {
+        let right = w - m - r;
+        let bottom = h - m;
+        // Top straight, right half.
+        walk_line(&mut pts, (w / 2.0, m), (right, m), &mut left);
+        // Right arc, top to bottom.
+        walk_arc(
+            &mut pts,
+            right,
+            h / 2.0,
+            r,
+            -std::f32::consts::FRAC_PI_2,
+            std::f32::consts::FRAC_PI_2,
+            &mut left,
+        );
+        // Bottom straight.
+        walk_line(&mut pts, (right, bottom), (m + r, bottom), &mut left);
+        // Left arc, bottom to top.
+        walk_arc(
+            &mut pts,
+            m + r,
+            h / 2.0,
+            r,
+            std::f32::consts::FRAC_PI_2,
+            3.0 * std::f32::consts::FRAC_PI_2,
+            &mut left,
+        );
+        // Top straight, left half.
+        walk_line(&mut pts, (m + r, m), (w / 2.0, m), &mut left);
+    } else {
+        // A side capsule is a tall pill: half circles on top and bottom,
+        // and straight sides down the middle.
+        let top = m + r;
+        let bottom = h - m - r;
+        // Top right quarter arc.
+        walk_arc(
+            &mut pts,
+            w / 2.0,
+            top,
+            r,
+            -std::f32::consts::FRAC_PI_2,
+            0.0,
+            &mut left,
+        );
+        // Right straight, top to bottom.
+        walk_line(&mut pts, (w - m, top), (w - m, bottom), &mut left);
+        // Bottom half circle, right to left.
+        walk_arc(
+            &mut pts,
+            w / 2.0,
+            bottom,
+            r,
+            0.0,
+            std::f32::consts::PI,
+            &mut left,
+        );
+        // Left straight, bottom to top.
+        walk_line(&mut pts, (m, bottom), (m, top), &mut left);
+        // Top left quarter arc, back to the start.
+        walk_arc(
+            &mut pts,
+            w / 2.0,
+            top,
+            r,
+            std::f32::consts::PI,
+            3.0 * std::f32::consts::FRAC_PI_2,
+            &mut left,
+        );
+    }
+    pts.dedup_by(|a, b| (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01);
+    let mut out = String::new();
+    for (i, (x, y)) in pts.iter().enumerate() {
+        if i == 0 {
+            out.push_str(&format!("M {x:.2} {y:.2}"));
+        } else {
+            out.push_str(&format!(" L {x:.2} {y:.2}"));
+        }
+    }
+    out
+}
+
+/// Add the part of `left` that falls on a straight line to the path points.
+fn walk_line(pts: &mut Vec<(f32, f32)>, from: (f32, f32), to: (f32, f32), left: &mut f32) {
+    if *left <= 0.0 {
+        return;
+    }
+    let dx = to.0 - from.0;
+    let dy = to.1 - from.1;
+    let len = (dx * dx + dy * dy).sqrt();
+    if len <= 0.0001 {
+        return;
+    }
+    let t = (*left / len).min(1.0);
+    pts.push((from.0 + dx * t, from.1 + dy * t));
+    if t < 1.0 {
+        // The line is partly used: the whole of `left` is gone now. A tiny
+        // float remainder here would add the start of the next part as a
+        // stray, long line across the capsule.
+        *left = 0.0;
+    } else {
+        *left = (*left - len).max(0.0);
+        if *left <= 0.0001 {
+            *left = 0.0;
+        }
+    }
+}
+
+/// Add the part of `left` that falls on an arc to the path points, in small
+/// steps so the arc stays round.
+fn walk_arc(pts: &mut Vec<(f32, f32)>, cx: f32, cy: f32, r: f32, a0: f32, a1: f32, left: &mut f32) {
+    let len = r * (a1 - a0).abs();
+    if len <= 0.0001 || *left <= 0.0 {
+        return;
+    }
+    let steps = ((len / 2.0).ceil() as usize).max(8);
+    let step_len = len / steps as f32;
+    // A tiny remainder below the arc length would add the start of the next
+    // part as a stray line, so treat it as the whole arc.
+    let full = *left >= len - 0.0001;
+    let total = if full { len } else { *left };
+    for i in 1..=steps {
+        let d = (step_len * i as f32).min(total);
+        let a = a0 + (a1 - a0) * (d / len);
+        pts.push((cx + r * a.cos(), cy + r * a.sin()));
+        if d >= total {
+            break;
+        }
+    }
+    if full {
+        *left = (*left - len).max(0.0);
+        if *left <= 0.0001 {
+            *left = 0.0;
+        }
+    } else {
+        *left = 0.0;
+    }
+}
+
 /// Stable color per module name, for placeholders.
 fn module_color(name: &str) -> Color {
     const PALETTE: [(u8, u8, u8); 6] = [
@@ -808,4 +1367,75 @@ fn module_color(name: &str) -> Color {
         .fold(7u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
     let (r, g, b) = PALETTE[(h as usize) % PALETTE.len()];
     Color::from_rgb_u8(r, g, b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stadium_path;
+
+    fn points(path: &str) -> Vec<(f32, f32)> {
+        path.split_whitespace()
+            .filter(|w| *w != "M" && *w != "L")
+            .collect::<Vec<_>>()
+            .chunks(2)
+            .map(|p| (p[0].parse().unwrap(), p[1].parse().unwrap()))
+            .collect()
+    }
+
+    #[test]
+    fn ring_path_has_no_stray_segment_at_any_progress() {
+        for &(w, h) in &[
+            (124.0f32, 32.0f32),
+            (230.0, 32.0),
+            (32.0, 72.0),
+            (132.0, 72.0),
+        ] {
+            let r = (w.min(h) - 4.0) / 2.0;
+            let per = 2.0 * (w - h).abs() + 2.0 * std::f32::consts::PI * r;
+            let mut prev_end: Option<(f32, f32)> = None;
+            for i in 0..=1000 {
+                let frac = i as f32 / 1000.0;
+                let pts = points(&stadium_path(w, h, 2.0, frac));
+                if frac <= 0.001 {
+                    assert!(pts.is_empty(), "no path for no progress");
+                    continue;
+                }
+                let len: f32 = pts
+                    .windows(2)
+                    .map(|p| ((p[1].0 - p[0].0).powi(2) + (p[1].1 - p[0].1).powi(2)).sqrt())
+                    .sum();
+                let want = per * frac;
+                assert!(
+                    (len - want).abs() < 0.5,
+                    "path length {len:.2} vs {want:.2} at {frac} for {w}x{h}"
+                );
+                let end = *pts.last().unwrap();
+                if let Some(prev) = prev_end {
+                    let step = ((end.0 - prev.0).powi(2) + (end.1 - prev.1).powi(2)).sqrt();
+                    assert!(
+                        step < 2.0,
+                        "end jumped {step:.2}px at {frac} for {w}x{h}: {prev:?} -> {end:?}"
+                    );
+                }
+                prev_end = Some(end);
+            }
+        }
+    }
+
+    #[test]
+    fn stadium_path_follows_a_tall_capsule() {
+        let p = points(&stadium_path(32.0, 72.0, 2.0, 1.0));
+        assert!(p.len() > 10);
+        assert!((p[0].0 - 16.0).abs() < 0.1 && (p[0].1 - 2.0).abs() < 0.1);
+        for &(x, y) in &p {
+            assert!((2.0..=30.0).contains(&x), "x out of the pill: {x}");
+            assert!((2.0..=70.0).contains(&y), "y out of the pill: {y}");
+        }
+        let end = p.last().unwrap();
+        assert!((end.0 - 16.0).abs() < 0.1 && (end.1 - 2.0).abs() < 0.1);
+        // Halfway: the bottom center, not on a broken side arc.
+        let mid = points(&stadium_path(32.0, 72.0, 2.0, 0.5));
+        let last = mid.last().unwrap();
+        assert!((last.0 - 16.0).abs() < 0.3 && (last.1 - 70.0).abs() < 0.3);
+    }
 }
