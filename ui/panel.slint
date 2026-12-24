@@ -1268,6 +1268,12 @@ component SystemModule inherits Rectangle {
 // Virtual desktops: switch to the one before or after this one.
 component DesktopsModule inherits Rectangle {
     in property <bool> vertical;
+    // On a vertical bar the arrows shrink with the bar and the label steps
+    // aside when there is no room for it, so the module fits any bar
+    // thickness and length.
+    property <length> v-arrow: Math.min(26px, Math.max(10px, root.width - 4px));
+    property <bool> v-roomy: root.height >= 2 * root.v-arrow + 20px;
+    property <length> v-btn: root.v-roomy ? root.v-arrow : Math.min(root.v-arrow, Math.max(8px, (root.height - 4px) / 2));
 
     // Right click anywhere on the module: its menu.
     TouchArea {
@@ -1306,7 +1312,7 @@ component DesktopsModule inherits Rectangle {
             }
         }
     }
-    if !root.vertical : Text {
+    if !root.vertical && root.width >= 56px : Text {
         x: 28px;
         y: 0px;
         width: root.width - 56px;
@@ -1348,18 +1354,19 @@ component DesktopsModule inherits Rectangle {
     }
 
     if root.vertical : Rectangle {
-        x: (root.width - 26px) / 2;
+        x: (root.width - root.v-btn) / 2;
         y: 2px;
-        width: 26px;
-        height: 26px;
+        width: root.v-btn;
+        height: root.v-btn;
         border-radius: 5px;
         background: dkv-prev.has-hover ? #ffffff28 : transparent;
         Text {
             width: 100%;
             height: 100%;
-            text: "⌃";
+            text: "‹";
+            transform-rotation: 90deg;
             color: PanelTheme.text;
-            font-size: 13px;
+            font-size: root.v-btn < 20px ? 15px : 20px;
             horizontal-alignment: center;
             vertical-alignment: center;
         }
@@ -1375,11 +1382,11 @@ component DesktopsModule inherits Rectangle {
             }
         }
     }
-    if root.vertical : Text {
+    if root.vertical && root.v-roomy : Text {
         x: 0px;
-        y: 28px;
+        y: 2px + root.v-btn;
         width: 100%;
-        height: root.height - 56px;
+        height: root.height - 2 * root.v-btn - 4px;
         text: DesktopsState.label;
         color: PanelTheme.text;
         font-size: 10px;
@@ -1388,18 +1395,19 @@ component DesktopsModule inherits Rectangle {
         overflow: elide;
     }
     if root.vertical : Rectangle {
-        x: (root.width - 26px) / 2;
-        y: root.height - 28px;
-        width: 26px;
-        height: 26px;
+        x: (root.width - root.v-btn) / 2;
+        y: root.height - root.v-btn - 2px;
+        width: root.v-btn;
+        height: root.v-btn;
         border-radius: 5px;
         background: dkv-next.has-hover ? #ffffff28 : transparent;
         Text {
             width: 100%;
             height: 100%;
-            text: "⌄";
+            text: "›";
+            transform-rotation: -90deg;
             color: PanelTheme.text;
-            font-size: 13px;
+            font-size: root.v-btn < 20px ? 15px : 20px;
             horizontal-alignment: center;
             vertical-alignment: center;
         }

@@ -1291,6 +1291,9 @@ pub const PRESETS: &[(&str, &str)] = &[
     ("side", "Side Dock"),
     ("islanddark", "Island Dark"),
     ("islandlight", "Island Light"),
+    ("gruvboxdark", "Gruvbox Dark"),
+    ("gruvboxlight", "Gruvbox Light"),
+    ("dracula", "Dracula"),
     ("minimal", "Minimal"),
     ("console", "Console"),
     ("work", "Work Mode"),
@@ -2023,6 +2026,27 @@ fn preset_pixel(slug: &str, u: f32, v: f32, x: u32, y: u32) -> [f32; 3] {
         }
         "islanddark" => island_pixel(u, v, true),
         "islandlight" => island_pixel(u, v, false),
+        // Gruvbox Dark: warm charcoal with an orange glow and an aqua corner.
+        "gruvboxdark" => {
+            let c = mix(hex(0x1D2021), hex(0x3C3836), u * 0.35 + v * 0.65);
+            let warm = radial(u, v, 0.78, 0.22, 0.65) * 0.38;
+            let cool = radial(u, v, 0.20, 0.75, 0.60) * 0.22;
+            mix(mix(c, hex(0xD65D0E), warm), hex(0x458588), cool)
+        }
+        // Gruvbox Light: soft cream with a warm yellow glow and a sage corner.
+        "gruvboxlight" => {
+            let c = mix(hex(0xFBF1C7), hex(0xEBDBB2), u * 0.30 + v * 0.70);
+            let warm = radial(u, v, 0.75, 0.25, 0.65) * 0.30;
+            let cool = radial(u, v, 0.20, 0.78, 0.62) * 0.20;
+            mix(mix(c, hex(0xD79921), warm), hex(0x689D6A), cool)
+        }
+        // Dracula: dusty purple-gray with pink and purple glows.
+        "dracula" => {
+            let c = mix(hex(0x282A36), hex(0x44475A), v);
+            let pink = radial(u, v, 0.80, 0.22, 0.60) * 0.30;
+            let purple = radial(u, v, 0.22, 0.78, 0.60) * 0.30;
+            mix(mix(c, hex(0xFF79C6), pink), hex(0xBD93F9), purple)
+        }
         // Minimal: one flat, dark slate color.
         "minimal" => hex(0x1E232A),
         "console" => {

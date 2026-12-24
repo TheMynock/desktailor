@@ -5655,6 +5655,9 @@ pub const BUILTIN_LAYOUTS: &[(&str, &str)] = &[
     ("Dock", DOCK_LAYOUT),
     ("Island Dark", ISLAND_DARK_LAYOUT),
     ("Island Light", ISLAND_LIGHT_LAYOUT),
+    ("Gruvbox Dark", GRUVBOX_DARK_LAYOUT),
+    ("Gruvbox Light", GRUVBOX_LIGHT_LAYOUT),
+    ("Dracula", DRACULA_LAYOUT),
     ("Ink", INK_LAYOUT),
     ("Windows Whistler", WHISTLER_LAYOUT),
     ("Windows Longhorn", LONGHORN_LAYOUT),
@@ -5697,6 +5700,9 @@ const BUILTIN_STYLES: &[(&str, &str, &str)] = &[
     ("Dock", "slate", ""),
     ("Island Dark", "islanddark", ""),
     ("Island Light", "islandlight", ""),
+    ("Gruvbox Dark", "gruvboxdark", ""),
+    ("Gruvbox Light", "gruvboxlight", ""),
+    ("Dracula", "dracula", ""),
     ("Ink", "slate", ""),
     ("Windows Whistler", "winxp", ""),
     ("Windows Longhorn", "win7", ""),
@@ -5732,6 +5738,18 @@ const ISLAND_DARK_LAYOUT: &str = include_str!("../assets/layouts/island_dark_lay
 /// Island Light: a light frosted island at the top, a light frosted dock at
 /// the bottom, and a light frosted title bar.
 const ISLAND_LIGHT_LAYOUT: &str = include_str!("../assets/layouts/island_light_layout.toml");
+
+/// Gruvbox Dark: a top bar in the dark Gruvbox palette, with a dark Gruvbox
+/// custom title bar and vertical bar buttons.
+const GRUVBOX_DARK_LAYOUT: &str = include_str!("../assets/layouts/gruvbox_dark_layout.toml");
+
+/// Gruvbox Light: the same bar in the light Gruvbox palette, with a light
+/// Gruvbox custom title bar.
+const GRUVBOX_LIGHT_LAYOUT: &str = include_str!("../assets/layouts/gruvbox_light_layout.toml");
+
+/// Dracula: a left side bar 44 px thick in the Dracula palette, with the same
+/// modules as Gruvbox and a Dracula custom title bar.
+const DRACULA_LAYOUT: &str = include_str!("../assets/layouts/dracula_layout.toml");
 const INK_LAYOUT: &str = include_str!("../assets/layouts/ink_layout.toml");
 const WHISTLER_LAYOUT: &str = include_str!("../assets/layouts/whistler_layout.toml");
 const LONGHORN_LAYOUT: &str = include_str!("../assets/layouts/longhorn_layout.toml");
@@ -5886,6 +5904,53 @@ mod tests {
         // System 7 keeps the rainbow one.
         let sys7 = Config::parse(layout("Apple System 7")).unwrap();
         assert_eq!(sys7.bars[0].launcher.icon, LauncherIcon::Apple);
+    }
+
+    #[test]
+    fn the_color_scheme_layouts_share_one_bar() {
+        let layout = |name: &str| {
+            BUILTIN_LAYOUTS
+                .iter()
+                .find(|(n, _)| *n == name)
+                .unwrap_or_else(|| panic!("no {name} layout"))
+                .1
+        };
+        let dark = Config::parse(layout("Gruvbox Dark")).unwrap();
+        let light = Config::parse(layout("Gruvbox Light")).unwrap();
+        let dracula = Config::parse(layout("Dracula")).unwrap();
+        assert_eq!(dark.bars.len(), 1);
+        assert_eq!(dark.bars[0].panel.edge, Edge::Top);
+        assert_eq!(dark.bars[0].panel.thickness, 32);
+        assert_eq!(light.bars[0].panel.edge, Edge::Top);
+        assert_eq!(light.bars[0].panel.thickness, 32);
+        assert_eq!(dracula.bars[0].panel.edge, Edge::Left);
+        assert_eq!(dracula.bars[0].panel.thickness, 44);
+        let modules = |c: &Config| -> Vec<String> {
+            let l = &c.bars[0].layout;
+            l.start
+                .iter()
+                .chain(&l.center)
+                .chain(&l.end)
+                .map(|i| i.module.clone())
+                .collect()
+        };
+        let want = vec![
+            "weather", "media", "launcher", "tasks", "tray", "volume", "recycle", "clock", "system",
+        ];
+        for c in [&dark, &light, &dracula] {
+            assert_eq!(modules(c), want);
+            assert_eq!(c.titlebar.skin, TitleBarSkin::Custom);
+            assert_eq!(c.titlebar.custom.button_style, ButtonStyle::Bars);
+            assert_eq!(c.bars[0].launcher.sections, dark.bars[0].launcher.sections);
+        }
+        assert_ne!(
+            light.bars[0].panel.background,
+            dark.bars[0].panel.background
+        );
+        assert_ne!(
+            dracula.bars[0].panel.background,
+            dark.bars[0].panel.background
+        );
     }
 
     #[test]
@@ -7796,8 +7861,12 @@ mod tests {
                     }
                 }
                 if has_launcher && !bar.launcher.sections.is_empty() {
+                    // The color-scheme layouts copy the user's own section
+                    // arrangement, which is not one of the presets.
+                    let color_scheme =
+                        matches!(*name, "Gruvbox Dark" | "Gruvbox Light" | "Dracula");
                     assert!(
-                        launcher_preset_index(&bar.launcher) > 0,
+                        color_scheme || launcher_preset_index(&bar.launcher) > 0,
                         "{name}: the panel layout is not a preset"
                     );
                 }
