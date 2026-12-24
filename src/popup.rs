@@ -39,14 +39,15 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::apps;
 use crate::config::{
-    config_path, BarCfg, Config, Edge, ItemCfg, Mode, SizeSpec, TaskbarMode, WallpaperCfg,
-    WallpaperMode, WallpaperMonitorCfg, WallpaperStyle,
+    config_path, BarCfg, Config, Edge, ItemCfg, LauncherLayout, LauncherRect, Mode, SizeSpec,
+    TaskbarMode, WallpaperCfg, WallpaperMode, WallpaperMonitorCfg, WallpaperStyle, LAUNCHER_CELL,
+    LAUNCHER_GRID_COLS, LAUNCHER_GRID_ROWS, LAUNCHER_SECTIONS,
 };
 use crate::player::FailAction;
 use crate::ui::{
-    AlertWindow, AppItem, CalendarDay, CalendarWindow, CursorRow, LauncherPopup, MenuEntry,
-    MiniItem, MonitorPopup, MonitorRow, NotesWindow, NoticeItem, NotificationsPopup, PanelMenu,
-    PlayErrorWindow, PlaylistWindow, PopupTheme, PreviewPart, SearchHit, SettingsState,
+    AlertWindow, AppItem, CalendarDay, CalendarWindow, CursorRow, LauncherPopup, LauncherSection,
+    MenuEntry, MiniItem, MonitorPopup, MonitorRow, NotesWindow, NoticeItem, NotificationsPopup,
+    PanelMenu, PlayErrorWindow, PlaylistWindow, PopupTheme, PreviewPart, SearchHit, SettingsState,
     SettingsWindow, StopwatchWindow, SystemPopup, TaskEntry, TasksPopup, TitlebarItem, TrackItem,
     TrayItem, TrayPopup, UpdateWindow, WallpaperChoice, WeatherDayItem, WeatherPopup, WeatherStat,
 };
@@ -892,6 +893,10 @@ pub fn init() {
     let values = ui.global::<SettingsState>();
     values.on_step(|key, delta| step_option(&key, delta));
     values.on_choose(|key, value| choose_option(&key, value));
+    values.on_launcher_grid_change(|kind, x, y, w, h| launcher_grid_change(&kind, x, y, w, h));
+    values.on_launcher_grid_add(|kind, x, y| launcher_grid_add(&kind, x, y));
+    values.on_launcher_grid_remove(|kind| launcher_grid_remove(&kind));
+    values.on_launcher_grid_reset(launcher_grid_reset);
     values.on_pick_color(|key| pick_color(&key));
     values.on_restore(restore_defaults);
     values.on_rename(|name| rename_bar(&name));
@@ -2056,12 +2061,18 @@ fn push_values() {
     g.set_titlebar_button_style(custom.button_style.code());
     g.set_titlebar_button_bg(custom.button_bg);
     g.set_titlebar_gradient(custom.gradient.code());
+    g.set_titlebar_surface(custom.surface.code());
     g.set_titlebar_caption_end(color(&custom.caption_end, (0x3A, 0x44, 0x4F)));
     g.set_titlebar_caption_end_inactive(color(&custom.caption_end_inactive, (0x2A, 0x31, 0x38)));
     g.set_titlebar_light_min(color(&custom.light_min, (0xFE, 0xBC, 0x2E)));
     g.set_titlebar_light_max(color(&custom.light_max, (0x28, 0xC8, 0x40)));
     g.set_titlebar_light_close(color(&custom.light_close, (0xFF, 0x5F, 0x57)));
     g.set_titlebar_tab(custom.tab.code());
+    g.set_titlebar_corner_radius(
+        custom
+            .corner_radius
+            .clamp(0, crate::config::TITLEBAR_RADIUS_MAX),
+    );
     g.set_titlebar_shadow(custom.title_shadow);
     g.set_titlebar_icon_menu(custom.icon_menu);
     g.set_titlebar_button_width(custom.button_width.clamp(24, 80));
@@ -2182,7 +2193,84 @@ fn push_values() {
     g.set_launcher_icon(cfg.launcher.icon.code());
     g.set_launcher_raised(if cfg.launcher.raised { 1 } else { 0 });
     g.set_launcher_orb(if cfg.launcher.orb { 1 } else { 0 });
-    g.set_launcher_recent(if cfg.launcher.recent { 1 } else { 0 });
+    g.set_launcher_outline(cfg.launcher.outline);
+    // The panel layout editor: the sections on the panel grid, the chips of
+    // the sections that are off, and the grid lines.
+    let layout = cfg.launcher.section_layout();
+    let labels = [
+        "Search",
+        "User",
+        "Pinned",
+        "Recent",
+        "Shortcuts",
+        "All apps",
+        "Power",
+    ];
+    let helps = [
+        "Shows the search box across the top of the open list. The search box needs All apps to show its results.",
+        "Shows your account picture and name. Click it to open your user folder.",
+        "Shows the pinned apps section: the pinned tiles, folders and separators.",
+        "Shows the last apps you started and your latest documents in their own section.",
+        "Shows small shortcut icons for folders and Windows places, such as Documents, Pictures, Settings and Run. Add or remove names in the shortcuts list in the config file.",
+        "Shows the all apps list. The search box shows its results here.",
+        "Shows the Power button with sign out, sleep, restart, shut down and lock.",
+    ];
+    let mut sections: Vec<LauncherSection> = Vec::new();
+    let mut palette: Vec<LauncherSection> = Vec::new();
+    for (i, kind) in LAUNCHER_SECTIONS.iter().enumerate() {
+        if layout.visible[i] {
+            let r = layout.rects[i];
+            sections.push(LauncherSection {
+                kind: (*kind).into(),
+                label: labels[i].into(),
+                x: r.x,
+                y: r.y,
+                w: r.w,
+                h: r.h,
+                active: true,
+                help: helps[i].into(),
+            });
+        } else {
+            let d = crate::config::launcher_default_rect(kind);
+            palette.push(LauncherSection {
+                kind: (*kind).into(),
+                label: labels[i].into(),
+                x: 0,
+                y: 0,
+                w: d.w,
+                h: d.h,
+                active: false,
+                help: helps[i].into(),
+            });
+        }
+    }
+    g.set_launcher_sections(ModelRc::new(slint::VecModel::from(sections)));
+    g.set_launcher_palette(ModelRc::new(slint::VecModel::from(palette)));
+    g.set_launcher_layout_custom(layout.custom);
+    // The panel preset choices: Automatic first, then the built-in styles.
+    let mut preset_options = vec!["Automatic".to_string()];
+    preset_options.extend(
+        crate::config::LAUNCHER_PANEL_PRESETS
+            .iter()
+            .map(|preset| preset.label.to_string()),
+    );
+    let preset = crate::config::launcher_preset_index(&cfg.launcher);
+    g.set_launcher_preset_options(strings(preset_options.into_iter()));
+    g.set_launcher_preset(preset);
+    let preset_name = if preset > 0 {
+        crate::config::LAUNCHER_PANEL_PRESETS[(preset - 1) as usize]
+            .label
+            .to_string()
+    } else if preset == 0 {
+        "Automatic".to_string()
+    } else {
+        "Custom".to_string()
+    };
+    g.set_launcher_preset_name(preset_name.into());
+    let cols: Vec<i32> = (0..LAUNCHER_GRID_COLS).collect();
+    let rows: Vec<i32> = (0..LAUNCHER_GRID_ROWS).collect();
+    g.set_launcher_grid_columns(ModelRc::new(slint::VecModel::from(cols)));
+    g.set_launcher_grid_rows(ModelRc::new(slint::VecModel::from(rows)));
     g.set_clock_format(if cfg.clock.format.is_24h() { 1 } else { 0 });
     if let Some(c) = current_calendar() {
         set_calendar_clock(&c.ui, cfg.clock.format.is_24h());
@@ -4524,12 +4612,19 @@ fn step_option(key: &str, delta: i32) {
         || key == "titlebar.thickness"
         || key == "titlebar.button_width"
         || key == "titlebar.button_gap"
+        || key == "titlebar.corner_radius"
     {
         let c = file_config().titlebar.custom;
         let (value, min, max, field) = match key {
             "titlebar.height" => (c.height, 18, 48, "height"),
             "titlebar.button_width" => (c.button_width, 24, 80, "button_width"),
             "titlebar.button_gap" => (c.button_gap, 0, 16, "button_gap"),
+            "titlebar.corner_radius" => (
+                c.corner_radius,
+                0,
+                crate::config::TITLEBAR_RADIUS_MAX,
+                "corner_radius",
+            ),
             _ => (c.thickness, 1, 4, "thickness"),
         };
         let next = (value + delta).clamp(min, max);
@@ -4822,6 +4917,11 @@ fn choose_option(key: &str, value: i32) {
         write_titlebar_custom("gradient", &format!("\"{}\"", gradient.word()));
         return;
     }
+    if key == "titlebar.surface" {
+        let surface = crate::config::TitleBarSurface::from_choice(value);
+        write_titlebar_custom("surface", &format!("\"{}\"", surface.word()));
+        return;
+    }
     if key == "titlebar.tab" {
         let tab = crate::config::TitleBarTab::from_choice(value);
         write_titlebar_custom("tab", &format!("\"{}\"", tab.word()));
@@ -4946,6 +5046,27 @@ fn choose_option(key: &str, value: i32) {
             if value == 0 { "false" } else { "true" },
         );
         return;
+    }
+    if key == "launcher.outline" {
+        write_option("launcher", "outline", &value.clamp(0, 2).to_string());
+        return;
+    }
+    if key == "launcher.preset" {
+        launcher_panel_preset(value);
+        return;
+    }
+    if let Some(part) = key.strip_prefix("launcher.show_") {
+        if matches!(
+            part,
+            "user" | "search" | "pinned" | "shortcuts" | "apps" | "power"
+        ) {
+            write_option(
+                "launcher",
+                &format!("show_{part}"),
+                if value == 0 { "false" } else { "true" },
+            );
+            return;
+        }
     }
     if key == "clock.date" {
         let word = match value {
@@ -5295,12 +5416,18 @@ unsafe extern "system" fn settings_wnd_proc(
             // the block's edges, and a late set would draw the chip one move
             // behind the pointer.
             let g = s.ui.global::<SettingsState>();
-            let dragging = !g.get_drag_kind().is_empty() || !g.get_tb_drag_kind().is_empty();
+            let launcher_drag = !g.get_launcher_drag_kind().is_empty();
+            let dragging =
+                !g.get_drag_kind().is_empty() || !g.get_tb_drag_kind().is_empty() || launcher_drag;
             let scrolling = g.get_page_scroll_drag() || g.get_side_scroll_drag();
             if dragging {
                 let p = surface.logical(x, y);
                 g.set_drag_x(p.x);
                 g.set_drag_y(p.y);
+                if launcher_drag {
+                    g.set_launcher_drag_x(p.x);
+                    g.set_launcher_drag_y(p.y);
+                }
             }
             surface.pointer_moved(x, y);
             if dragging || scrolling {
@@ -5576,14 +5703,13 @@ fn module_options(kind: &str) -> &'static [&'static str] {
         "pet" => &["Kind", "Name", "Style", "Background"],
         "launcher" => &[
             "App rows",
-            "Recent apps",
+            "Panel layout",
+            "Section outline",
             "Button word",
             "Icon",
             "Circle",
             "Background",
             "Button",
-            "Pinned apps",
-            "Apps",
         ],
         "tray" => &["Style", "Background", "Tray icons"],
         "tasks" => &[
@@ -5633,7 +5759,7 @@ fn module_words(kind: &str) -> &'static str {
         "system" => "gear bell notifications menu settings power",
         "monitor" => "system monitor performance",
         "clock" => "time date 12h 24h",
-        "launcher" => "start menu apps pin recent documents folder separator label",
+        "launcher" => "start menu apps pin recent documents folder separator label panel layout section outline chips drag shortcuts user",
         "tray" => "icons hidden chevron",
         "tasks" => "taskbar windows buttons",
         "title" => "window title",
@@ -5705,7 +5831,7 @@ fn search_hits(g: &SettingsState, text: &str) -> Vec<SearchHit> {
             "Custom title bar",
             "Title bars",
             7,
-            "custom colors border caption height font glyph buttons style titlebar preview gradient tab center left right lights drag layout icon menu help below shadow spacing size double click hover pressed",
+            "custom colors border caption height font glyph buttons style titlebar preview gradient surface glass frosted tab corner rounded corners center left right lights bars vertical lines drag layout icon menu help below shadow spacing size double click hover pressed",
         ),
         opt(
             "Save custom title bar",
@@ -9194,6 +9320,7 @@ fn show_menu_at(entries: Vec<MenuEntry>, width: i32, height: i32, x: i32, y: i32
 
 /// Close the app list.
 pub fn hide() {
+    crate::tooltip::hide();
     if let Some(p) = current() {
         p.surface.hide();
         p.focused.set(false);
@@ -9240,6 +9367,345 @@ pub fn set_pinned(pinned: Vec<AppItem>, recent: Vec<AppItem>) {
         p.ui.set_pinned(slint::ModelRc::new(slint::VecModel::from(pinned)));
         p.ui.set_recent(slint::ModelRc::new(slint::VecModel::from(recent)));
     }
+}
+
+/// Put the panel layout in the popup: which sections show, and where each one
+/// sits in logical pixels. The popup resizes itself when its sections change,
+/// so this runs before `show`.
+pub fn set_layout(layout: LauncherLayout) {
+    let Some(p) = current() else {
+        return;
+    };
+    p.ui.set_show_search(layout.visible[0]);
+    p.ui.set_show_user(layout.visible[1]);
+    p.ui.set_show_pinned(layout.visible[2]);
+    p.ui.set_show_recent(layout.visible[3]);
+    p.ui.set_show_shortcuts(layout.visible[4]);
+    p.ui.set_show_apps(layout.visible[5]);
+    p.ui.set_show_power(layout.visible[6]);
+    let px = |r: LauncherRect| {
+        (
+            r.x * LAUNCHER_CELL,
+            r.y * LAUNCHER_CELL,
+            r.w * LAUNCHER_CELL,
+            r.h * LAUNCHER_CELL,
+        )
+    };
+    let (x, y, w, h) = px(layout.rects[0]);
+    p.ui.set_search_x(x);
+    p.ui.set_search_y(y);
+    p.ui.set_search_w(w);
+    p.ui.set_search_h(h);
+    let (x, y, w, h) = px(layout.rects[1]);
+    p.ui.set_user_x(x);
+    p.ui.set_user_y(y);
+    p.ui.set_user_w(w);
+    p.ui.set_user_h(h);
+    let (x, y, w, h) = px(layout.rects[2]);
+    p.ui.set_pinned_x(x);
+    p.ui.set_pinned_y(y);
+    p.ui.set_pinned_w(w);
+    p.ui.set_pinned_h(h);
+    let (x, y, w, h) = px(layout.rects[3]);
+    p.ui.set_recent_x(x);
+    p.ui.set_recent_y(y);
+    p.ui.set_recent_w(w);
+    p.ui.set_recent_h(h);
+    let (x, y, w, h) = px(layout.rects[4]);
+    p.ui.set_shortcuts_x(x);
+    p.ui.set_shortcuts_y(y);
+    p.ui.set_shortcuts_w(w);
+    p.ui.set_shortcuts_h(h);
+    let (x, y, w, h) = px(layout.rects[5]);
+    p.ui.set_apps_x(x);
+    p.ui.set_apps_y(y);
+    p.ui.set_apps_w(w);
+    p.ui.set_apps_h(h);
+    let (x, y, w, h) = px(layout.rects[6]);
+    p.ui.set_power_x(x);
+    p.ui.set_power_y(y);
+    p.ui.set_power_w(w);
+    p.ui.set_power_h(h);
+    update_shortcut_layout(&p.ui);
+}
+
+/// Set the section outline of the open list: 0 off, 1 or 2 pixels. The line
+/// is light on a dark panel and dark on a light one, so it shows on any panel
+/// color.
+pub fn set_outline(px: i32, background: &str) {
+    if let Some(p) = current() {
+        p.ui.set_section_outline(px.clamp(0, 4));
+        let (r, g, b) = crate::config::parse_color(background).unwrap_or((0x25, 0x2A, 0x30));
+        let luma = r as u32 * 299 + g as u32 * 587 + b as u32 * 114;
+        let color = if luma < 128_000 {
+            slint::Color::from_argb_u8(0xCC, 255, 255, 255)
+        } else {
+            slint::Color::from_argb_u8(0xCC, 0, 0, 0)
+        };
+        p.ui.set_section_outline_color(color);
+    }
+}
+
+/// Put the shortcut tiles of the shortcuts section in the popup.
+pub fn set_shortcuts(shortcuts: Vec<AppItem>) {
+    if let Some(p) = current() {
+        p.ui.set_shortcuts(slint::ModelRc::new(slint::VecModel::from(shortcuts)));
+        update_shortcut_layout(&p.ui);
+    }
+}
+
+/// The best tile size and grid for the shortcut icons inside a section of
+/// `w` x `h` logical pixels: the arrangement that gives the largest icons,
+/// with ties going to fewer rows and a squarer grid.
+pub(crate) fn shortcut_grid(w: i32, h: i32, n: usize) -> (i32, i32, i32) {
+    const GAP: i32 = 4;
+    const PAD: i32 = 4;
+    const MAX_TILE: i32 = 40;
+    if n == 0 || w <= 0 || h <= 0 {
+        return (1, 1, 24);
+    }
+    let n = n as i32;
+    let mut best = (n, 1, 24);
+    let mut best_key = (i32::MIN, i32::MIN, i32::MIN);
+    for cols in 1..=n {
+        let rows = (n + cols - 1) / cols;
+        let tw = (w - 2 * PAD - (cols - 1) * GAP) / cols;
+        let th = (h - 2 * PAD - (rows - 1) * GAP) / rows;
+        let tile = tw.min(th).min(MAX_TILE);
+        let key = (tile, -rows, -(cols - rows).abs());
+        if key > best_key {
+            best_key = key;
+            best = (cols, rows, tile);
+        }
+    }
+    let tile = best.2.max(8);
+    (best.0, best.1, tile)
+}
+
+/// Put the shortcut tile grid into the popup, for the section size it has now.
+fn update_shortcut_layout(ui: &LauncherPopup) {
+    let w = ui.get_shortcuts_w();
+    let h = ui.get_shortcuts_h();
+    let n = ui.get_shortcuts().row_count();
+    let (cols, rows, tile) = shortcut_grid(w, h, n);
+    ui.set_shortcut_cols(cols);
+    ui.set_shortcut_rows(rows);
+    ui.set_shortcut_tile(tile as f32);
+}
+
+/// Show the tooltip of a shortcut icon. `lx`, `ly`, `lw`, `lh` are its place
+/// in the popup window, in logical pixels.
+pub fn show_launcher_tip(text: &str, lx: f32, ly: f32, lw: f32, lh: f32) {
+    let Some(p) = current() else {
+        return;
+    };
+    if !p.surface.visible() {
+        return;
+    }
+    let scale = p.surface.dpi() as f32 / 96.0;
+    let mut origin = POINT::default();
+    unsafe {
+        let _ = ClientToScreen(p.surface.hwnd, &mut origin);
+    }
+    let item = crate::tooltip::Item {
+        x: origin.x + (lx * scale).round() as i32,
+        y: origin.y + (ly * scale).round() as i32,
+        width: (lw * scale).round() as i32,
+        height: (lh * scale).round() as i32,
+    };
+    crate::tooltip::show_near(text, item);
+}
+
+/// Hide the tooltip of a shortcut icon.
+pub fn hide_launcher_tip() {
+    crate::tooltip::hide();
+}
+
+/// Put the user header in the popup: the name, its first letter and the
+/// account picture, when Windows has one.
+pub fn set_user(name: String, initial: String, avatar: Option<slint::Image>) {
+    if let Some(p) = current() {
+        p.ui.set_user_name(name.into());
+        p.ui.set_user_initial(initial.into());
+        p.ui.set_user_has_avatar(avatar.is_some());
+        p.ui.set_user_avatar(avatar.unwrap_or_default());
+    }
+}
+
+/// A launcher panel section was moved or resized on the settings grid. The
+/// new place is kept when it stays inside the grid and overlaps no other
+/// section; the saved layout then replaces the automatic one.
+fn launcher_grid_change(kind: &str, x: i32, y: i32, w: i32, h: i32) {
+    let all = file_config();
+    let bar = settings_bar();
+    let Some(cfg) = all.bars.get(bar) else {
+        return;
+    };
+    let Some(i) = LAUNCHER_SECTIONS.iter().position(|n| *n == kind) else {
+        return;
+    };
+    let layout = cfg.launcher.section_layout();
+    if !layout.visible[i] {
+        return;
+    }
+    let candidate = LauncherRect::fit(x, y, w, h);
+    for (j, rect) in layout.rects.iter().enumerate() {
+        if j != i && layout.visible[j] && candidate.overlaps(*rect) {
+            return;
+        }
+    }
+    let mut rects = layout.rects;
+    rects[i] = candidate;
+    let entries = crate::config::launcher_layout_entries(&rects);
+    let path = config_path();
+    if let Err(e) = crate::config::set_launcher_sections(&path, bar, &entries) {
+        note(&format!("Could not save the panel layout: {e}"));
+        return;
+    }
+    push_values();
+}
+
+/// A section chip was dropped on the panel grid at a cell, or clicked (`x`,
+/// `y` are negative) to add it at the first free place. The section is turned
+/// on and keeps the rectangle it was given.
+fn launcher_grid_add(kind: &str, x: i32, y: i32) {
+    let all = file_config();
+    let bar = settings_bar();
+    let Some(cfg) = all.bars.get(bar) else {
+        return;
+    };
+    let Some(i) = LAUNCHER_SECTIONS.iter().position(|n| *n == kind) else {
+        return;
+    };
+    let layout = cfg.launcher.section_layout();
+    if layout.visible[i] {
+        return;
+    }
+    if kind == "search" && !cfg.launcher.show_apps {
+        note("The search box needs All apps. Add All apps first.");
+        return;
+    }
+    let Some(key) = crate::config::launcher_section_key(kind) else {
+        return;
+    };
+    let def = crate::config::launcher_default_rect(kind);
+    let free =
+        |r: LauncherRect| {
+            !layout.rects.iter().enumerate().any(|(j, other)| {
+                layout.visible[j] && other.w > 0 && other.h > 0 && r.overlaps(*other)
+            })
+        };
+    let candidate = if x < 0 || y < 0 {
+        // A click on the chip: the first free place, from the top left.
+        let mut found = None;
+        'scan: for cy in 0..=(LAUNCHER_GRID_ROWS - def.h) {
+            for cx in 0..=(LAUNCHER_GRID_COLS - def.w) {
+                let r = LauncherRect {
+                    x: cx,
+                    y: cy,
+                    w: def.w,
+                    h: def.h,
+                };
+                if free(r) {
+                    found = Some(r);
+                    break 'scan;
+                }
+            }
+        }
+        match found {
+            Some(r) => r,
+            None => {
+                note("No room on the panel for that section. Resize or move a section first.");
+                return;
+            }
+        }
+    } else {
+        let r = LauncherRect::fit(x, y, def.w, def.h);
+        if !free(r) {
+            return;
+        }
+        r
+    };
+    let mut rects = layout.rects;
+    rects[i] = candidate;
+    let entries = crate::config::launcher_layout_entries(&rects);
+    let path = config_path();
+    if let Err(e) = crate::config::set_launcher_panel(&path, bar, &[(key, true)], &entries) {
+        note(&format!("Could not save the panel layout: {e}"));
+        return;
+    }
+    push_values();
+}
+
+/// A section chip was dragged off the panel grid: turn the section off. A
+/// custom layout keeps the places of the other sections; the automatic
+/// layout makes room for them again.
+fn launcher_grid_remove(kind: &str) {
+    let all = file_config();
+    let bar = settings_bar();
+    let Some(cfg) = all.bars.get(bar) else {
+        return;
+    };
+    let Some(i) = LAUNCHER_SECTIONS.iter().position(|n| *n == kind) else {
+        return;
+    };
+    let Some(key) = crate::config::launcher_section_key(kind) else {
+        return;
+    };
+    let layout = cfg.launcher.section_layout();
+    if !layout.visible[i] {
+        return;
+    }
+    let path = config_path();
+    let result = if layout.custom {
+        let mut rects = layout.rects;
+        rects[i] = LauncherRect::default();
+        let entries = crate::config::launcher_layout_entries(&rects);
+        crate::config::set_launcher_panel(&path, bar, &[(key, false)], &entries)
+    } else {
+        crate::config::set_launcher_panel(&path, bar, &[(key, false)], &[])
+    };
+    if let Err(e) = result {
+        note(&format!("Could not save the panel layout: {e}"));
+        return;
+    }
+    push_values();
+}
+
+/// Put the open launcher panel back on its automatic layout.
+fn launcher_grid_reset() {
+    let path = config_path();
+    if let Err(e) = crate::config::set_launcher_sections(&path, settings_bar(), &[]) {
+        note(&format!("Could not reset the panel layout: {e}"));
+        return;
+    }
+    push_values();
+}
+
+/// Pick a built-in panel layout for one bar. 0 puts the automatic layout back
+/// with every section on; 1 and up pick a preset. The section switches and the
+/// section rectangles are saved together, in one file write.
+fn launcher_panel_preset(index: i32) {
+    let flags: Vec<(&str, bool)>;
+    let entries: Vec<String>;
+    if index <= 0 {
+        flags = crate::config::LAUNCHER_SECTIONS
+            .iter()
+            .filter_map(|kind| crate::config::launcher_section_key(kind).map(|key| (key, true)))
+            .collect();
+        entries = Vec::new();
+    } else if let Some(preset) = crate::config::LAUNCHER_PANEL_PRESETS.get((index - 1) as usize) {
+        flags = crate::config::launcher_preset_flags(preset);
+        entries = crate::config::launcher_layout_entries(&preset.rects);
+    } else {
+        return;
+    }
+    let path = config_path();
+    if let Err(e) = crate::config::set_launcher_panel(&path, settings_bar(), &flags, &entries) {
+        note(&format!("Could not save the panel layout: {e}"));
+        return;
+    }
+    push_values();
 }
 
 /// Put the open pinned folder in the popup, or clear it with an empty title.

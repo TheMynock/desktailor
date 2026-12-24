@@ -27,11 +27,11 @@ use windows::Win32::Graphics::Dwm::{
     DWMWINDOWATTRIBUTE,
 };
 use windows::Win32::Graphics::Gdi::{
-    BitBlt, ClientToScreen, CombineRgn, CreateFontIndirectW, CreateRectRgn, DeleteObject,
-    DrawTextW, ExcludeClipRect, FillRect, GdiFlush, GetMonitorInfoW, GetSysColor, GetSysColorBrush,
-    GetWindowDC, MonitorFromRect, RedrawWindow, ReleaseDC, SelectObject, SetBkMode, SetTextColor,
-    SetViewportOrgEx, SetWindowRgn, COLOR_MENU, COLOR_MENUTEXT, DT_CENTER, DT_HIDEPREFIX,
-    DT_SINGLELINE, DT_VCENTER, HGDIOBJ, HRGN, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    BitBlt, ClientToScreen, CombineRgn, CreateFontIndirectW, CreateRectRgn, CreateRoundRectRgn,
+    DeleteObject, DrawTextW, ExcludeClipRect, FillRect, GdiFlush, GetMonitorInfoW, GetSysColor,
+    GetSysColorBrush, GetWindowDC, MonitorFromRect, RedrawWindow, ReleaseDC, SelectObject,
+    SetBkMode, SetTextColor, SetViewportOrgEx, SetWindowRgn, COLOR_MENU, COLOR_MENUTEXT, DT_CENTER,
+    DT_HIDEPREFIX, DT_SINGLELINE, DT_VCENTER, HGDIOBJ, HRGN, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     RDW_ALLCHILDREN, RDW_FRAME, RDW_INVALIDATE, RGN_DIFF, RGN_OR, SRCCOPY, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::{
@@ -351,8 +351,12 @@ unsafe fn sync_shape(hwnd: HWND, st: &WinState) {
     // whole window must be worked out again on every size change: a region
     // keeps its old shape when the window grows (a maximized window would
     // show only its old top-left part).
-    let shape = frame_info(hwnd, st, skin, native)
-        .and_then(|(f, _, _)| skin.shape(&f).map(|rects| (f.w, f.h, rects)));
+    let info = frame_info(hwnd, st, skin, native);
+    let radius = info
+        .as_ref()
+        .map(|(f, _, _)| skin.corner_radius(f))
+        .unwrap_or(0);
+    let shape = info.and_then(|(f, _, _)| skin.shape(&f).map(|rects| (f.w, f.h, rects)));
     let (w, h, rects, cut) = match shape {
         Some((w, h, rects)) if w > 0 && h > 0 && !rects.is_empty() => (w, h, rects, true),
         _ => {
@@ -392,6 +396,7 @@ unsafe fn sync_shape(hwnd: HWND, st: &WinState) {
         return;
     }
     mix(valid.len() as i32);
+    mix(radius);
     for r in &valid {
         mix(r.left);
         mix(r.top);
@@ -401,12 +406,23 @@ unsafe fn sync_shape(hwnd: HWND, st: &WinState) {
     if st.shape.get() == Some(sig) {
         return;
     }
-    let rgn = CreateRectRgn(valid[0].left, valid[0].top, valid[0].right, valid[0].bottom);
+    let rad = radius.max(0);
+    let piece_of = |r: &RECT| -> HRGN {
+        if rad > 0 {
+            let corner = (2 * rad + 1)
+                .min((r.right - r.left).max(1))
+                .min((r.bottom - r.top).max(1));
+            CreateRoundRectRgn(r.left, r.top, r.right + 1, r.bottom + 1, corner, corner)
+        } else {
+            CreateRectRgn(r.left, r.top, r.right, r.bottom)
+        }
+    };
+    let rgn = piece_of(&valid[0]);
     if rgn.0.is_null() {
         return;
     }
     for r in &valid[1..] {
-        let piece = CreateRectRgn(r.left, r.top, r.right, r.bottom);
+        let piece = piece_of(r);
         if piece.0.is_null() {
             continue;
         }

@@ -169,17 +169,19 @@ impl Skin for Win7 {
         let bar = f.bar();
 
         let active_stops = [
-            (0x9DBBE0, 0.0),
-            (0x6D95C7, 0.14),
-            (0x4A73AC, 0.45),
-            (0x3B6298, 0.78),
-            (0x2F5285, 1.0),
+            (0xD9EAFB, 0.0),
+            (0xAACBEB, 0.14),
+            (0x729ED2, 0.45),
+            (0x5E88BC, 0.78),
+            (0x7DA4D0, 0.93),
+            (0xA8C8E8, 1.0),
         ];
         let inactive_stops = [
-            (0xE4EBF3, 0.0),
-            (0xCFD9E5, 0.30),
-            (0xB9C6D6, 0.72),
-            (0xAFBDCD, 1.0),
+            (0xF4F8FC, 0.0),
+            (0xDEE8F2, 0.30),
+            (0xC8D5E4, 0.72),
+            (0xBFCDDC, 0.92),
+            (0xD8E3ED, 1.0),
         ];
         let stops = if f.active {
             &active_stops[..]
@@ -190,7 +192,7 @@ impl Skin for Win7 {
         // The glass ring around the client. GDI cannot blur the desktop behind
         // it, so the glass is a blue-silver gradient with a bright inner edge
         // and a dark outer rim.
-        let frame_col = if f.active { 0x4A73AC } else { 0xC4CFDD };
+        let frame_col = if f.active { 0x6A96C6 } else { 0xD4DFEA };
         c.fill(rc(0, 0, f.w, cl.top), frame_col);
         c.fill(rc(0, cl.bottom, f.w, f.h), frame_col);
         c.fill(rc(0, cl.top, cl.left, cl.bottom), frame_col);
@@ -202,8 +204,8 @@ impl Skin for Win7 {
             c.ring(
                 inset(full, u),
                 u,
-                if f.active { 0xBCD7F5 } else { 0xEEF3F8 },
-                if f.active { 0x2D4E7F } else { 0x8192A6 },
+                if f.active { 0xE3F0FD } else { 0xF6F9FC },
+                if f.active { 0x3C618F } else { 0x93A3B5 },
             );
         }
 
@@ -211,7 +213,7 @@ impl Skin for Win7 {
         c.gradient_v(bar, stops);
         c.fill(
             rc(bar.left, bar.top, bar.right, bar.top + u),
-            if f.active { 0xD7E7F9 } else { 0xF7FAFD },
+            if f.active { 0xF0F8FF } else { 0xFFFFFF },
         );
 
         let btns = button_rects(f);

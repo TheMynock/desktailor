@@ -66,6 +66,10 @@ pub struct Shared {
     /// What a double click on the caption does: 0 maximize, 1 roll up,
     /// 2 minimize, 3 nothing.
     pub double_click: AtomicU32,
+    /// 0 solid, 1 glass, 2 frosted.
+    pub custom_surface: AtomicU32,
+    /// Rounded window corners in logical pixels, 0 to 24.
+    pub custom_corner_radius: AtomicU32,
 }
 
 // Parts of the custom title bar layout, packed four bits each in a zone.
@@ -355,20 +359,26 @@ pub struct CustomStyle {
     pub button_side: u32,
     /// 0..5: place in the button order list.
     pub button_order: u32,
-    /// 0 box buttons, 1 round stop lights, 2 small square buttons.
+    /// 0 box buttons, 1 round stop lights, 2 small square buttons,
+    /// 3 vertical bars that hang from the top edge.
     pub button_style: u32,
     /// False draws glyphs directly on the caption, without a button box.
     pub button_bg: bool,
     /// 0 solid, 1 left to right, 2 top to bottom.
     pub gradient: u32,
+    /// 0 solid, 1 glass, 2 frosted.
+    pub surface: u32,
     pub caption_end: u32,
     pub caption_end_inactive: u32,
-    /// The colors of the three stop lights: minimize, maximize, close.
+    /// The colors of the three stop lights and the vertical bars: minimize,
+    /// maximize, close.
     pub light_min: u32,
     pub light_max: u32,
     pub light_close: u32,
     /// 0 full width, 1 tab on the left, 2 tab on the right.
     pub tab: u32,
+    /// Rounded window corners in logical pixels, 0 to 24.
+    pub corner_radius: u32,
     /// The left, center and right title bar zones, packed four bits per part.
     pub layout_left: u32,
     pub layout_center: u32,
@@ -409,12 +419,14 @@ impl Default for CustomStyle {
             button_style: 0,
             button_bg: true,
             gradient: 0,
+            surface: 0,
             caption_end: 0x3A444F,
             caption_end_inactive: 0x2A3138,
             light_min: 0xFEBC2E,
             light_max: 0x28C840,
             light_close: 0xFF5F57,
             tab: 0,
+            corner_radius: 0,
             layout_left: pack_zone(["title"]),
             layout_center: 0,
             layout_right: pack_zone(["min", "max", "close"]),
@@ -459,6 +471,7 @@ impl Shared {
         self.custom_button_bg
             .store(u32::from(s.button_bg), Ordering::SeqCst);
         self.custom_gradient.store(s.gradient, Ordering::SeqCst);
+        self.custom_surface.store(s.surface, Ordering::SeqCst);
         self.custom_caption_end
             .store(s.caption_end, Ordering::SeqCst);
         self.custom_caption_end_inactive
@@ -468,6 +481,8 @@ impl Shared {
         self.custom_light_close
             .store(s.light_close, Ordering::SeqCst);
         self.custom_tab.store(s.tab, Ordering::SeqCst);
+        self.custom_corner_radius
+            .store(s.corner_radius, Ordering::SeqCst);
         self.custom_layout_left
             .store(s.layout_left, Ordering::SeqCst);
         self.custom_layout_center
@@ -509,12 +524,14 @@ impl Shared {
             button_style: self.custom_button_style.load(Ordering::Relaxed),
             button_bg: self.custom_button_bg.load(Ordering::Relaxed) != 0,
             gradient: self.custom_gradient.load(Ordering::Relaxed),
+            surface: self.custom_surface.load(Ordering::Relaxed),
             caption_end: self.custom_caption_end.load(Ordering::Relaxed),
             caption_end_inactive: self.custom_caption_end_inactive.load(Ordering::Relaxed),
             light_min: self.custom_light_min.load(Ordering::Relaxed),
             light_max: self.custom_light_max.load(Ordering::Relaxed),
             light_close: self.custom_light_close.load(Ordering::Relaxed),
             tab: self.custom_tab.load(Ordering::Relaxed),
+            corner_radius: self.custom_corner_radius.load(Ordering::Relaxed),
             layout_left: self.custom_layout_left.load(Ordering::Relaxed),
             layout_center: self.custom_layout_center.load(Ordering::Relaxed),
             layout_right: self.custom_layout_right.load(Ordering::Relaxed),

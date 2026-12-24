@@ -1289,6 +1289,8 @@ pub const PRESETS: &[(&str, &str)] = &[
     ("amiga", "Amiga Workbench"),
     ("kde1", "KDE 1 / 2"),
     ("side", "Side Dock"),
+    ("islanddark", "Island Dark"),
+    ("islandlight", "Island Light"),
     ("minimal", "Minimal"),
     ("console", "Console"),
     ("work", "Work Mode"),
@@ -1739,6 +1741,87 @@ fn bloom_pixel(u: f32, v: f32, light: bool) -> [f32; 3] {
     )
 }
 
+/// The Island pair: a low island on the horizon and its light on calm water.
+/// Dark is a deep night sea with a cool glow. Light is a muted dawn in dusty
+/// blue-gray tones, kept soft so it is not bright.
+fn island_pixel(u: f32, v: f32, dark: bool) -> [f32; 3] {
+    let horizon = 0.64;
+    let ridge = |u: f32| -> f32 {
+        horizon
+            - 0.040
+            - 0.060 * (-((u - 0.54) / 0.17).powi(2)).exp()
+            - 0.032 * (-((u - 0.31) / 0.065).powi(2)).exp()
+            - 0.018 * (-((u - 0.79) / 0.075).powi(2)).exp()
+    };
+    let (sky_top, sky_bot, glow, ridge_col, ridge_lit, water_top, water_bot, ripple_col) = if dark {
+        (
+            hex(0x050A12),
+            hex(0x143545),
+            hex(0x3E8DA3),
+            hex(0x07131C),
+            hex(0x0D2330),
+            hex(0x0B2634),
+            hex(0x050C14),
+            hex(0x4A9CB0),
+        )
+    } else {
+        (
+            hex(0x5B6E80),
+            hex(0x93A4B2),
+            hex(0xC6D1DA),
+            hex(0x334453),
+            hex(0x435768),
+            hex(0x566B7D),
+            hex(0x3D5061),
+            hex(0xB6C4CF),
+        )
+    };
+    if v < horizon {
+        let t = (v / horizon).clamp(0.0, 1.0);
+        let mut c = mix(sky_top, sky_bot, t.powf(1.15));
+        let g = radial(u, v, 0.56, horizon - 0.02, 0.60);
+        c = mix(c, glow, g * if dark { 0.36 } else { 0.30 });
+        if !dark {
+            // Thin, soft cloud bands in the dawn sky.
+            let band = ((v * 26.0 + (u * 3.2).sin() * 0.8).sin() * 0.5 + 0.5).powf(4.0);
+            c = mix(
+                c,
+                hex(0xD2DBE2),
+                band * 0.10 * smooth((0.45 - (v - 0.26).abs()) * 4.0),
+            );
+        }
+        let h = ridge(u);
+        if v > h {
+            let depth = ((v - h) / 0.03).clamp(0.0, 1.0);
+            let lit = radial(u, v, 0.54, horizon, 0.30) * 0.6;
+            let land = mix(ridge_col, ridge_lit, lit * smooth(depth));
+            c = mix(c, land, smooth(depth));
+        }
+        c
+    } else {
+        let d = ((v - horizon) / (1.0 - horizon)).clamp(0.0, 1.0);
+        let mut c = mix(water_top, water_bot, d);
+        // A soft reflection of the sky glow on the water near the horizon.
+        c = mix(
+            c,
+            glow,
+            radial(u, v, 0.56, horizon + 0.02, 0.34) * if dark { 0.26 } else { 0.20 },
+        );
+        // A dark reflection of the island below the ridge.
+        let refl = (-((u - 0.54) / 0.20).powi(2)).exp() * (1.0 - d * 1.4).clamp(0.0, 1.0);
+        c = mix(c, ridge_col, refl * 0.50);
+        // Calm horizontal ripples, fading away from the horizon.
+        let wave = ((v * 70.0 + (u * 9.0).sin() * 1.1).sin() * 0.5 + 0.5).powf(2.0);
+        let fade = smooth(1.0 - d / 0.45);
+        c = mix(c, ripple_col, wave * fade * if dark { 0.16 } else { 0.13 });
+        mix(
+            c,
+            glow,
+            radial(u, v, 0.82, 0.42, 0.55) * if dark { 0.06 } else { 0.08 },
+        )
+    }
+}
+
 fn preset_pixel(slug: &str, u: f32, v: f32, x: u32, y: u32) -> [f32; 3] {
     match slug {
         "slate" => {
@@ -1938,6 +2021,8 @@ fn preset_pixel(slug: &str, u: f32, v: f32, x: u32, y: u32) -> [f32; 3] {
             let c = mix(hex(0x12172E), hex(0x3B2E6E), u * 0.35 + v * 0.65);
             mix(c, hex(0x7A6CE8), radial(u, v, 0.80, 0.40, 0.7) * 0.35)
         }
+        "islanddark" => island_pixel(u, v, true),
+        "islandlight" => island_pixel(u, v, false),
         // Minimal: one flat, dark slate color.
         "minimal" => hex(0x1E232A),
         "console" => {

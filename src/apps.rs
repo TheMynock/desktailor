@@ -405,8 +405,9 @@ pub fn target(link: &Path) -> Option<PathBuf> {
 /// Start an app with the shell, which also handles `.lnk` files.
 pub fn launch(path: &Path) {
     let text = path.to_string_lossy();
-    // A Control Panel item (or another shell address) opens through Explorer.
-    if text.starts_with("shell:::") {
+    // A Control Panel item, a known folder or another shell address opens
+    // through Explorer.
+    if text.starts_with("shell:") {
         let params = HSTRING::from(text.as_ref());
         unsafe {
             ShellExecuteW(

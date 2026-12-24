@@ -119,6 +119,10 @@ pub trait Skin: Send + Sync {
     fn shape(&self, _f: &FrameInfo) -> Option<Vec<RECT>> {
         None
     }
+    /// Radius of the window's rounded corners in pixels. 0 is square.
+    fn corner_radius(&self, _f: &FrameInfo) -> i32 {
+        0
+    }
     /// A hit test override for a frame that is not a plain border. None keeps
     /// the usual button, border and caption rules.
     fn hit(&self, _f: &FrameInfo, _x: i32, _y: i32) -> Option<Hit> {

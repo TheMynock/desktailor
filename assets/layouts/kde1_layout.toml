@@ -51,6 +51,11 @@ size = 36
 label = "K"
 icon = "grid"
 raised = true
+# The launcher panel: Classic Start layout.
+show_search = false
+show_user = false
+show_shortcuts = false
+sections = ["pinned 0 0 10 3", "apps 0 3 10 12", "power 0 15 10 1"]
 
 [bar.tasks]
 style = "raised"

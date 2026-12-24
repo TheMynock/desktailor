@@ -12,6 +12,27 @@ export struct MiniItem {
     index: int,
 }
 
+// One section of the launcher panel. A section on the panel carries its
+// rectangle on the panel grid; a section in the chip list below the grid
+// carries the size it gets when it is dragged onto the panel.
+export struct LauncherSection {
+    // The config word: "search", "user", "pinned", "recent", "shortcuts",
+    // "apps", "power".
+    kind: string,
+    // The name to show: "Search", "User", "Pinned", "Recent", "Shortcuts",
+    // "All apps", "Power".
+    label: string,
+    // Its rectangle in grid cells.
+    x: int,
+    y: int,
+    w: int,
+    h: int,
+    // True when the section is on the panel.
+    active: bool,
+    // The help text its chip shows on hover.
+    help: string,
+}
+
 // One result of the settings search: an option and the page it is on.
 export struct SearchHit {
     title: string,

@@ -49,3 +49,8 @@ text = "never"
 [bar.clock]
 format = "12h"
 date = "below"
+
+[bar.launcher]
+# The launcher panel: KDE Kickoff layout.
+show_shortcuts = false
+sections = ["search 10 0 10 2", "user 0 0 10 2", "pinned 0 2 10 14", "apps 10 2 10 14", "power 0 16 20 1"]

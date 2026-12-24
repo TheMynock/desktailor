@@ -16,7 +16,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, SendInput, UnregisterHotKey, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
     KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, VIRTUAL_KEY,
     VK_CONTROL, VK_ESCAPE, VK_LEFT, VK_LWIN, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE,
-    VK_MEDIA_PREV_TRACK, VK_MEDIA_STOP, VK_RIGHT, VK_RWIN, VK_SPACE,
+    VK_MEDIA_PREV_TRACK, VK_MEDIA_STOP, VK_R, VK_RIGHT, VK_RWIN, VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, PostMessageW, SetWindowsHookExW,
@@ -118,6 +118,18 @@ pub fn show_start_menu() {
         key_input(VK_ESCAPE.0, false),
         key_input(VK_ESCAPE.0, true),
         key_input(VK_CONTROL.0, true),
+    ];
+    send(&inputs);
+}
+
+/// The Windows Run dialog, as Win+R opens it. Used by the Run shortcut of the
+/// launcher panel.
+pub fn show_run_dialog() {
+    let inputs = [
+        key_input(VK_LWIN.0, false),
+        key_input(VK_R.0, false),
+        key_input(VK_R.0, true),
+        key_input(VK_LWIN.0, true),
     ];
     send(&inputs);
 }

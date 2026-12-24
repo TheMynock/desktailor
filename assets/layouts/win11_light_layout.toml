@@ -61,6 +61,9 @@ centered = true
 
 [bar.launcher]
 icon = "blue"
+# The launcher panel: Win 11 Start layout.
+show_shortcuts = false
+sections = ["search 0 0 20 1", "user 0 17 12 1", "pinned 0 1 20 6", "apps 0 7 20 10", "power 12 17 8 1"]
 
 [bar.clock]
 date = "below"

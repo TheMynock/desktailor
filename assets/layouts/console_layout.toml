@@ -49,3 +49,9 @@ spacing = 2
 [bar.clock]
 format = "12h"
 date = "off"
+
+[bar.launcher]
+# The launcher panel: Compact layout.
+show_user = false
+show_pinned = false
+sections = ["search 0 0 10 1", "shortcuts 0 12 6 1", "apps 0 1 10 11", "power 6 12 4 1"]

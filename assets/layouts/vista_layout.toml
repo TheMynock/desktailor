@@ -52,6 +52,8 @@ size = 34
 [bar.launcher]
 icon = "flag"
 orb = true
+# The launcher panel: Win 7 Start layout.
+sections = ["search 0 15 10 1", "user 11 0 2 3", "pinned 0 0 11 3", "shortcuts 12 3 1 12", "apps 0 3 12 12", "power 10 15 3 1"]
 
 [bar.tasks]
 quick_launch = true

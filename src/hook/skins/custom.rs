@@ -426,13 +426,195 @@ fn caption_colors(s: &CustomStyle, active: bool) -> (u32, u32) {
     }
 }
 
+fn luma(rgb: u32) -> f32 {
+    let r = ((rgb >> 16) & 0xFF) as f32;
+    let g = ((rgb >> 8) & 0xFF) as f32;
+    let b = (rgb & 0xFF) as f32;
+    (0.299 * r + 0.587 * g + 0.114 * b) / 255.0
+}
+
+/// The window corners in pixels: 0 when square or maximized.
+fn corner_px(f: &FrameInfo, s: &CustomStyle) -> i32 {
+    if f.maximized {
+        return 0;
+    }
+    let logical = (s.corner_radius as i32).clamp(0, 24);
+    ((logical as f32) * f.scale).round().max(0.0) as i32
+}
+
+/// The left and right inset of a rounded corner at row `y` of a shape `h`
+/// high with corner radius `rad`.
+fn corner_inset(y: i32, h: i32, rad: i32) -> i32 {
+    if rad <= 0 || h <= 0 {
+        return 0;
+    }
+    let dy = if y < rad {
+        rad - 1 - y
+    } else if y >= h - rad {
+        y - (h - rad)
+    } else {
+        0
+    };
+    if dy > 0 {
+        let d = (rad * rad - dy * dy).max(0) as f32;
+        rad - d.sqrt().floor() as i32
+    } else {
+        0
+    }
+}
+
+/// A rounded frame ring, `t` thick, drawn inside `r` in one colour.
+fn round_frame(c: &Canvas, r: RECT, t: i32, radius: i32, col: u32) {
+    let w = r.right - r.left;
+    let h = r.bottom - r.top;
+    if w <= 0 || h <= 0 || t <= 0 {
+        return;
+    }
+    let rad = radius.min(w / 2).min(h / 2).max(0);
+    if rad <= 0 {
+        c.frame(r, t, col);
+        return;
+    }
+    let inner_h = h - 2 * t;
+    let inner_rad = (rad - t).max(0);
+    for y in 0..h {
+        let o = corner_inset(y, h, rad);
+        let left = r.left + o;
+        let right = r.right - o;
+        if right <= left {
+            continue;
+        }
+        let iy = y - t;
+        if inner_h <= 0 || iy < 0 || iy >= inner_h {
+            c.fill(rc(left, r.top + y, right, r.top + y + 1), col);
+            continue;
+        }
+        let io = corner_inset(iy, inner_h, inner_rad);
+        let il = (r.left + t + io).max(left);
+        let ir = (r.right - t - io).min(right);
+        if il > left {
+            c.fill(rc(left, r.top + y, il, r.top + y + 1), col);
+        }
+        if right > ir {
+            c.fill(rc(ir, r.top + y, right, r.top + y + 1), col);
+        }
+    }
+}
+
+/// One row of the glass finish: an airy blue-gray tint, a bright glossy
+/// sheen at the top, a deeper shade lower down, and a pale reflection strip
+/// above the bottom edge.
+fn glass_row(base: u32, t: f32) -> u32 {
+    let lift = if luma(base) > 0.55 { 0.10 } else { 0.17 };
+    let mut out = mix(base, 0x8FAAC4, lift);
+    if t < 0.50 {
+        let k = (1.0 - t / 0.50) * 0.40;
+        out = mix(out, 0xFFFFFF, k);
+    } else if t > 0.58 {
+        let k = ((t - 0.58) / 0.42).clamp(0.0, 1.0) * 0.28;
+        out = mix(out, 0x000000, k);
+    }
+    if t > 0.84 {
+        let k = ((t - 0.84) / 0.16).clamp(0.0, 1.0) * 0.22;
+        out = mix(out, 0xDCEAF6, k);
+    }
+    out
+}
+
+/// One row of the frosted finish: a soft milky veil, a little lighter at the
+/// top, with faint grain and a pale reflection at the bottom so it reads as
+/// frosted glass rather than flat paint.
+fn frost_row(base: u32, t: f32, y: i32) -> u32 {
+    let veil = 0.30 - 0.12 * t.clamp(0.0, 1.0);
+    let tint = if luma(base) > 0.62 {
+        0xF4F7FA
+    } else {
+        0xE6EEF6
+    };
+    let mut out = mix(base, tint, veil);
+    if (y / 2) % 2 == 0 {
+        out = mix(out, 0xFFFFFF, 0.035);
+    } else {
+        out = mix(out, 0x000000, 0.015);
+    }
+    if t > 0.82 {
+        let k = ((t - 0.82) / 0.18).clamp(0.0, 1.0) * 0.12;
+        out = mix(out, 0xFFFFFF, k);
+    }
+    out
+}
+
+fn caption_row(s: &CustomStyle, a: u32, b: u32, t: f32, y: i32) -> u32 {
+    let base = match s.gradient {
+        1 => mix(a, b, t),
+        2 => mix(a, b, t),
+        _ => a,
+    };
+    match s.surface {
+        1 => glass_row(base, t),
+        2 => frost_row(base, t, y),
+        _ => base,
+    }
+}
+
 fn fill_caption(c: &Canvas, r: RECT, s: &CustomStyle, active: bool) {
     let (a, b) = caption_colors(s, active);
-    match s.gradient {
-        1 => c.gradient_h(r, &[(a, 0.0), (b, 1.0)]),
-        2 => c.gradient_v(r, &[(a, 0.0), (b, 1.0)]),
-        _ => c.fill(r, a),
+    let h = (r.bottom - r.top).max(1);
+    // A horizontal gradient with glass or frosted keeps the gradient and adds
+    // the top highlight line; row-by-row blending would be too slow on a wide
+    // caption.
+    if s.gradient == 1 {
+        c.gradient_h(r, &[(a, 0.0), (b, 1.0)]);
+        match s.surface {
+            1 => {
+                c.fill(
+                    rc(r.left, r.top, r.right, r.top + 1),
+                    mix(mix(a, b, 0.5), 0xFFFFFF, 0.44),
+                );
+                c.fill(
+                    rc(r.left, r.bottom - 1, r.right, r.bottom),
+                    mix(mix(a, b, 0.5), 0xDCEAF6, 0.26),
+                );
+            }
+            2 => {
+                let mid = mix(a, b, 0.5);
+                let tint = if luma(mid) > 0.62 { 0xF2F5F9 } else { 0xE2EAF2 };
+                c.fill(
+                    rc(r.left, r.top, r.right, r.top + 1),
+                    mix(mid, 0xFFFFFF, 0.54),
+                );
+                c.fill(
+                    rc(r.left, r.bottom - 1, r.right, r.bottom),
+                    mix(mid, tint, 0.30),
+                );
+            }
+            _ => {}
+        }
+        return;
     }
+    if s.surface == 0 {
+        match s.gradient {
+            2 => c.gradient_v(r, &[(a, 0.0), (b, 1.0)]),
+            _ => c.fill(r, a),
+        }
+        return;
+    }
+    for y in 0..h {
+        let t = if h <= 1 {
+            0.0
+        } else {
+            y as f32 / (h - 1) as f32
+        };
+        let col = caption_row(s, a, b, t, y);
+        c.fill(rc(r.left, r.top + y, r.right, r.top + y + 1), col);
+    }
+    // A bright inner edge along the top sells the glass or frosted finish.
+    let base = caption_row(s, a, b, 0.0, 0);
+    let k = if s.surface == 1 { 0.46 } else { 0.56 };
+    c.fill(
+        rc(r.left, r.top, r.right, r.top + 1),
+        mix(base, 0xFFFFFF, k),
+    );
 }
 
 impl Skin for Custom {
@@ -469,6 +651,11 @@ impl Skin for Custom {
         Some(vec![tab_rect(f, &s), rc(0, th, f.w, f.h)])
     }
 
+    fn corner_radius(&self, f: &FrameInfo) -> i32 {
+        let s = shared::read_custom();
+        corner_px(f, &s)
+    }
+
     fn hit(&self, f: &FrameInfo, x: i32, y: i32) -> Option<Hit> {
         let s = shared::read_custom();
         if s.tab == 0 {
@@ -502,6 +689,7 @@ impl Skin for Custom {
         let cl = f.client;
         let bar = f.bar();
         let tab = s.tab.min(2);
+        let rad = corner_px(f, &s);
         let (cap1, cap2) = caption_colors(&s, f.active);
         let face = cap1;
         let title_col = if f.active { s.text } else { s.text_inactive };
@@ -541,7 +729,11 @@ impl Skin for Custom {
             fill_caption(c, bar, &s, f.active);
             if f.border > 0 && !f.maximized {
                 let full = rc(0, 0, f.w, f.h);
-                c.frame(full, t_border, border);
+                if rad > 0 {
+                    round_frame(c, full, t_border, rad, border);
+                } else {
+                    c.frame(full, t_border, border);
+                }
             }
         } else {
             // A tab above the body. The window shape cuts away the rest of
@@ -604,6 +796,7 @@ impl Skin for Custom {
 
         let lights = s.button_style == 1;
         let squares = s.button_style == 2;
+        let bars = s.button_style == 3;
         let border_top = if !f.maximized && f.border > 0 {
             t_border
         } else {
@@ -654,7 +847,7 @@ impl Skin for Custom {
                 || (hit == Hit::Rollup && f.rolled)
                 || (hit == Hit::Below && f.below);
             let hovered = f.hover == Some(hit);
-            let hovered = hovered && !down && enabled && !lights;
+            let hovered = hovered && !down && enabled && !lights && !bars;
             let show_glyph = match s.glyph_mode {
                 1 => f.hover == Some(hit),
                 2 => false,
@@ -696,6 +889,41 @@ impl Skin for Custom {
                     };
                     draw_glyph(c, f, hit, r, ink, col, s.glyphs);
                 }
+            } else if bars {
+                // Thick vertical bars that start at the top of the title bar,
+                // below the border, and run about three quarters of the way
+                // down. Each one has its own color, like the stop lights.
+                let top = r.top.max(border_top);
+                let avail = (r.bottom - top).max(1);
+                let h = ((avail * 3 + 2) / 4).max(2);
+                let base = match hit {
+                    Hit::Min => s.light_min,
+                    Hit::Max => s.light_max,
+                    Hit::Close => s.light_close,
+                    _ => s.button,
+                };
+                let base = if toggle_on {
+                    mix(base, glyph, 0.35)
+                } else {
+                    base
+                };
+                let base = if f.active {
+                    base
+                } else {
+                    mix(base, s.caption_inactive, 0.55)
+                };
+                let col = if down {
+                    mix(base, 0x000000, 0.28)
+                } else if enabled {
+                    base
+                } else {
+                    mix(base, face, 0.5)
+                };
+                let w = px(8, f.scale)
+                    .max(4)
+                    .min((r.right - r.left - px(4, f.scale)).max(4));
+                let x = (r.left + r.right) / 2 - w / 2;
+                c.fill(rc(x, top, x + w, top + h), col);
             } else if squares {
                 // Small square buttons in the button and close colors, with
                 // the chosen glyph color. Classic glyphs and grey colors give

@@ -170,7 +170,7 @@ impl Skin for Vista {
         let u = c.u();
         let cl = f.client;
         let bar = f.bar();
-        let frame = if f.active { 0x2F4C6C } else { 0x9AA7B5 };
+        let frame = if f.active { 0x4C7097 } else { 0xABB7C4 };
 
         c.fill(rc(0, 0, f.w, cl.top), frame);
         c.fill(rc(0, cl.bottom, f.w, f.h), frame);
@@ -183,8 +183,8 @@ impl Skin for Vista {
             c.ring(
                 inset(full, u),
                 u,
-                if f.active { 0xC4D8EE } else { 0xF2F6FA },
-                if f.active { 0x385A80 } else { 0x8E9BAA },
+                if f.active { 0xDCEBF9 } else { 0xF8FAFD },
+                if f.active { 0x3E648C } else { 0x99A6B4 },
             );
         }
 
@@ -193,33 +193,39 @@ impl Skin for Vista {
             c.gradient_v(
                 bar,
                 &[
-                    (0xA6BFD6, 0.0),
-                    (0x6F8CA8, 0.18),
-                    (0x3F5E7E, 0.52),
-                    (0x2B4763, 0.82),
-                    (0x3A5775, 1.0),
+                    (0xCAE0F1, 0.0),
+                    (0x95B7D4, 0.16),
+                    (0x668EB3, 0.48),
+                    (0x4C759B, 0.80),
+                    (0x638AB0, 0.93),
+                    (0x8CADCE, 1.0),
                 ],
             );
         } else {
             c.gradient_v(
                 bar,
                 &[
-                    (0xE2E8EF, 0.0),
-                    (0xCDD6E0, 0.35),
-                    (0xB4C0CD, 0.75),
-                    (0xC2CBD6, 1.0),
+                    (0xF1F5F9, 0.0),
+                    (0xDCE6F0, 0.32),
+                    (0xC5D3E0, 0.72),
+                    (0xCFDBE6, 0.90),
+                    (0xE2EAF2, 1.0),
                 ],
             );
         }
-        // A bright glass sheen along the upper third.
+        // A soft glass sheen along the upper third.
         let sheen_h = ((bar.bottom - bar.top) * 45 / 100).max(2 * u);
         c.fill(
             rc(bar.left, bar.top, bar.right, bar.top + u),
-            if f.active { 0xD6E5F4 } else { 0xF8FAFC },
+            if f.active { 0xEEF7FF } else { 0xFFFFFF },
         );
-        c.fill(
+        c.gradient_v(
             rc(bar.left + u, bar.top + u, bar.right - u, bar.top + sheen_h),
-            if f.active { 0x7E9AB6 } else { 0xD5DDE6 },
+            if f.active {
+                &[(0xC4DDF1, 0.0), (0x8FB0D0, 1.0)]
+            } else {
+                &[(0xF8FAFC, 0.0), (0xDCE5EF, 1.0)]
+            },
         );
         c.fill(
             rc(
@@ -228,7 +234,7 @@ impl Skin for Vista {
                 bar.right - u,
                 bar.top + sheen_h + u,
             ),
-            if f.active { 0x5C7B99 } else { 0xBDC7D2 },
+            if f.active { 0x9ABAD8 } else { 0xD5DEE8 },
         );
 
         let btns = button_rects(f);

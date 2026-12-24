@@ -53,6 +53,9 @@ label = "start"
 icon = "flag"
 raised = true
 background = "#4A86C8"
+# The launcher panel: Win XP Start layout.
+recent = true
+sections = ["search 0 15 11 1", "user 0 0 17 2", "pinned 0 2 11 3", "recent 11 2 6 7", "shortcuts 11 9 6 6", "apps 0 5 11 10", "power 11 15 6 1"]
 
 [bar.tray]
 background = "#4A86C8"

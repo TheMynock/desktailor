@@ -21,21 +21,17 @@ use crate::config::BarCfg;
 use crate::layout::Size;
 use crate::ui::{AppItem, LauncherState, PanelWindow};
 
-/// Row height in the open list. Must match the row height in panel.slint.
-const ROW_LOGICAL: i32 = 32;
-/// The search box across the top of the popup.
-const SEARCH_LOGICAL: i32 = 40;
-/// Title row of the popup ("Pinned" / "All apps").
-const HEADER_LOGICAL: i32 = 24;
-/// Space under the list.
-const PAD_LOGICAL: i32 = 12;
-/// Power buttons along the bottom of the popup.
-const POWER_LOGICAL: i32 = 36;
-/// Popup width. Must match the widths in panel.slint.
-const POPUP_W_LOGICAL: i32 = 640;
-/// Icon size (logical px): big tiles in the popup, small rows in the list.
+/// Icon size (logical px): big tiles in the popup, small rows in the list,
+/// and the compact shortcut icons.
 const PINNED_ICON_LOGICAL: i32 = 36;
 const LIST_ICON_LOGICAL: i32 = 20;
+const SHORTCUT_ICON_LOGICAL: i32 = 32;
+
+#[link(name = "secur32")]
+extern "system" {
+    /// The account's display name (format 3, NameDisplay), as Windows shows it.
+    fn GetUserNameExW(name_format: u32, name_buffer: *mut u16, size: *mut u32) -> u8;
+}
 
 /// One entry of the pinned list: an app, a folder of apps, or a separator.
 #[derive(Clone)]
@@ -56,6 +52,24 @@ enum Row {
     Folder(usize),
     /// An item of a folder: its folder, then its place in that folder.
     Item(usize, usize),
+}
+
+/// One tile of the shortcuts section: a folder or a Windows place.
+#[derive(Clone)]
+struct Shortcut {
+    title: String,
+    /// The shell item whose picture the tile shows.
+    icon: String,
+    /// What a click does.
+    action: ShortcutAction,
+}
+
+#[derive(Clone)]
+enum ShortcutAction {
+    /// Open a shell address or a program with the shell.
+    Open(PathBuf),
+    /// Send Win+R for the Windows Run dialog.
+    Run,
 }
 
 /// The letters of the list, in order: A to Z, then the names that start with
@@ -96,9 +110,16 @@ struct State {
     pinned_items: Vec<AppItem>,
     /// The folder open in the pinned column, if any: its name and apps.
     folder: Option<(String, Vec<App>)>,
-    /// Recent apps and documents shown under the pinned tiles.
+    /// Recent apps and documents shown in their own section.
     recent: Vec<App>,
     recent_items: Vec<AppItem>,
+    /// Shortcut tiles of the shortcuts section.
+    shortcuts: Vec<Shortcut>,
+    shortcut_items: Vec<AppItem>,
+    /// The user header: the account name, its first letter and picture.
+    user_name: String,
+    user_initial: String,
+    user_avatar: Option<Image>,
     /// The apps at the top of the list, hidden ones left out.
     apps: Vec<App>,
     /// The Start menu folders, each with its items.
@@ -240,6 +261,241 @@ fn make_pinned_items(state: &mut State, px: i32) -> Vec<AppItem> {
         .collect()
 }
 
+/// Build the shortcut tiles from the config list, or the default set.
+fn read_shortcuts(cfg: &BarCfg) -> Vec<Shortcut> {
+    cfg.launcher
+        .shortcut_defs()
+        .into_iter()
+        .map(|def| {
+            let icon = match def.word {
+                "settings" => settings_exe().to_string_lossy().into_owned(),
+                _ => def.target.to_string(),
+            };
+            let action = match def.word {
+                "run" => ShortcutAction::Run,
+                _ => ShortcutAction::Open(PathBuf::from(def.target)),
+            };
+            Shortcut {
+                title: def.title.to_string(),
+                icon,
+                action,
+            }
+        })
+        .collect()
+}
+
+/// The shortcut tiles as list items: their icons load on the icon worker.
+fn make_shortcut_items(state: &mut State, shortcuts: &[Shortcut], px: i32) -> Vec<AppItem> {
+    shortcuts
+        .iter()
+        .map(|shortcut| AppItem {
+            title: shortcut.title.clone().into(),
+            icon: icon_for(state, Path::new(&shortcut.icon), px),
+            header: false,
+            folder: false,
+            expanded: false,
+            indented: false,
+        })
+        .collect()
+}
+
+/// The account's display name, as the Windows Start menu shows it (for
+/// example "Ada Lovelace"). A local account that has no full name falls back
+/// to its user name.
+fn user_name() -> String {
+    let mut buf = [0u16; 256];
+    let mut len = buf.len() as u32;
+    let ok = unsafe { GetUserNameExW(3, buf.as_mut_ptr(), &mut len) } != 0;
+    if ok && len > 0 {
+        let name = String::from_utf16_lossy(&buf[..(len as usize).min(buf.len())]);
+        let name = name.trim_matches(char::from(0)).trim();
+        if !name.is_empty() {
+            return name.to_string();
+        }
+    }
+    std::env::var("USERNAME")
+        .ok()
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| "User".to_string())
+}
+
+/// The first letter of the name, for the header when there is no picture.
+fn user_initial(name: &str) -> String {
+    name.chars()
+        .find(|c| c.is_alphanumeric())
+        .map(|c| c.to_uppercase().collect())
+        .unwrap_or_else(|| "?".to_string())
+}
+
+/// The pictures in a folder and its first subfolders, newest first.
+fn newest_pictures(dir: &Path) -> Vec<PathBuf> {
+    let mut found: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            if entry.path().is_dir() {
+                dirs.push(entry.path());
+            }
+        }
+    }
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let picture = path.extension().is_some_and(|e| {
+                matches!(
+                    e.to_ascii_lowercase().to_str(),
+                    Some("png" | "jpg" | "jpeg" | "bmp")
+                )
+            });
+            if !picture {
+                continue;
+            }
+            let modified = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::UNIX_EPOCH);
+            found.push((modified, path));
+        }
+    }
+    found.sort_by_key(|p| std::cmp::Reverse(p.0));
+    found.into_iter().map(|(_, p)| p).collect()
+}
+
+/// The security ID of the account the bar runs as, as a string.
+fn current_user_sid() -> Option<String> {
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    unsafe {
+        let mut token = windows::Win32::Foundation::HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).ok()?;
+        let mut len = 0u32;
+        let _ = GetTokenInformation(token, TokenUser, None, 0, &mut len);
+        // `usize` words keep the buffer aligned for TOKEN_USER.
+        let mut buf = vec![0usize; (len as usize).div_ceil(std::mem::size_of::<usize>())];
+        let ok = len > 0
+            && GetTokenInformation(
+                token,
+                TokenUser,
+                Some(buf.as_mut_ptr() as *mut _),
+                len,
+                &mut len,
+            )
+            .is_ok();
+        if !ok {
+            let _ = CloseHandle(token);
+            return None;
+        }
+        let user = &*(buf.as_ptr() as *const TOKEN_USER);
+        let mut raw = PWSTR::null();
+        let sid = ConvertSidToStringSidW(user.User.Sid, &mut raw).is_ok();
+        let out = if sid && !raw.0.is_null() {
+            let text = raw.to_string().ok();
+            CoTaskMemFree(Some(raw.0 as *const _));
+            text
+        } else {
+            None
+        };
+        let _ = CloseHandle(token);
+        out
+    }
+}
+
+/// The account picture Windows stores for the Start menu: the account's
+/// security ID names a registry key with the picture files it made.
+fn account_picture_from_registry() -> Option<PathBuf> {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{
+        RegGetValueW, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ,
+    };
+    let sid = current_user_sid()?;
+    let sub = format!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AccountPicture\\Users\\{sid}");
+    let sub: Vec<u16> = sub.encode_utf16().chain(std::iter::once(0)).collect();
+    for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+        for value in [
+            "Image192", "Image96", "Image448", "Image240", "Image64", "Image48", "Image40",
+            "Image32",
+        ] {
+            let name: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
+            let mut buf = [0u16; 512];
+            let mut size = (buf.len() * 2) as u32;
+            let r = unsafe {
+                RegGetValueW(
+                    root,
+                    PCWSTR(sub.as_ptr()),
+                    PCWSTR(name.as_ptr()),
+                    RRF_RT_REG_SZ,
+                    None,
+                    Some(buf.as_mut_ptr() as *mut _),
+                    Some(&mut size),
+                )
+            };
+            if r.is_ok() && size > 2 {
+                let len = ((size as usize) / 2).saturating_sub(1).min(buf.len());
+                let path = String::from_utf16_lossy(&buf[..len]);
+                let path = PathBuf::from(path.trim_matches(char::from(0)));
+                if !path.as_os_str().is_empty() && path.is_file() {
+                    return Some(path);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The account picture: the one Windows shows in the Start menu, then the
+/// newest picture in the account's picture folder, then the account's own
+/// picture or the Windows default.
+fn user_picture() -> Option<PathBuf> {
+    if let Some(path) = account_picture_from_registry() {
+        return Some(path);
+    }
+    if let Some(roaming) = std::env::var_os("APPDATA") {
+        let dir = Path::new(&roaming)
+            .join("Microsoft")
+            .join("Windows")
+            .join("AccountPictures");
+        if let Some(path) = newest_pictures(&dir).into_iter().next() {
+            return Some(path);
+        }
+    }
+    if let Some(program_data) = std::env::var_os("ProgramData") {
+        let dir = Path::new(&program_data)
+            .join("Microsoft")
+            .join("User Account Pictures");
+        let name = user_name();
+        for file in [format!("{name}.png"), "user.png".to_string()] {
+            let path = dir.join(file);
+            if path.is_file() {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+/// A square account picture, small enough for the header.
+fn avatar_image(path: &Path) -> Option<Image> {
+    let rgba = image::open(path).ok()?.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let side = w.min(h);
+    let square =
+        image::imageops::crop_imm(&rgba, (w - side) / 2, (h - side) / 2, side, side).to_image();
+    let small = image::imageops::resize(&square, 96, 96, image::imageops::FilterType::Triangle);
+    let mut buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(96, 96);
+    buffer.make_mut_bytes().copy_from_slice(small.as_raw());
+    Some(Image::from_rgba8(buffer))
+}
+
 /// Read the recent apps and documents when the setting is on.
 fn read_recent(cfg: &BarCfg) -> Vec<App> {
     if !cfg.launcher.recent {
@@ -336,18 +592,28 @@ fn remember_launch(path: &Path) {
     let _ = std::fs::write(store, lines.join("\n") + "\n");
 }
 
-/// Size of the popup window in device pixels. It is one size, tall as the list
-/// may get: the list shrinks and grows inside it, and the window stays put.
+/// Size of the popup window in device pixels: the grid area the visible
+/// sections cover. Must match the cell size in panel.slint.
 fn popup_size(state: &State) -> (i32, i32) {
     let scale = dpi() as f32 / 96.0;
-    let rows = state.max_rows;
+    let layout = state.cfg.launcher.section_layout();
+    let mut cols = 0;
+    let mut rows = 0;
+    for (i, rect) in layout.rects.iter().enumerate() {
+        if layout.visible[i] {
+            cols = cols.max(rect.x + rect.w);
+            rows = rows.max(rect.y + rect.h);
+        }
+    }
+    // No section is on: a small empty panel, so the window still has a size.
+    if cols == 0 || rows == 0 {
+        cols = 10;
+        rows = 1;
+    }
+    let cell = crate::config::LAUNCHER_CELL;
     let mon = crate::monitor_rect();
-
-    let mut width = (POPUP_W_LOGICAL as f32 * scale) as i32;
-    let mut height =
-        ((SEARCH_LOGICAL + HEADER_LOGICAL + rows * ROW_LOGICAL + POWER_LOGICAL + PAD_LOGICAL)
-            as f32
-            * scale) as i32;
+    let mut width = ((cols * cell) as f32 * scale) as i32;
+    let mut height = ((rows * cell) as f32 * scale) as i32;
     width = width.min(mon.right - mon.left - 16);
     height = height.min(mon.bottom - mon.top - 96);
     (width, height)
@@ -699,19 +965,25 @@ fn fill_icons(state: &Rc<RefCell<State>>) {
             *flag = true;
         }
     }
-    // The pinned tiles, recent items and open folder may have new icons too.
-    // Those lists are small, so they are built again with the cache as it is.
+    // The pinned tiles, recent items, shortcut tiles and open folder may have
+    // new icons too. Those lists are small, so they are built again with the
+    // cache as it is.
     let recent = st.recent.clone();
     let recent_items = make_items(&mut st, &recent, icon_px(LIST_ICON_LOGICAL));
     let pinned_items = make_pinned_items(&mut st, icon_px(PINNED_ICON_LOGICAL));
+    let shortcuts = st.shortcuts.clone();
+    let shortcut_items = make_shortcut_items(&mut st, &shortcuts, icon_px(SHORTCUT_ICON_LOGICAL));
     st.recent_items = recent_items;
     st.pinned_items = pinned_items;
+    st.shortcut_items = shortcut_items;
     let pinned = st.pinned_items.clone();
     let recent = st.recent_items.clone();
+    let shortcuts = st.shortcut_items.clone();
     let open = st.open;
     drop(st);
     if open {
         crate::popup::set_pinned(pinned, recent);
+        crate::popup::set_shortcuts(shortcuts);
         push_folder(state);
         crate::popup::refresh();
     }
@@ -824,7 +1096,21 @@ fn open_list(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
 /// Put the list model in the popup and place the window, so its height fits
 /// the rows it now shows.
 fn show_list(state: &Rc<RefCell<State>>) {
-    let (width, height, model, anchor, pinned_items, recent_items) = {
+    let (
+        width,
+        height,
+        model,
+        anchor,
+        pinned_items,
+        recent_items,
+        shortcut_items,
+        layout,
+        outline,
+        background,
+        user_name,
+        user_initial,
+        user_avatar,
+    ) = {
         let st = state.borrow();
         let (w, h) = popup_size(&st);
         (
@@ -834,11 +1120,22 @@ fn show_list(state: &Rc<RefCell<State>>) {
             st.slot_offset,
             st.pinned_items.clone(),
             st.recent_items.clone(),
+            st.shortcut_items.clone(),
+            st.cfg.launcher.section_layout(),
+            st.cfg.launcher.outline,
+            st.cfg.panel.background.clone(),
+            st.user_name.clone(),
+            st.user_initial.clone(),
+            st.user_avatar.clone(),
         )
     };
     let Some(model) = model else {
         return;
     };
+    crate::popup::set_layout(layout);
+    crate::popup::set_outline(outline, &background);
+    crate::popup::set_user(user_name, user_initial, user_avatar);
+    crate::popup::set_shortcuts(shortcut_items);
     crate::popup::set_items(pinned_items, recent_items, ModelRc::from(model));
     crate::popup::reset_app_scroll();
     push_letters(state);
@@ -1036,6 +1333,39 @@ fn wire_popup(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
         });
     });
 
+    // A shortcut tile: a folder or Windows place, or the Run dialog.
+    let local = state.clone();
+    let weak = panel.clone();
+    crate::popup::with_ui(|popup| {
+        popup.on_launch_shortcut(move |index| {
+            let shortcut = local.borrow().shortcuts.get(index.max(0) as usize).cloned();
+            if let Some(shortcut) = shortcut {
+                match shortcut.action {
+                    ShortcutAction::Open(path) => apps::launch(&path),
+                    ShortcutAction::Run => crate::keys::show_run_dialog(),
+                }
+            }
+            finish(&weak);
+        });
+    });
+
+    // A shortcut icon hover: its name in a tooltip.
+    crate::popup::with_ui(|popup| {
+        popup.on_hover_shortcut(|title, x, y, w, h| {
+            crate::popup::show_launcher_tip(&title, x, y, w, h);
+        });
+        popup.on_unhover_shortcut(crate::popup::hide_launcher_tip);
+    });
+
+    // The user header opens the user's own folder.
+    let weak = panel.clone();
+    crate::popup::with_ui(|popup| {
+        popup.on_open_user(move || {
+            apps::launch(Path::new("shell:::{5E6C858F-0E22-4760-9AFE-EA3317B67173}"));
+            finish(&weak);
+        });
+    });
+
     // Power at the bottom: a menu with the actions and lock. The list stays
     // open under it, as the Start menu does; the list's own close rule waits
     // while a menu is up, and the menu's close rule then checks the pointer.
@@ -1183,9 +1513,28 @@ impl Module for LauncherModule {
         let first = !st.configured;
         let pins_changed = first || st.cfg.launcher.pinned != cfg.launcher.pinned;
         let recent_changed = first || st.cfg.launcher.recent != cfg.launcher.recent;
+        let shortcuts_changed = first || st.cfg.launcher.shortcuts != cfg.launcher.shortcuts;
+        let old = &st.cfg.launcher;
+        let panel_changed = !first
+            && (old.show_user != cfg.launcher.show_user
+                || old.show_search != cfg.launcher.show_search
+                || old.show_pinned != cfg.launcher.show_pinned
+                || old.recent != cfg.launcher.recent
+                || old.show_shortcuts != cfg.launcher.show_shortcuts
+                || old.show_apps != cfg.launcher.show_apps
+                || old.show_power != cfg.launcher.show_power
+                || old.max_rows != cfg.launcher.max_rows
+                || old.outline != cfg.launcher.outline
+                || old.sections != cfg.launcher.sections);
         st.cfg = cfg.clone();
         st.max_rows = cfg.launcher.max_rows;
         st.configured = true;
+        if first {
+            let name = user_name();
+            st.user_name = name.clone();
+            st.user_initial = user_initial(&name);
+            st.user_avatar = user_picture().and_then(|path| avatar_image(&path));
+        }
         if pins_changed {
             read_pinned(&mut st);
             st.pinned_items = make_pinned_items(&mut st, icon_px(PINNED_ICON_LOGICAL));
@@ -1195,17 +1544,32 @@ impl Module for LauncherModule {
             let recent = st.recent.clone();
             st.recent_items = make_items(&mut st, &recent, icon_px(LIST_ICON_LOGICAL));
         }
+        if shortcuts_changed {
+            st.shortcuts = read_shortcuts(cfg);
+            let shortcuts = st.shortcuts.clone();
+            st.shortcut_items =
+                make_shortcut_items(&mut st, &shortcuts, icon_px(SHORTCUT_ICON_LOGICAL));
+        }
         let ready = st.apps_model.is_some();
         let pinned = st.pinned_items.clone();
         let recent = st.recent_items.clone();
+        let shortcut_items = st.shortcut_items.clone();
+        let user_name = st.user_name.clone();
+        let user_initial = st.user_initial.clone();
+        let user_avatar = st.user_avatar.clone();
         let open = st.open;
         drop(st);
         // The tiles change; the all-apps rows keep their place.
-        if ready && (pins_changed || recent_changed) {
+        if ready && (pins_changed || recent_changed || shortcuts_changed) {
             crate::popup::set_pinned(pinned, recent);
+            crate::popup::set_shortcuts(shortcut_items);
+            crate::popup::set_user(user_name, user_initial, user_avatar);
             if open {
                 crate::popup::refresh();
             }
+        }
+        if ready && open && panel_changed {
+            show_list(&self.state);
         }
     }
 
@@ -1338,5 +1702,179 @@ mod tests {
         // The list ends with the names that have no letter.
         assert_eq!(ALPHABET.len(), 27);
         assert_eq!(ALPHABET.last(), Some(&'#'));
+    }
+
+    #[test]
+    fn automatic_sections_fit_the_grid_without_overlap() {
+        use crate::config::{
+            LauncherCfg, LAUNCHER_GRID_COLS, LAUNCHER_GRID_ROWS, LAUNCHER_SECTION_COUNT,
+        };
+        for max_rows in [3, 14, 40] {
+            for mask in 0..(1u32 << LAUNCHER_SECTION_COUNT) {
+                let on = |i: usize| mask & (1 << i) != 0;
+                let cfg = LauncherCfg {
+                    max_rows,
+                    show_search: on(0),
+                    show_user: on(1),
+                    show_pinned: on(2),
+                    recent: on(3),
+                    show_shortcuts: on(4),
+                    show_apps: on(5),
+                    show_power: on(6),
+                    ..LauncherCfg::default()
+                };
+                let layout = cfg.section_layout();
+                for i in 0..LAUNCHER_SECTION_COUNT {
+                    if !layout.visible[i] {
+                        continue;
+                    }
+                    let r = layout.rects[i];
+                    assert!(r.x >= 0 && r.y >= 0, "rows {max_rows} mask {mask}: {i}");
+                    assert!(r.w >= 1 && r.h >= 1, "rows {max_rows} mask {mask}: {i}");
+                    assert!(
+                        r.right() <= LAUNCHER_GRID_COLS,
+                        "rows {max_rows} mask {mask}: section {i} too wide"
+                    );
+                    assert!(
+                        r.bottom() <= LAUNCHER_GRID_ROWS,
+                        "rows {max_rows} mask {mask}: section {i} too tall"
+                    );
+                    for j in i + 1..LAUNCHER_SECTION_COUNT {
+                        if layout.visible[j] {
+                            assert!(
+                                !r.overlaps(layout.rects[j]),
+                                "rows {max_rows} mask {mask}: {i} meets {j}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_custom_section_layout_is_cleaned_and_kept() {
+        use crate::config::{parse_launcher_sections, LauncherCfg};
+        let cfg = LauncherCfg {
+            pinned: Vec::new(),
+            recent: true,
+            sections: vec![
+                "search 0 0 20 1".to_string(),
+                "pinned 0 3 9 8".to_string(),
+                "recent 0 11 9 4".to_string(),
+                "shortcuts 9 11 11 5".to_string(),
+                "apps 9 1 10 10".to_string(),
+                "power 0 17 20 1".to_string(),
+                "unknown 1 1 1 1".to_string(),
+            ],
+            ..LauncherCfg::default()
+        };
+        let layout = cfg.section_layout();
+        assert!(layout.custom);
+        assert_eq!(layout.rects[3].y, 11);
+        assert_eq!(layout.rects[5].w, 10);
+        // A section left out keeps its automatic place.
+        assert!(layout.rects[1].w > 0);
+        let parsed = parse_launcher_sections(&["pinned 99 99 99 99".to_string()]).unwrap();
+        let pinned = parsed[2].unwrap();
+        assert!(pinned.x + pinned.w <= crate::config::LAUNCHER_GRID_COLS);
+        assert!(pinned.y + pinned.h <= crate::config::LAUNCHER_GRID_ROWS);
+    }
+
+    #[test]
+    fn an_old_custom_layout_falls_back_to_the_automatic_one() {
+        use crate::config::LauncherCfg;
+        // A layout saved before the user and shortcuts sections existed.
+        let cfg = LauncherCfg {
+            pinned: Vec::new(),
+            recent: true,
+            sections: vec![
+                "search 0 0 20 1".to_string(),
+                "pinned 0 1 9 11".to_string(),
+                "recent 0 12 9 4".to_string(),
+                "apps 9 1 11 15".to_string(),
+                "power 0 16 20 1".to_string(),
+            ],
+            ..LauncherCfg::default()
+        };
+        let layout = cfg.section_layout();
+        assert!(!layout.custom);
+        // The user header and the pinned section no longer share rows.
+        assert!(!layout.rects[1].overlaps(layout.rects[2]));
+    }
+
+    #[test]
+    fn shortcut_icons_fit_a_row_a_column_and_a_block() {
+        use crate::popup::shortcut_grid;
+        // A wide row: one line of icons, sized to the row height.
+        let (cols, rows, tile) = shortcut_grid(352, 32, 8);
+        assert_eq!((cols, rows), (8, 1));
+        assert_eq!(tile, 24);
+        // A tall column along a two-cell edge: one column, large icons.
+        let (cols, rows, tile) = shortcut_grid(64, 576, 8);
+        assert_eq!((cols, rows), (1, 8));
+        assert_eq!(tile, 40);
+        // A narrow one-cell column still fits every icon, smaller.
+        let (cols, rows, tile) = shortcut_grid(32, 160, 8);
+        assert_eq!((cols, rows), (1, 8));
+        assert!(tile > 0 && rows * tile + (rows - 1) * 4 <= 160 - 8);
+        // A large block: a balanced grid of big icons.
+        let (cols, rows, tile) = shortcut_grid(352, 160, 8);
+        assert_eq!((cols, rows), (4, 2));
+        assert_eq!(tile, 40);
+        // No shortcuts needs no room.
+        assert_eq!(shortcut_grid(352, 32, 0), (1, 1, 24));
+    }
+
+    #[test]
+    fn the_user_name_is_never_empty() {
+        let name = user_name();
+        assert!(!name.trim().is_empty());
+        assert_eq!(user_initial(&name).chars().count(), 1);
+    }
+
+    #[test]
+    fn a_custom_layout_leaves_off_sections_out() {
+        use crate::config::{launcher_layout_entries, LauncherCfg};
+        let cfg = LauncherCfg {
+            show_user: false,
+            sections: vec![
+                "search 0 0 20 1".to_string(),
+                "user 0 1 9 2".to_string(),
+                "pinned 0 3 9 9".to_string(),
+            ],
+            ..LauncherCfg::default()
+        };
+        let layout = cfg.section_layout();
+        assert!(layout.custom);
+        assert!(!layout.visible[1]);
+        assert_eq!(layout.rects[1].w, 0);
+        let entries = launcher_layout_entries(&layout.rects);
+        assert!(!entries.iter().any(|e| e.starts_with("user ")));
+        for other in ["search", "pinned", "apps", "shortcuts", "power"] {
+            assert!(entries.iter().any(|e| e.starts_with(&format!("{other} "))));
+        }
+    }
+
+    #[test]
+    fn shortcuts_use_the_default_set_and_skip_unknown_names() {
+        use crate::config::{LauncherCfg, LAUNCHER_SHORTCUTS, LAUNCHER_SHORTCUTS_DEFAULT};
+        let cfg = LauncherCfg::default();
+        let defs = cfg.shortcut_defs();
+        assert_eq!(defs.len(), LAUNCHER_SHORTCUTS_DEFAULT.len());
+        for word in LAUNCHER_SHORTCUTS_DEFAULT {
+            assert!(LAUNCHER_SHORTCUTS.iter().any(|d| d.word == word));
+        }
+        let cfg = LauncherCfg {
+            shortcuts: vec![
+                "Run".to_string(),
+                "nope".to_string(),
+                "run".to_string(),
+                "pictures".to_string(),
+            ],
+            ..LauncherCfg::default()
+        };
+        let words: Vec<&str> = cfg.shortcut_defs().iter().map(|d| d.word).collect();
+        assert_eq!(words, vec!["run", "pictures"]);
     }
 }

@@ -45,6 +45,11 @@ size = 28
 
 [bar.launcher]
 icon = "apple"
+# The launcher panel: Classic Start layout.
+show_search = false
+show_user = false
+show_shortcuts = false
+sections = ["pinned 0 0 10 3", "apps 0 3 10 12", "power 0 15 10 1"]
 
 # The date sits beside the time on one line, as the System 7 menu bar shows it.
 [bar.clock]

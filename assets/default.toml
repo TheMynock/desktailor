@@ -141,7 +141,7 @@ double_click = "maximize" # a double click on a title bar: "maximize" (or restor
 
 # The "custom" skin: the user's own colors, caption height (18-48), border
 # thickness (1-4), title font, button glyphs (lines, bold, classic, triangles),
-# button style and glyphs, gradient and tab shape. The current look is saved
+# button style and glyphs, gradient, surface finish, tab shape and corner radius. The current look is saved
 # with each layout; saved looks live in the titlebars folder beside the config
 # file.
 [titlebar.custom]
@@ -158,6 +158,8 @@ hover = "#3D4852"              # button fill while the mouse is over it
 pressed = "#1B2026"            # button fill while it is held down
 caption_end = "#3A444F"
 caption_end_inactive = "#2A3138"
+# The colors of the stop lights and the vertical bars: minimize, maximize,
+# close.
 light_min = "#FEBC2E"
 light_max = "#28C840"
 light_close = "#FF5F57"
@@ -175,7 +177,7 @@ glyphs = "lines"
 layout_left = ["title"]
 layout_center = []
 layout_right = ["min", "max", "close"]
-button_style = "box"           # "box" | "lights" | "squares"
+button_style = "box"           # "box" | "lights" | "squares" | "bars"
 button_bg = true               # false = glyphs directly on the caption
 button_width = 44              # button width in logical pixels (24 ... 80)
 button_gap = 0                 # space between buttons in logical pixels (0 ... 16)
@@ -183,7 +185,11 @@ button_gap = 0                 # space between buttons in logical pixels (0 ... 
 # false = the icon does nothing. The menu button always opens it.
 icon_menu = true
 gradient = "none"              # "none" | "horizontal" | "vertical"
+# "solid" | "glass" | "frosted": glass adds a glossy sheen, frosted a soft,
+# cloudy finish.
+surface = "solid"
 tab = "none"                   # "none" | "left" | "right"
+corner_radius = 0              # round the window corners, 0 ... 24 pixels
 
 [[bar]]
 
@@ -280,8 +286,40 @@ centered = false
 # app. It sizes itself, so the size in the layout is only a fallback. Its pins
 # are in [launcher] at the top of this file.
 [bar.launcher]
-# How many app rows the open list shows before it scrolls.
+# How many app rows the automatic layout shows before it scrolls.
 max_rows = 14
+# Sections of the open list: true shows the section, false leaves it out.
+# The settings window sets these when you drag a section chip on or off the
+# panel there. Search needs all apps. The window resizes to fit the sections
+# that remain.
+# show_user: the account picture and display name. Click it to open your
+# folder.
+# show_shortcuts: small folder and Windows place icons (Documents, Settings,
+# Run...), with a tooltip on hover for each name.
+show_user = true
+show_search = true
+show_pinned = true
+show_shortcuts = true
+show_apps = true
+show_power = true
+# Width in pixels of a line around each section of the open list: 0 off,
+# 1 or 2.
+outline = 0
+# The shortcuts section shows these names, in this order. Leave the list out
+# for the default set: documents, downloads, pictures, music, videos, desktop,
+# settings, run. Other names: computer (This PC), control_panel.
+# shortcuts = ["documents", "downloads", "pictures", "desktop", "settings", "run"]
+# Custom placement of the sections on a 20 by 18 grid: one
+# "name x y width height" entry per section in grid cells. The sections are
+# search, user, pinned, recent, shortcuts, apps and power. Leave this out for
+# the automatic layout. The settings window saves it when you drag, resize,
+# add or remove a section chip in the panel layout editor.
+# sections = ["search 0 0 20 1", "user 0 1 9 2", "pinned 0 3 9 9", "recent 0 12 9 4", "shortcuts 9 11 11 1", "apps 9 1 11 10", "power 0 16 20 1"]
+# The Panel layout editor also offers presets that fit a desktop style:
+# Automatic, Win 11 Start, Win 7 Start, Win XP Start, Classic Start,
+# Launchpad, KDE Kickoff and Compact. A preset sets the
+# sections above and the show_* switches together. The built-in layouts
+# bring the preset that fits them.
 
 # Clock face: "12h" (with am/pm) or "24h". The date goes "below" the time,
 # "beside" it on one line, or not at all ("off").

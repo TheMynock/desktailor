@@ -43,6 +43,10 @@ size = 32
 [bar.launcher]
 label = "Applications"
 icon = "search"
+# The launcher panel: Launchpad layout.
+show_user = false
+show_shortcuts = false
+sections = ["search 3 0 14 1", "pinned 0 1 20 10", "apps 0 11 20 6", "power 0 17 20 1"]
 
 [bar.clock]
 date = "beside"

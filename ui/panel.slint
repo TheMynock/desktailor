@@ -6,7 +6,7 @@ import { WindowSizes } from "window_sizes.slint";
 import { PanelTheme, PopupTheme } from "theme.slint";
 export { PanelTheme, PopupTheme }
 export { SettingsState, SettingsWindow } from "settings.slint";
-export { CursorRow, MiniItem, PreviewPart, SearchHit, TitlebarItem, WallpaperChoice } from "types.slint";
+export { CursorRow, LauncherSection, MiniItem, PreviewPart, SearchHit, TitlebarItem, WallpaperChoice } from "types.slint";
 
 export struct ModuleSlot {
     kind: string,
@@ -6029,16 +6029,68 @@ component PowerButton inherits Rectangle {
     }
 }
 
+// The scroll bar of a launcher section whose rows or tiles run past its box.
+component LauncherScroll inherits Rectangle {
+    in property <length> content-y: 0px;
+    in property <length> content-height: 0px;
+    in property <length> view-height: 0px;
+    callback scroll-y(length);
+
+    property <length> spare: Math.max(1px, root.content-height - root.view-height);
+    property <length> travel: Math.max(1px, root.height - self.height);
+    property <length> thumb-h: Math.max(18px, root.height * root.height / Math.max(root.content-height, 1px));
+    property <length> thumb-y: Math.min(root.travel, Math.max(0px, -root.content-y / root.spare * root.travel));
+
+    width: 6px;
+    border-radius: 3px;
+    background: PopupTheme.faint;
+
+    Rectangle {
+        y: root.thumb-y;
+        width: 6px;
+        height: root.thumb-h;
+        border-radius: 3px;
+        background: thumb-ta.pressed || thumb-ta.has-hover ? PopupTheme.dim : PopupTheme.hover;
+
+        thumb-ta := TouchArea {
+            property <length> start-y: 0px;
+            property <length> start-view: 0px;
+
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down) {
+                    self.start-y = self.absolute-position.y + self.mouse-y;
+                    self.start-view = root.content-y;
+                }
+            }
+            moved => {
+                let spare = Math.max(1px, root.content-height - root.view-height);
+                let travel = Math.max(1px, root.height - self.height);
+                root.scroll-y(Math.min(0px, Math.max(-spare,
+                    self.start-view + (self.start-y - (self.absolute-position.y + self.mouse-y)) * spare / Math.max(travel, 1px))));
+            }
+        }
+    }
+}
+
 // The app list, in its own window above the bar (see src/popup.rs). A separate
 // window is what keeps it small: the panel window spans the whole screen edge,
 // so a list drawn inside it would always be as long as the bar.
 //
-// Sizes here must match POPUP_* and ROW_* in src/modules/launcher.rs.
+// The sections sit on a grid. Rust (LauncherCfg::section_layout) gives each
+// one its rectangle in logical pixels, so the settings window can move and
+// size them.
 export component LauncherPopup inherits Window {
     in property <[AppItem]> pinned;
     in property <[AppItem]> apps;
-    // Recent apps and documents shown under the pinned tiles.
+    // Recent apps and documents, in their own section of the panel.
     in property <[AppItem]> recent;
+    // The folder and Windows place tiles of the shortcuts section.
+    in property <[AppItem]> shortcuts;
+    // The user header: the account name, its first letter and picture.
+    in property <string> user-name: "";
+    in property <string> user-initial: "";
+    in property <image> user-avatar;
+    in property <bool> user-has-avatar: false;
     // The pinned folder that is open, if any.
     in property <string> folder-title: "";
     in property <[AppItem]> folder-apps;
@@ -6051,12 +6103,18 @@ export component LauncherPopup inherits Window {
     callback move_pinned(int, int);
     callback launch_recent(int);
     callback context_recent(int);
+    // A shortcut icon was clicked.
+    callback launch_shortcut(int);
+    // A shortcut icon was hovered: show its name in a tooltip.
+    callback hover_shortcut(string, length, length, length, length);
+    callback unhover_shortcut();
+    // The user header was clicked.
+    callback open_user();
     property <int> pin-drag-from: -1;
     property <length> pin-drag-x: 0px;
     property <length> pin-drag-y: 0px;
     property <length> pin-start-x: 0px;
     property <length> pin-start-y: 0px;
-    property <length> pinned-height: Math.ceil(root.pinned.length / 2) * 92px;
     // Right click: the shared context menu (jump list, pins, ...).
     callback context_pinned(int);
     callback context_app(int);
@@ -6073,9 +6131,79 @@ export component LauncherPopup inherits Window {
     in property <[string]> letters;
     in property <[int]> letter-rows;
 
+    // Which sections the panel shows (see LauncherCfg in src/config.rs).
+    in property <bool> show-search: true;
+    in property <bool> show-pinned: true;
+    in property <bool> show-recent: true;
+    in property <bool> show-user: true;
+    in property <bool> show-shortcuts: true;
+    in property <bool> show-apps: true;
+    in property <bool> show-power: true;
+    // Width in pixels of a line around each section: 0 draws no line.
+    in property <int> section-outline: 0;
+    in property <color> section-outline-color: #ffffffcc;
+    // Where each section sits on the panel grid, in logical pixels.
+    in property <int> search-x: 0;
+    in property <int> search-y: 0;
+    in property <int> search-w: 0;
+    in property <int> search-h: 0;
+    in property <int> user-x: 0;
+    in property <int> user-y: 0;
+    in property <int> user-w: 0;
+    in property <int> user-h: 0;
+    in property <int> pinned-x: 0;
+    in property <int> pinned-y: 0;
+    in property <int> pinned-w: 0;
+    in property <int> pinned-h: 0;
+    in property <int> recent-x: 0;
+    in property <int> recent-y: 0;
+    in property <int> recent-w: 0;
+    in property <int> recent-h: 0;
+    in property <int> shortcuts-x: 0;
+    in property <int> shortcuts-y: 0;
+    in property <int> shortcuts-w: 0;
+    in property <int> shortcuts-h: 0;
+    in property <int> apps-x: 0;
+    in property <int> apps-y: 0;
+    in property <int> apps-w: 0;
+    in property <int> apps-h: 0;
+    in property <int> power-x: 0;
+    in property <int> power-y: 0;
+    in property <int> power-w: 0;
+    in property <int> power-h: 0;
+
+    // The search results appear in the all-apps list, so search needs it.
+    property <bool> search-shown: root.show-search && root.show-apps;
+    // Two tiles across fits the default section width; a wider or narrower
+    // section changes how many tiles fit across.
+    property <int> pin-cols: Math.max(1, Math.floor((root.pinned-w * 1px - 8px + 4px) / 104px));
+    property <length> pin-tile-w: (root.pinned-w * 1px - 8px - (root.pin-cols - 1) * 4px) / root.pin-cols;
+    property <length> pinned-height: Math.ceil(root.pinned.length / root.pin-cols) * 92px + 4px;
+    property <length> recent-height: root.recent.length * 32px + 4px;
+    property <length> section-head: 22px;
+    property <length> pinned-content-h: Math.max(0px, root.pinned-h * 1px - root.section-head);
+    property <length> recent-content-h: Math.max(0px, root.recent-h * 1px - root.section-head);
+    property <length> apps-content-h: Math.max(0px, root.apps-h * 1px - root.section-head);
+    property <length> apps-content-w: Math.max(0px, root.apps-w * 1px - 22px);
+    property <length> user-avatar-size: Math.max(16px, Math.min(40px, root.user-h * 1px - 12px));
+    // The shortcut icon grid. Rust picks the tile size and the number of
+    // columns and rows that give the largest icons inside the section.
+    in property <int> shortcut-cols: 1;
+    in property <int> shortcut-rows: 1;
+    in property <length> shortcut-tile: 24px;
+    property <length> shortcut-gap: 4px;
+    property <length> shortcut-grid-w: root.shortcut-cols * root.shortcut-tile + (root.shortcut-cols - 1) * root.shortcut-gap;
+    property <length> shortcut-grid-h: root.shortcut-rows * root.shortcut-tile + (root.shortcut-rows - 1) * root.shortcut-gap;
+    property <length> shortcut-ox: Math.max(0px, (root.shortcuts-w * 1px - root.shortcut-grid-w) / 2);
+    property <length> shortcut-oy: Math.max(0px, (root.shortcuts-h * 1px - root.shortcut-grid-h) / 2);
+    property <length> shortcut-icon: Math.max(8px, root.shortcut-tile - 6px);
+    // The alphabet down the side of the app list needs room for a row per
+    // letter. When the list section is too short, the letters stay hidden.
+    property <bool> show-letters: root.letters.length > 0 && root.apps-content-h / Math.max(1, root.letters.length) >= 12px;
+
     // Put the cursor in the search box, so typing starts the search.
     public function focus-search() {
-        search-input.focus();
+        if root.search-shown { search-input.focus(); }
     }
 
     // Put the all apps list back at the top, for a new open or a new search.
@@ -6088,41 +6216,112 @@ export component LauncherPopup inherits Window {
 
     // Search across the top, as the Start menu has it.
     Rectangle {
-        x: 6px;
-        y: 6px;
-        width: root.width - 12px;
-        height: 28px;
-        border-radius: 4px;
-        background: PopupTheme.faint;
+        visible: root.search-shown;
+        x: root.search-x * 1px;
+        y: root.search-y * 1px;
+        width: root.search-w * 1px;
+        height: root.search-h * 1px;
 
-        if root.query == "" : Text {
-            x: 8px;
-            y: 6px;
-            height: 16px;
-            text: "Search apps, settings and files";
-            color: PopupTheme.dim;
-            font-size: 12px;
-            vertical-alignment: center;
-        }
+        Rectangle {
+            x: 4px;
+            y: Math.max(2px, (parent.height - 26px) / 2);
+            width: parent.width - 8px;
+            height: 26px;
+            border-radius: 4px;
+            background: PopupTheme.faint;
 
-        search-input := TextInput {
-            x: 8px;
-            y: 6px;
-            width: parent.width - 16px;
-            height: 16px;
-            text <=> root.query;
-            color: PopupTheme.text;
-            font-size: 12px;
-            single-line: true;
-            edited() => {
-                root.search_changed(self.text);
+            if root.query == "" : Text {
+                x: 8px;
+                y: 5px;
+                height: 16px;
+                text: "Search apps, settings and files";
+                color: PopupTheme.dim;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+
+            search-input := TextInput {
+                x: 8px;
+                y: 5px;
+                width: parent.width - 16px;
+                height: 16px;
+                text <=> root.query;
+                color: PopupTheme.text;
+                font-size: 12px;
+                single-line: true;
+                edited() => {
+                    root.search_changed(self.text);
+                }
             }
         }
     }
 
+    // The user header: the account picture and name. Click it to open the
+    // user's own folder.
+    Rectangle {
+        visible: root.show-user;
+        x: root.user-x * 1px;
+        y: root.user-y * 1px;
+        width: root.user-w * 1px;
+        height: root.user-h * 1px;
+        border-radius: 6px;
+        background: user-ta.has-hover ? PopupTheme.hover : transparent;
+
+        property <length> pic: root.user-avatar-size;
+
+        if root.user-has-avatar : Rectangle {
+            x: 10px;
+            y: (parent.height - parent.pic) / 2;
+            width: parent.pic;
+            height: parent.pic;
+            border-radius: 6px;
+            clip: true;
+
+            Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.user-avatar;
+                image-fit: cover;
+            }
+        }
+        if !root.user-has-avatar : Rectangle {
+            x: 10px;
+            y: (parent.height - parent.pic) / 2;
+            width: parent.pic;
+            height: parent.pic;
+            border-radius: parent.pic / 2;
+            background: PopupTheme.faint;
+
+            Text {
+                width: parent.width;
+                height: parent.height;
+                text: root.user-initial;
+                color: PopupTheme.text;
+                font-size: Math.max(11px, parent.height * 0.45);
+                font-weight: 600;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        Text {
+            x: 10px + parent.pic + 10px;
+            y: 0px;
+            width: Math.max(0px, parent.width - (10px + parent.pic + 10px) - 8px);
+            height: parent.height;
+            text: root.user-name;
+            color: PopupTheme.text;
+            font-size: 13px;
+            font-weight: 600;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        user-ta := TouchArea { clicked => { root.open_user(); } }
+    }
+
     Text {
-        x: 14px;
-        y: 40px;
+        visible: root.show-pinned;
+        x: root.pinned-x * 1px + 8px;
+        y: root.pinned-y * 1px + 2px;
         height: 20px;
         text: "Pinned";
         color: PopupTheme.dim;
@@ -6130,10 +6329,23 @@ export component LauncherPopup inherits Window {
         vertical-alignment: center;
     }
 
+    // The recent apps and documents in their own section.
+    Text {
+        visible: root.show-recent;
+        x: root.recent-x * 1px + 8px;
+        y: root.recent-y * 1px + 2px;
+        height: 20px;
+        text: "Recent";
+        color: PopupTheme.dim;
+        font-size: 12px;
+        vertical-alignment: center;
+    }
+
     // The column's own title, under the search box.
     Text {
-        x: 314px;
-        y: 40px;
+        visible: root.show-apps;
+        x: root.apps-x * 1px + 8px;
+        y: root.apps-y * 1px + 2px;
         height: 20px;
         text: "All apps";
         color: PopupTheme.dim;
@@ -6141,12 +6353,12 @@ export component LauncherPopup inherits Window {
         vertical-alignment: center;
     }
 
-    // An open folder: a Back row and its apps, in the pinned column.
-    if root.folder-title != "" : Rectangle {
-        x: 6px;
-        y: 64px;
-        width: 288px;
-        height: root.height - 108px;
+    // An open folder: a Back row and its apps, over the pinned section.
+    if root.show-pinned && root.folder-title != "" : Rectangle {
+        x: root.pinned-x * 1px;
+        y: root.pinned-y * 1px;
+        width: root.pinned-w * 1px;
+        height: root.pinned-h * 1px;
         background: PopupTheme.background;
 
     folder-view := Flickable {
@@ -6193,8 +6405,9 @@ export component LauncherPopup inherits Window {
         }
 
         for app[i] in root.folder-apps : Rectangle {
+            x: 4px;
             y: 40px + i * 36px;
-            width: parent.width;
+            width: parent.width - 8px;
             height: 36px;
             border-radius: 6px;
             background: folder-ta.has-hover ? PopupTheme.hover : transparent;
@@ -6232,22 +6445,22 @@ export component LauncherPopup inherits Window {
     }
 
     // Pinned: large icons, the name under each one, scrolls when needed. Drag
-    // a tile to move it; a separator is one full-width line.
+    // a tile to move it; a separator is a full-width line.
     pin-view := Flickable {
-        x: 6px;
-        y: 64px;
-        width: 288px;
-        height: root.height - 108px;
-        visible: root.folder-title == "";
+        visible: root.show-pinned && root.folder-title == "";
+        x: root.pinned-x * 1px;
+        y: root.pinned-y * 1px + root.section-head;
+        width: root.pinned-w * 1px;
+        height: root.pinned-content-h;
         interactive: false;
         mouse-drag-pan-enabled: false;
         content-width: self.width;
-        content-height: root.pinned-height + (root.recent.length > 0 ? 34px + root.recent.length * 32px + 8px : 0px);
+        content-height: root.pinned-height;
 
         for app[i] in root.pinned : Rectangle {
-            x: app.header ? 8px : (Math.mod(i, 2) * 144px + (i == root.pin-drag-from ? root.pin-drag-x : 0px));
-            y: app.header ? (Math.floor(i / 2) * 92px + 45px) : (Math.floor(i / 2) * 92px + (i == root.pin-drag-from ? root.pin-drag-y : 0px));
-            width: app.header ? root.width - 28px : 140px;
+            x: app.header ? 8px : (4px + Math.mod(i, root.pin-cols) * (root.pin-tile-w + 4px) + (i == root.pin-drag-from ? root.pin-drag-x : 0px));
+            y: app.header ? (Math.floor(i / root.pin-cols) * 92px + 45px) : (Math.floor(i / root.pin-cols) * 92px + (i == root.pin-drag-from ? root.pin-drag-y : 0px));
+            width: app.header ? root.pinned-w * 1px - 16px : root.pin-tile-w;
             height: app.header ? 2px : 92px;
             border-radius: 6px;
             background: app.header ? PopupTheme.hover : (pin-ta.has-hover ? PopupTheme.hover : transparent);
@@ -6290,11 +6503,12 @@ export component LauncherPopup inherits Window {
                             if (root.pin-drag-from == i) {
                                 let moved = Math.abs(root.pin-drag-x) > 12px || Math.abs(root.pin-drag-y) > 12px;
                                 if (moved) {
-                                    let tx = Math.mod(i, 2) * 144px + root.pin-drag-x + 70px;
-                                    let ty = Math.floor(i / 2) * 92px + root.pin-drag-y + 46px;
-                                    let col = Math.max(0, Math.min(1, Math.floor(tx / 144px)));
+                                    let step = root.pin-tile-w + 4px;
+                                    let tx = Math.mod(i, root.pin-cols) * step + root.pin-drag-x + root.pin-tile-w / 2;
+                                    let ty = Math.floor(i / root.pin-cols) * 92px + root.pin-drag-y + 46px;
+                                    let col = Math.max(0, Math.min(root.pin-cols - 1, Math.floor(tx / step)));
                                     let row = Math.max(0, Math.floor(ty / 92px));
-                                    let to = Math.min(root.pinned.length - 1, row * 2 + col);
+                                    let to = Math.min(root.pinned.length - 1, row * root.pin-cols + col);
                                     if (to != i) { root.move_pinned(i, to); }
                                 } else if (app.folder) {
                                     root.open_folder(i);
@@ -6316,23 +6530,45 @@ export component LauncherPopup inherits Window {
                 }
             }
         }
+    }
 
-        // Recent apps and documents under the pinned tiles.
-        if root.recent.length > 0 : Text {
+    // A bar at the side of the pinned grid when it holds more rows than fit.
+    if root.show-pinned && root.folder-title == "" && pin-view.content-height > pin-view.height : LauncherScroll {
+        x: root.pinned-x * 1px + root.pinned-w * 1px - 8px;
+        y: root.pinned-y * 1px + root.section-head + 2px;
+        height: Math.max(0px, root.pinned-content-h - 6px);
+        content-y: pin-view.content-y;
+        content-height: pin-view.content-height;
+        view-height: pin-view.height;
+        scroll-y(dy) => { pin-view.content-y = dy; }
+    }
+
+    // Recent: its own section with its own scroll bar.
+    recent-view := Flickable {
+        visible: root.show-recent;
+        x: root.recent-x * 1px;
+        y: root.recent-y * 1px + root.section-head;
+        width: root.recent-w * 1px;
+        height: root.recent-content-h;
+        interactive: false;
+        mouse-drag-pan-enabled: false;
+        content-width: self.width;
+        content-height: root.recent-height;
+
+        if root.recent.length == 0 : Text {
             x: 8px;
-            y: root.pinned-height + 4px;
+            y: 4px;
             width: parent.width - 16px;
-            height: 22px;
-            text: "Recent";
+            height: 24px;
+            text: "No recent items.";
             color: PopupTheme.dim;
             font-size: 11px;
-            font-weight: 600;
             vertical-alignment: center;
         }
         for item[j] in root.recent : Rectangle {
-            x: 0px;
-            y: root.pinned-height + 30px + j * 32px;
-            width: parent.width;
+            x: 4px;
+            y: 2px + j * 32px;
+            width: parent.width - 8px;
             height: 32px;
             border-radius: 6px;
             background: recent-ta.has-hover ? PopupTheme.hover : transparent;
@@ -6368,43 +6604,60 @@ export component LauncherPopup inherits Window {
         }
     }
 
-    // A bar at the side of the pinned grid when it holds more rows than fit,
-    // so it is clear that there is more. Drag the thumb or turn the wheel.
-    if root.folder-title == "" && pin-view.content-height > pin-view.height : Rectangle {
-        x: 296px;
-        y: 64px;
-        width: 6px;
-        height: root.height - 108px;
-        border-radius: 3px;
-        background: PopupTheme.faint;
+    if root.show-recent && recent-view.content-height > recent-view.height : LauncherScroll {
+        x: root.recent-x * 1px + root.recent-w * 1px - 8px;
+        y: root.recent-y * 1px + root.section-head + 2px;
+        height: Math.max(0px, root.recent-content-h - 6px);
+        content-y: recent-view.content-y;
+        content-height: recent-view.content-height;
+        view-height: recent-view.height;
+        scroll-y(dy) => { recent-view.content-y = dy; }
+    }
 
-        Rectangle {
-            y: Math.min(parent.height - self.height, Math.max(0px,
-                -pin-view.content-y / Math.max(pin-view.content-height - pin-view.height, 1px) * (parent.height - self.height)));
-            width: 6px;
-            height: Math.max(18px, parent.height * parent.height / Math.max(pin-view.content-height, 1px));
-            border-radius: 3px;
-            background: pin-thumb.pressed || pin-thumb.has-hover ? PopupTheme.dim : PopupTheme.hover;
+    // Shortcuts: small folder and Windows place icons, with no labels and no
+    // section title. The icons fit the section in a row, a column or a grid
+    // without scrolling; a hover shows the name.
+    if root.show-shortcuts : Rectangle {
+        x: root.shortcuts-x * 1px;
+        y: root.shortcuts-y * 1px;
+        width: root.shortcuts-w * 1px;
+        height: root.shortcuts-h * 1px;
+        background: transparent;
 
-            pin-thumb := TouchArea {
-                property <length> start-y: 0px;
-                property <length> start-view: 0px;
+        if root.shortcuts.length == 0 : Text {
+            x: 8px;
+            y: 4px;
+            width: parent.width - 16px;
+            height: Math.max(0px, parent.height - 8px);
+            text: "No shortcuts.";
+            color: PopupTheme.dim;
+            font-size: 11px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        for item[i] in root.shortcuts : Rectangle {
+            x: root.shortcut-ox + Math.mod(i, root.shortcut-cols) * (root.shortcut-tile + root.shortcut-gap);
+            y: root.shortcut-oy + Math.floor(i / root.shortcut-cols) * (root.shortcut-tile + root.shortcut-gap);
+            width: root.shortcut-tile;
+            height: root.shortcut-tile;
+            border-radius: 5px;
+            background: shortcut-ta.has-hover ? PopupTheme.hover : transparent;
 
-                pointer-event(event) => {
-                    if (event.kind == PointerEventKind.down) {
-                        // The place of the pointer in the window, not in the bar:
-                        // the bar moves with the drag.
-                        self.start-y = self.absolute-position.y + self.mouse-y;
-                        self.start-view = pin-view.content-y;
+            Image {
+                source: item.icon;
+                width: root.shortcut-icon;
+                height: root.shortcut-icon;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+            }
+            shortcut-ta := TouchArea {
+                clicked => { root.launch_shortcut(i); }
+                changed has-hover => {
+                    if (self.has-hover) {
+                        root.hover_shortcut(item.title, self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+                    } else {
+                        root.unhover_shortcut();
                     }
-                }
-                moved => {
-                    // How far the pointer moved along the track; the list moves
-                    // by the same share of what is left below.
-                    let spare = pin-view.content-height - pin-view.height;
-                    let travel = parent.height - self.height;
-                    pin-view.content-y = Math.min(0px, Math.max(-spare,
-                        self.start-view + (self.start-y - (self.absolute-position.y + self.mouse-y)) * spare / Math.max(travel, 1px)));
                 }
             }
         }
@@ -6413,10 +6666,11 @@ export component LauncherPopup inherits Window {
     // All apps: a list that makes only the rows in view, so a long list or a
     // search stays fast. The alphabet sits at its right edge.
     app-view := ListView {
-        x: 306px;
-        y: 64px;
-        width: root.width - 340px;
-        height: root.height - 108px;
+        visible: root.show-apps;
+        x: root.apps-x * 1px;
+        y: root.apps-y * 1px + root.section-head;
+        width: root.apps-content-w;
+        height: root.apps-content-h;
         vertical-scrollbar-policy: always-off;
         horizontal-scrollbar-policy: always-off;
 
@@ -6495,15 +6749,15 @@ export component LauncherPopup inherits Window {
     // The alphabet down the right edge of the all apps list. A click scrolls
     // the list to that letter. The letters are one step smaller than the app
     // names.
-    if root.letters.length > 0 : VerticalLayout {
-        x: root.width - 28px;
-        y: 64px;
+    if root.show-letters : VerticalLayout {
+        x: root.apps-x * 1px + root.apps-w * 1px - 20px;
+        y: root.apps-y * 1px + root.section-head;
         width: 18px;
-        height: root.height - 108px;
+        height: root.apps-content-h;
         spacing: 0px;
 
         for letter[i] in root.letters : Rectangle {
-            height: (root.height - 108px) / 27;
+            height: root.apps-content-h / 27;
             border-radius: 3px;
             background: letter-ta.has-hover ? PopupTheme.hover : transparent;
 
@@ -6531,17 +6785,90 @@ export component LauncherPopup inherits Window {
 
     // Power, at the bottom right as the Start menu has it. It opens a menu,
     // so the four actions and lock fit without a row of buttons.
-    HorizontalLayout {
-        x: 0px;
-        y: root.height - 36px;
-        width: root.width;
-        height: 36px;
+    if root.show-power : HorizontalLayout {
+        x: root.power-x * 1px;
+        y: root.power-y * 1px;
+        width: root.power-w * 1px;
+        height: root.power-h * 1px;
         alignment: end;
         padding-right: 8px;
         padding-left: 8px;
         spacing: 4px;
 
         PowerButton { label: "Power"; activate => { root.power_menu(); } }
+    }
+
+    // Section outlines: a line around each section when the option is on.
+    // The color is light on a dark panel and dark on a light one.
+    if root.section-outline > 0 && root.show-search : Rectangle {
+        x: root.search-x * 1px;
+        y: root.search-y * 1px;
+        width: root.search-w * 1px;
+        height: root.search-h * 1px;
+        border-radius: 2px;
+        border-width: root.section-outline * 1px;
+        border-color: root.section-outline-color;
+        background: transparent;
+    }
+    if root.section-outline > 0 && root.show-user : Rectangle {
+        x: root.user-x * 1px;
+        y: root.user-y * 1px;
+        width: root.user-w * 1px;
+        height: root.user-h * 1px;
+        border-radius: 2px;
+        border-width: root.section-outline * 1px;
+        border-color: root.section-outline-color;
+        background: transparent;
+    }
+    if root.section-outline > 0 && root.show-pinned : Rectangle {
+        x: root.pinned-x * 1px;
+        y: root.pinned-y * 1px;
+        width: root.pinned-w * 1px;
+        height: root.pinned-h * 1px;
+        border-radius: 2px;
+        border-width: root.section-outline * 1px;
+        border-color: root.section-outline-color;
+        background: transparent;
+    }
+    if root.section-outline > 0 && root.show-recent : Rectangle {
+        x: root.recent-x * 1px;
+        y: root.recent-y * 1px;
+        width: root.recent-w * 1px;
+        height: root.recent-h * 1px;
+        border-radius: 2px;
+        border-width: root.section-outline * 1px;
+        border-color: root.section-outline-color;
+        background: transparent;
+    }
+    if root.section-outline > 0 && root.show-shortcuts : Rectangle {
+        x: root.shortcuts-x * 1px;
+        y: root.shortcuts-y * 1px;
+        width: root.shortcuts-w * 1px;
+        height: root.shortcuts-h * 1px;
+        border-radius: 2px;
+        border-width: root.section-outline * 1px;
+        border-color: root.section-outline-color;
+        background: transparent;
+    }
+    if root.section-outline > 0 && root.show-apps : Rectangle {
+        x: root.apps-x * 1px;
+        y: root.apps-y * 1px;
+        width: root.apps-w * 1px;
+        height: root.apps-h * 1px;
+        border-radius: 2px;
+        border-width: root.section-outline * 1px;
+        border-color: root.section-outline-color;
+        background: transparent;
+    }
+    if root.section-outline > 0 && root.show-power : Rectangle {
+        x: root.power-x * 1px;
+        y: root.power-y * 1px;
+        width: root.power-w * 1px;
+        height: root.power-h * 1px;
+        border-radius: 2px;
+        border-width: root.section-outline * 1px;
+        border-color: root.section-outline-color;
+        background: transparent;
     }
 }
 

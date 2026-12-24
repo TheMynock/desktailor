@@ -3,7 +3,7 @@
 
 import { PopupTheme } from "theme.slint";
 import { WindowSizes } from "window_sizes.slint";
-import { CursorRow, MiniItem, PreviewPart, SearchHit, TitlebarItem, WallpaperChoice } from "types.slint";
+import { CursorRow, LauncherSection, MiniItem, PreviewPart, SearchHit, TitlebarItem, WallpaperChoice } from "types.slint";
 
 // ------------------------------------------------------------ settings ----
 // The panel options from the config file, in a window of their own (see
@@ -110,12 +110,14 @@ export global SettingsState {
     callback tb-drop(string, int, int, int, int);
     // A part was dragged off the title bar preview: its zone and place.
     callback tb-remove(int, int);
-    // 0 box buttons, 1 round stop lights, 2 squares.
+    // 0 box buttons, 1 round stop lights, 2 squares, 3 vertical bars.
     in property <int> titlebar-button-style: 0;
     // False draws glyphs directly on the caption, without button boxes.
     in property <bool> titlebar-button-bg: true;
     // 0 solid, 1 left to right, 2 top to bottom.
     in property <int> titlebar-gradient: 0;
+    // 0 solid, 1 glass, 2 frosted.
+    in property <int> titlebar-surface: 0;
     in property <color> titlebar-caption-end: #3a444f;
     in property <color> titlebar-caption-end-inactive: #2a3138;
     in property <color> titlebar-light-min: #febc2e;
@@ -123,6 +125,8 @@ export global SettingsState {
     in property <color> titlebar-light-close: #ff5f57;
     // 0 full width, 1 tab on the left, 2 tab on the right.
     in property <int> titlebar-tab: 0;
+    // Rounded window corners, 0 to 24 pixels.
+    in property <int> titlebar-corner-radius: 0;
     // True: draw a shadow under the title text.
     in property <bool> titlebar-shadow: false;
     // True: a click on the App icon opens the window menu.
@@ -195,8 +199,41 @@ export global SettingsState {
     in property <int> launcher-icon: 0;
     in property <int> launcher-raised: 0;
     in property <int> launcher-orb: 0;
-    // 1 = recent apps and documents show in the open list.
-    in property <int> launcher-recent: 0;
+    // 0 off, 1 or 2 pixels: a line around each section of the open list.
+    in property <int> launcher-outline: 0;
+    // The open list's panel layout editor: the sections on the panel grid,
+    // the chips of the sections that are off, the grid lines, and true while
+    // the layout is the user's own instead of automatic.
+    in property <[LauncherSection]> launcher-sections: [];
+    in property <[LauncherSection]> launcher-palette: [];
+    in property <[int]> launcher-grid-columns: [];
+    in property <[int]> launcher-grid-rows: [];
+    in property <bool> launcher-layout-custom: false;
+    // The built-in panel styles: Automatic first, then one per preset. The
+    // index is -1 when the panel has a custom layout of the user's own.
+    in property <[string]> launcher-preset-options: [];
+    in property <int> launcher-preset: 0;
+    in property <string> launcher-preset-name: "Automatic";
+    // A section chip drag in the panel layout editor: the section, whether it
+    // comes from the chip list, the pointer in window pixels, and the size it
+    // gets when it lands.
+    in-out property <string> launcher-drag-kind: "";
+    in-out property <bool> launcher-drag-new: false;
+    in-out property <bool> launcher-drag-moved: false;
+    in-out property <int> launcher-drag-w: 1;
+    in-out property <int> launcher-drag-h: 1;
+    in-out property <length> launcher-drag-x: 0px;
+    in-out property <length> launcher-drag-y: 0px;
+    in-out property <length> launcher-drag-start-x: 0px;
+    in-out property <length> launcher-drag-start-y: 0px;
+    // A section was moved or resized on the grid: its kind and rectangle.
+    callback launcher-grid-change(string, int, int, int, int);
+    // A section chip was dropped on the grid at a cell, or clicked (-1, -1).
+    callback launcher-grid-add(string, int, int);
+    // A section chip was dragged off the grid: turn the section off.
+    callback launcher-grid-remove(string);
+    // Put the open list back on its automatic layout.
+    callback launcher-grid-reset();
     in-out property <string> launcher-label: "";
     // 0 = 12h, 1 = 24h
     in property <int> clock-format: 0;
@@ -1533,11 +1570,11 @@ component PreviewGlyph inherits Rectangle {
 
 // One button in the Custom title bar preview: its fill and its glyph. A stop
 // light is a round button in its own color instead of a box; squares are
-// small square buttons.
+// small square buttons; vertical bars hang from the top edge.
 component PreviewButton inherits Rectangle {
     in property <int> kind: 0;
     in property <int> style: 0;
-    // 0 box, 1 stop light, 2 squares.
+    // 0 box, 1 stop light, 2 squares, 3 vertical bars.
     in property <int> mode: 0;
     in property <bool> show-bg: true;
     in property <bool> show-glyph: true;
@@ -1550,6 +1587,8 @@ component PreviewButton inherits Rectangle {
     property <length> dot: Math.min(12px, Math.max(8px, self.height - 12px));
     property <length> inner-h: Math.max(1px, self.height - root.top-inset);
     property <length> side: Math.min(14px, Math.max(8px, self.inner-h - 8px));
+    property <length> bar-w: Math.min(8px, Math.max(4px, self.width - 8px));
+    property <length> bar-h: Math.max(2px, root.inner-h * 0.75);
 
     // The box behind the glyph, unless boxes are off or the button is a light.
     Rectangle {
@@ -1572,8 +1611,15 @@ component PreviewButton inherits Rectangle {
         height: root.side;
         background: root.tone;
     }
+    if root.mode == 3 : Rectangle {
+        x: (parent.width - root.bar-w) / 2;
+        y: root.top-inset;
+        width: root.bar-w;
+        height: root.bar-h;
+        background: root.light;
+    }
 
-    if root.show-glyph : PreviewGlyph {
+    if root.show-glyph && root.mode != 3 : PreviewGlyph {
         x: (parent.width - 12px) / 2;
         y: (parent.height - 12px) / 2;
         kind: root.kind;
@@ -1615,6 +1661,7 @@ component TitleBarPreview inherits Rectangle {
     property <length> win-h: 100px;
     property <length> bar-h: SettingsState.titlebar-height * 1px;
     property <bool> tabbed: SettingsState.titlebar-tab != 0;
+    property <int> corners: Math.max(0, SettingsState.titlebar-corner-radius);
     property <length> tab-w: Math.min(root.win-w, 260px);
     property <length> cap-x: SettingsState.titlebar-tab == 2 ? root.win-x + root.win-w - root.tab-w : root.win-x;
     property <length> cap-w: root.tabbed ? root.tab-w : root.win-w;
@@ -1645,6 +1692,7 @@ component TitleBarPreview inherits Rectangle {
         y: root.tabbed ? root.body-y : root.win-y;
         width: root.win-w;
         height: root.tabbed ? root.body-h : root.win-h;
+        border-radius: root.corners * 1px;
         background: SettingsState.titlebar-caption;
         border-width: root.tabbed ? 0px : root.thick * 1px;
         border-color: SettingsState.titlebar-border;
@@ -1663,11 +1711,29 @@ component TitleBarPreview inherits Rectangle {
         y: root.win-y;
         width: root.cap-w;
         height: root.bar-h;
+        border-radius: root.corners * 1px;
         background: SettingsState.titlebar-gradient == 1
             ? @linear-gradient(90deg, SettingsState.titlebar-caption 0%, SettingsState.titlebar-caption-end 100%)
             : (SettingsState.titlebar-gradient == 2
                 ? @linear-gradient(180deg, SettingsState.titlebar-caption 0%, SettingsState.titlebar-caption-end 100%)
                 : SettingsState.titlebar-caption);
+    }
+    // The glass or frosted finish over the caption.
+    if SettingsState.titlebar-surface == 1 : Rectangle {
+        x: root.cap-x;
+        y: root.win-y;
+        width: root.cap-w;
+        height: root.bar-h;
+        border-radius: root.corners * 1px;
+        background: @linear-gradient(180deg, #ffffff4c 0%, #ffffff00 48%, #0000002c 100%);
+    }
+    if SettingsState.titlebar-surface == 2 : Rectangle {
+        x: root.cap-x;
+        y: root.win-y;
+        width: root.cap-w;
+        height: root.bar-h;
+        border-radius: root.corners * 1px;
+        background: @linear-gradient(180deg, #f2f5f956 0%, #e2eaf22c 100%);
     }
     // The frame around the whole window.
     if !root.tabbed : Rectangle {
@@ -1675,6 +1741,7 @@ component TitleBarPreview inherits Rectangle {
         y: root.win-y;
         width: root.win-w;
         height: root.win-h;
+        border-radius: root.corners * 1px;
         border-width: root.thick * 1px;
         border-color: SettingsState.titlebar-border;
         background: transparent;
@@ -1937,6 +2004,413 @@ component TitleBarPreview inherits Rectangle {
                 }
             }
         }
+    }
+}
+
+// One section of the launcher panel on the settings grid: drag the block to
+// move it, drag its lower right corner to change its size, or drag it off the
+// panel to hide it (it goes back to the chip list below the grid). A hover
+// shows the section's help text, as the ? tooltip of the old rows did.
+component LauncherGridBlock inherits Rectangle {
+    in property <LauncherSection> section;
+    in property <int> tip-id: -1;
+    in property <int> cols: 20;
+    in property <int> rows: 18;
+    in property <length> cell: 20px;
+    // Where the panel grid is in the window, so a drag can be tested against it.
+    in property <length> grid-x: 0px;
+    in property <length> grid-y: 0px;
+    in property <length> grid-width: 0px;
+    in property <length> grid-height: 0px;
+    property <string> mode: "";
+    property <bool> dragging: false;
+    property <bool> moved: false;
+    property <int> cx: section.x;
+    property <int> cy: section.y;
+    property <int> cw: section.w;
+    property <int> ch: section.h;
+    property <length> start-px: 0px;
+    property <length> start-py: 0px;
+
+    function overlaps(ax: int, ay: int, aw: int, ah: int, bx: int, by: int, bw: int, bh: int) -> bool {
+        return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
+    }
+    function hits-other(x: int, y: int, w: int, h: int) -> bool {
+        let n = SettingsState.launcher-sections.length;
+        if (n > 0) {
+            let a = SettingsState.launcher-sections[0];
+            if (a.kind != root.section.kind && root.overlaps(x, y, w, h, a.x, a.y, a.w, a.h)) { return true; }
+        }
+        if (n > 1) {
+            let b = SettingsState.launcher-sections[1];
+            if (b.kind != root.section.kind && root.overlaps(x, y, w, h, b.x, b.y, b.w, b.h)) { return true; }
+        }
+        if (n > 2) {
+            let c = SettingsState.launcher-sections[2];
+            if (c.kind != root.section.kind && root.overlaps(x, y, w, h, c.x, c.y, c.w, c.h)) { return true; }
+        }
+        if (n > 3) {
+            let d = SettingsState.launcher-sections[3];
+            if (d.kind != root.section.kind && root.overlaps(x, y, w, h, d.x, d.y, d.w, d.h)) { return true; }
+        }
+        if (n > 4) {
+            let e = SettingsState.launcher-sections[4];
+            if (e.kind != root.section.kind && root.overlaps(x, y, w, h, e.x, e.y, e.w, e.h)) { return true; }
+        }
+        if (n > 5) {
+            let f = SettingsState.launcher-sections[5];
+            if (f.kind != root.section.kind && root.overlaps(x, y, w, h, f.x, f.y, f.w, f.h)) { return true; }
+        }
+        if (n > 6) {
+            let g = SettingsState.launcher-sections[6];
+            if (g.kind != root.section.kind && root.overlaps(x, y, w, h, g.x, g.y, g.w, g.h)) { return true; }
+        }
+        return false;
+    }
+    function start-drag(which: string, px: length, py: length) {
+        SettingsState.unhover-module(root.tip-id);
+        root.mode = which;
+        root.dragging = true;
+        root.moved = false;
+        root.cx = root.section.x;
+        root.cy = root.section.y;
+        root.cw = root.section.w;
+        root.ch = root.section.h;
+        root.start-px = px;
+        root.start-py = py;
+        SettingsState.launcher-drag-kind = root.section.kind;
+        SettingsState.launcher-drag-new = false;
+        SettingsState.launcher-drag-moved = false;
+        SettingsState.launcher-drag-start-x = px;
+        SettingsState.launcher-drag-start-y = py;
+        SettingsState.launcher-drag-x = px;
+        SettingsState.launcher-drag-y = py;
+    }
+    function drag-to(px: length, py: length) {
+        if (!root.dragging) { return; }
+        let dx = px - root.start-px;
+        let dy = py - root.start-py;
+        if (Math.abs(dx) > 3px || Math.abs(dy) > 3px) {
+            root.moved = true;
+            SettingsState.launcher-drag-moved = true;
+        }
+        if (root.mode == "move") {
+            root.cx = Math.max(0, Math.min(root.cols - root.section.w, root.section.x + Math.round(dx / root.cell)));
+            root.cy = Math.max(0, Math.min(root.rows - root.section.h, root.section.y + Math.round(dy / root.cell)));
+        } else {
+            root.cw = Math.max(1, Math.min(root.cols - root.section.x, root.section.w + Math.round(dx / root.cell)));
+            root.ch = Math.max(1, Math.min(root.rows - root.section.y, root.section.h + Math.round(dy / root.cell)));
+        }
+    }
+    function stop() {
+        root.dragging = false;
+        root.mode = "";
+        root.cx = root.section.x;
+        root.cy = root.section.y;
+        root.cw = root.section.w;
+        root.ch = root.section.h;
+        SettingsState.launcher-drag-kind = "";
+        SettingsState.launcher-drag-moved = false;
+        SettingsState.launcher-drag-new = false;
+    }
+    function end-drag() {
+        let save = root.dragging && root.moved && !root.bad;
+        let kind = root.section.kind;
+        let x = root.cx;
+        let y = root.cy;
+        let w = root.cw;
+        let h = root.ch;
+        root.stop();
+        if (save) { SettingsState.launcher-grid-change(kind, x, y, w, h); }
+    }
+    function release(px: length, py: length) {
+        if (!root.dragging) { return; }
+        SettingsState.launcher-drag-x = px;
+        SettingsState.launcher-drag-y = py;
+        if (root.mode == "move" && root.moved) {
+            let outside = px < root.grid-x || px > root.grid-x + root.grid-width
+                || py < root.grid-y || py > root.grid-y + root.grid-height;
+            if (outside && px >= 150px && px <= WindowSizes.settings-w && py >= 0px && py <= WindowSizes.settings-h) {
+                root.stop();
+                SettingsState.launcher-grid-remove(root.section.kind);
+                return;
+            }
+        }
+        root.end-drag();
+    }
+
+    property <bool> bad: root.dragging && root.hits-other(root.cx, root.cy, root.cw, root.ch);
+    property <int> gx: root.dragging ? root.cx : root.section.x;
+    property <int> gy: root.dragging ? root.cy : root.section.y;
+    property <int> gw: root.dragging ? root.cw : root.section.w;
+    property <int> gh: root.dragging ? root.ch : root.section.h;
+
+    x: root.gx * root.cell + 1px;
+    y: root.gy * root.cell + 1px;
+    width: root.gw * root.cell - 2px;
+    height: root.gh * root.cell - 2px;
+    border-radius: 4px;
+    background: root.bad ? #c4423acc : (root.dragging || body-ta.has-hover ? #3daee966 : #3daee940);
+    border-width: 1px;
+    border-color: root.bad ? #ff6b6b : #3daee9a0;
+    opacity: root.dragging && root.mode == "move" ? 0.85 : 1.0;
+
+    Text {
+        x: 3px;
+        y: 1px;
+        width: parent.width - 6px;
+        height: parent.height - 2px;
+        text: root.section.label;
+        color: PopupTheme.text;
+        font-size: 10px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    // The grip of the lower right corner: drag it to resize.
+    Path {
+        x: parent.width - 11px;
+        y: parent.height - 11px;
+        width: 9px;
+        height: 9px;
+        viewbox-width: 9;
+        viewbox-height: 9;
+        stroke: PopupTheme.text;
+        stroke-width: 1.2px;
+        commands: "M 8 1 L 1 8 M 8 5 L 5 8";
+    }
+    body-ta := TouchArea {
+        changed has-hover => {
+            if (self.has-hover && SettingsState.launcher-drag-kind == "") {
+                SettingsState.hover-module(root.section.help, root.tip-id, self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+            } else if (!self.has-hover) {
+                SettingsState.unhover-module(root.tip-id);
+            }
+        }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                root.start-drag("move", self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            } else if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left && root.dragging && root.mode == "move") {
+                root.release(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+        moved => {
+            if (root.dragging && root.mode == "move") {
+                root.drag-to(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+    grip-ta := TouchArea {
+        x: parent.width - 14px;
+        y: parent.height - 14px;
+        width: 14px;
+        height: 14px;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                root.start-drag("resize", self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            } else if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left && root.dragging && root.mode == "resize") {
+                root.release(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+        moved => {
+            if (root.dragging && root.mode == "resize") {
+                root.drag-to(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+}
+
+// One launcher section that is off the panel. Drag it onto the panel grid to
+// show it there, or click it to add it at a free place.
+component LauncherPaletteChip inherits Rectangle {
+    in property <LauncherSection> section;
+    in property <int> tip-id: -1;
+    in property <length> cell: 20px;
+    in property <length> panel-x: 0px;
+    in property <length> panel-y: 0px;
+    in property <length> panel-width: 0px;
+    in property <length> panel-height: 0px;
+
+    property <bool> dragging: SettingsState.launcher-drag-new && SettingsState.launcher-drag-kind == root.section.kind;
+
+    width: 66px;
+    height: 24px;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: PopupTheme.dim;
+    background: root.dragging ? PopupTheme.faint : (chip-ta.has-hover ? PopupTheme.hover : PopupTheme.faint);
+    opacity: root.dragging ? 0.55 : 1.0;
+
+    Text {
+        width: 100%;
+        height: 100%;
+        text: root.section.label;
+        color: PopupTheme.text;
+        font-size: 9px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    chip-ta := TouchArea {
+        changed has-hover => {
+            if (self.has-hover && SettingsState.launcher-drag-kind == "") {
+                SettingsState.hover-module(root.section.help, root.tip-id, self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+            } else if (!self.has-hover) {
+                SettingsState.unhover-module(root.tip-id);
+            }
+        }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                SettingsState.unhover-module(root.tip-id);
+                let px = self.absolute-position.x + self.mouse-x;
+                let py = self.absolute-position.y + self.mouse-y;
+                SettingsState.launcher-drag-kind = root.section.kind;
+                SettingsState.launcher-drag-new = true;
+                SettingsState.launcher-drag-moved = false;
+                SettingsState.launcher-drag-w = root.section.w;
+                SettingsState.launcher-drag-h = root.section.h;
+                SettingsState.launcher-drag-x = px;
+                SettingsState.launcher-drag-y = py;
+                SettingsState.launcher-drag-start-x = px;
+                SettingsState.launcher-drag-start-y = py;
+            } else if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left && SettingsState.launcher-drag-kind == root.section.kind) {
+                let px = self.absolute-position.x + self.mouse-x;
+                let py = self.absolute-position.y + self.mouse-y;
+                let moved = SettingsState.launcher-drag-moved;
+                SettingsState.launcher-drag-x = px;
+                SettingsState.launcher-drag-y = py;
+                SettingsState.launcher-drag-kind = "";
+                SettingsState.launcher-drag-new = false;
+                SettingsState.launcher-drag-moved = false;
+                if (!moved) {
+                    // A click: add the section at the first free place.
+                    SettingsState.launcher-grid-add(root.section.kind, -1, -1);
+                } else if (px >= root.panel-x && px <= root.panel-x + root.panel-width && py >= root.panel-y && py <= root.panel-y + root.panel-height) {
+                    let cx = Math.round((px - root.panel-x) / root.cell - root.section.w * 0.5);
+                    let cy = Math.round((py - root.panel-y) / root.cell - root.section.h * 0.5);
+                    SettingsState.launcher-grid-add(root.section.kind, cx, cy);
+                }
+            }
+        }
+        moved => {
+            if (SettingsState.launcher-drag-kind == root.section.kind
+                && (Math.abs(SettingsState.launcher-drag-x - SettingsState.launcher-drag-start-x) > 4px
+                    || Math.abs(SettingsState.launcher-drag-y - SettingsState.launcher-drag-start-y) > 4px)) {
+                SettingsState.launcher-drag-moved = true;
+            }
+        }
+    }
+}
+
+// The mini launcher panel: the sections on the panel grid. A chip dragged
+// from the list below shows where it will land.
+component LauncherGrid inherits Rectangle {
+    in property <length> cell: 20px;
+
+    width: SettingsState.launcher-grid-columns.length * root.cell;
+    height: SettingsState.launcher-grid-rows.length * root.cell;
+    border-radius: 6px;
+    background: PopupTheme.faint;
+    clip: true;
+
+    for c[i] in SettingsState.launcher-grid-columns : Rectangle {
+        x: i * root.cell;
+        y: 0px;
+        width: 1px;
+        height: 100%;
+        background: #ffffff12;
+    }
+    for r[i] in SettingsState.launcher-grid-rows : Rectangle {
+        x: 0px;
+        y: i * root.cell;
+        width: 100%;
+        height: 1px;
+        background: #ffffff12;
+    }
+
+    function overlaps(ax: int, ay: int, aw: int, ah: int, bx: int, by: int, bw: int, bh: int) -> bool {
+        return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
+    }
+    function hits(x: int, y: int, w: int, h: int) -> bool {
+        let n = SettingsState.launcher-sections.length;
+        if (n > 0) {
+            let a = SettingsState.launcher-sections[0];
+            if (root.overlaps(x, y, w, h, a.x, a.y, a.w, a.h)) { return true; }
+        }
+        if (n > 1) {
+            let b = SettingsState.launcher-sections[1];
+            if (root.overlaps(x, y, w, h, b.x, b.y, b.w, b.h)) { return true; }
+        }
+        if (n > 2) {
+            let c = SettingsState.launcher-sections[2];
+            if (root.overlaps(x, y, w, h, c.x, c.y, c.w, c.h)) { return true; }
+        }
+        if (n > 3) {
+            let d = SettingsState.launcher-sections[3];
+            if (root.overlaps(x, y, w, h, d.x, d.y, d.w, d.h)) { return true; }
+        }
+        if (n > 4) {
+            let e = SettingsState.launcher-sections[4];
+            if (root.overlaps(x, y, w, h, e.x, e.y, e.w, e.h)) { return true; }
+        }
+        if (n > 5) {
+            let f = SettingsState.launcher-sections[5];
+            if (root.overlaps(x, y, w, h, f.x, f.y, f.w, f.h)) { return true; }
+        }
+        if (n > 6) {
+            let g = SettingsState.launcher-sections[6];
+            if (root.overlaps(x, y, w, h, g.x, g.y, g.w, g.h)) { return true; }
+        }
+        return false;
+    }
+    function has-kind(k: string) -> bool {
+        let n = SettingsState.launcher-sections.length;
+        if (n > 0 && SettingsState.launcher-sections[0].kind == k) { return true; }
+        if (n > 1 && SettingsState.launcher-sections[1].kind == k) { return true; }
+        if (n > 2 && SettingsState.launcher-sections[2].kind == k) { return true; }
+        if (n > 3 && SettingsState.launcher-sections[3].kind == k) { return true; }
+        if (n > 4 && SettingsState.launcher-sections[4].kind == k) { return true; }
+        if (n > 5 && SettingsState.launcher-sections[5].kind == k) { return true; }
+        if (n > 6 && SettingsState.launcher-sections[6].kind == k) { return true; }
+        return false;
+    }
+    // A chip from the list below is being dragged over the grid: the cell it
+    // would land on, and whether the section fits there.
+    property <bool> over: SettingsState.launcher-drag-new && SettingsState.launcher-drag-kind != "" && SettingsState.launcher-drag-moved
+        && SettingsState.launcher-drag-x >= self.absolute-position.x
+        && SettingsState.launcher-drag-x <= self.absolute-position.x + self.width
+        && SettingsState.launcher-drag-y >= self.absolute-position.y
+        && SettingsState.launcher-drag-y <= self.absolute-position.y + self.height;
+    property <int> drop-x: Math.max(0, Math.min(SettingsState.launcher-grid-columns.length - SettingsState.launcher-drag-w,
+        Math.round((SettingsState.launcher-drag-x - self.absolute-position.x) / root.cell - SettingsState.launcher-drag-w * 0.5)));
+    property <int> drop-y: Math.max(0, Math.min(SettingsState.launcher-grid-rows.length - SettingsState.launcher-drag-h,
+        Math.round((SettingsState.launcher-drag-y - self.absolute-position.y) / root.cell - SettingsState.launcher-drag-h * 0.5)));
+    property <bool> drop-bad: root.hits(root.drop-x, root.drop-y, SettingsState.launcher-drag-w, SettingsState.launcher-drag-h)
+        || (SettingsState.launcher-drag-kind == "search" && !root.has-kind("apps"));
+
+    for sec[i] in SettingsState.launcher-sections : LauncherGridBlock {
+        section: sec;
+        tip-id: 7000 + i;
+        cols: SettingsState.launcher-grid-columns.length;
+        rows: SettingsState.launcher-grid-rows.length;
+        cell: root.cell;
+        grid-x: root.absolute-position.x;
+        grid-y: root.absolute-position.y;
+        grid-width: root.width;
+        grid-height: root.height;
+    }
+
+    // The place a chip from the list below will land.
+    if root.over : Rectangle {
+        x: root.drop-x * root.cell;
+        y: root.drop-y * root.cell;
+        width: SettingsState.launcher-drag-w * root.cell;
+        height: SettingsState.launcher-drag-h * root.cell;
+        border-radius: 4px;
+        border-width: 1px;
+        border-color: root.drop-bad ? #ff6b6b : #3daee9;
+        background: root.drop-bad ? #c4423a66 : #3daee940;
     }
 }
 
@@ -2617,6 +3091,19 @@ export component SettingsWindow inherits Window {
             }
         }
         SettingRow {
+            label: "Corners";
+            help: "Round the window corners, 0 to 24 px. The cut corners show the desktop and the mouse passes through.";
+            help-id: 4049;
+            Stepper {
+                x: 150px;
+                width: 250px;
+                y: 1px;
+                value: SettingsState.titlebar-corner-radius;
+                minus => { SettingsState.step("titlebar.corner_radius", -1); }
+                plus => { SettingsState.step("titlebar.corner_radius", 1); }
+            }
+        }
+        SettingRow {
             label: "Caption height";
             help: "Height of the title bar caption, 18 to 48 px.";
             help-id: 4007;
@@ -2651,6 +3138,19 @@ export component SettingsWindow inherits Window {
                 options: ["Solid", "Left to right", "Top to bottom"];
                 selected: SettingsState.titlebar-gradient;
                 picked(v) => { SettingsState.choose("titlebar.gradient", v); }
+            }
+        }
+        SettingRow {
+            label: "Surface";
+            help: "Solid paints the caption in its colors. Glass adds a glossy sheen. Frosted adds a soft, cloudy finish.";
+            help-id: 4050;
+            Pick {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                options: ["Solid", "Glass", "Frosted"];
+                selected: SettingsState.titlebar-surface;
+                picked(v) => { SettingsState.choose("titlebar.surface", v); }
             }
         }
         SettingRow {
@@ -2689,15 +3189,56 @@ export component SettingsWindow inherits Window {
 
         SubTitle { text: "Buttons"; }
 
-        SettingRow {
-            label: "Button style";
-            help: "Box buttons fill the whole button. Stop lights are round colored dots. Squares are small square buttons in the button colors.";
-            help-id: 4041;
-            Pick {
+        Rectangle {
+            height: 56px;
+            width: 100%;
+
+            Text {
+                x: 0px;
+                y: 0px;
+                width: 118px;
+                height: 28px;
+                text: "Button style";
+                color: PopupTheme.dim;
+                font-size: 13px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Rectangle {
+                x: 122px;
+                y: 6px;
+                width: 16px;
+                height: 16px;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: tb-style-ta.has-hover ? PopupTheme.text : PopupTheme.dim;
+                background: tb-style-ta.has-hover ? PopupTheme.hover : transparent;
+
+                Text {
+                    width: 100%;
+                    height: 100%;
+                    text: "?";
+                    color: tb-style-ta.has-hover ? PopupTheme.text : PopupTheme.dim;
+                    font-size: 10px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                tb-style-ta := TouchArea {
+                    changed has-hover => {
+                        if (self.has-hover) {
+                            SettingsState.hover-module("Box buttons fill the whole button. Stop lights are round colored dots. Squares are small square buttons in the button colors. Vertical bars are thick lines that start at the top edge of the title bar and run three quarters of the way down.", 4041, self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+                        } else {
+                            SettingsState.unhover-module(4041);
+                        }
+                    }
+                }
+            }
+            PickGrid {
                 x: 150px;
-                y: 1px;
+                y: 0px;
                 width: 250px;
-                options: ["Box buttons", "Stop lights", "Squares"];
+                cols: 2;
+                options: ["Box buttons", "Stop lights", "Squares", "Vertical bars"];
                 selected: SettingsState.titlebar-button-style;
                 picked(v) => { SettingsState.choose("titlebar.button_style", v); }
             }
@@ -2728,7 +3269,7 @@ export component SettingsWindow inherits Window {
                 plus => { SettingsState.step("titlebar.button_gap", 1); }
             }
         }
-        SettingRow {
+        if SettingsState.titlebar-button-style != 3 : SettingRow {
             label: "Glyphs";
             help: "Always shows the button glyphs. On hover shows a glyph only while the mouse is over its button. No glyph hides the glyphs.";
             help-id: 4040;
@@ -2776,7 +3317,7 @@ export component SettingsWindow inherits Window {
                 key: "titlebar.close";
             }
         }
-        if SettingsState.titlebar-button-style != 1 : SettingRow {
+        if SettingsState.titlebar-button-style != 1 && SettingsState.titlebar-button-style != 3 : SettingRow {
             label: "Hover color";
             help: "Button fill color while the mouse is over the button.";
             help-id: 4046;
@@ -2789,7 +3330,7 @@ export component SettingsWindow inherits Window {
                 key: "titlebar.hover";
             }
         }
-        if SettingsState.titlebar-button-style != 1 : SettingRow {
+        if SettingsState.titlebar-button-style != 1 && SettingsState.titlebar-button-style != 3 : SettingRow {
             label: "Pressed color";
             help: "Button fill color while the button is held down.";
             help-id: 4047;
@@ -2815,7 +3356,7 @@ export component SettingsWindow inherits Window {
                 toggled(v) => { SettingsState.choose("titlebar.icon_menu", v ? 1 : 0); }
             }
         }
-        if SettingsState.titlebar-button-style != 1 && SettingsState.titlebar-glyph-mode != 2 : SettingRow {
+        if SettingsState.titlebar-button-style != 1 && SettingsState.titlebar-button-style != 3 && SettingsState.titlebar-glyph-mode != 2 : SettingRow {
             label: "Glyph color";
             LabelSwatch {
                 x: 150px;
@@ -2836,9 +3377,9 @@ export component SettingsWindow inherits Window {
                 key: "titlebar.close_glyph";
             }
         }
-        if SettingsState.titlebar-button-style == 1 : SettingRow {
-            label: "Light colors";
-            help: "Round lights in their own colors. Each glyph is a dark shade of its light.";
+        if SettingsState.titlebar-button-style == 1 || SettingsState.titlebar-button-style == 3 : SettingRow {
+            label: SettingsState.titlebar-button-style == 3 ? "Line colors" : "Light colors";
+            help: SettingsState.titlebar-button-style == 3 ? "Each vertical bar in its own color." : "Round lights in their own colors. Each glyph is a dark shade of its light.";
             help-id: 4010;
             LabelSwatch {
                 x: 150px;
@@ -2868,15 +3409,15 @@ export component SettingsWindow inherits Window {
                 key: "titlebar.light_close";
             }
         }
-        if SettingsState.titlebar-glyph-mode != 2 : SubTitle { text: "Button glyphs"; }
+        if SettingsState.titlebar-glyph-mode != 2 && SettingsState.titlebar-button-style != 3 : SubTitle { text: "Button glyphs"; }
 
-        if SettingsState.titlebar-glyph-mode != 2 : PickGrid {
+        if SettingsState.titlebar-glyph-mode != 2 && SettingsState.titlebar-button-style != 3 : PickGrid {
             cols: 4;
             options: SettingsState.titlebar-glyph-styles;
             selected: SettingsState.titlebar-glyphs;
             picked(i) => { SettingsState.choose("titlebar.glyphs", i); }
         }
-        if SettingsState.titlebar-glyph-mode != 2 : Text {
+        if SettingsState.titlebar-glyph-mode != 2 && SettingsState.titlebar-button-style != 3 : Text {
             text: "Lines and Bold: thin or thick strokes. Classic: Windows 9x boxes. Triangles: arrows.";
             color: PopupTheme.dim;
             font-size: 11px;
@@ -4379,10 +4920,10 @@ export component SettingsWindow inherits Window {
                 }
             }
 
-            // Launcher: how many rows the app list shows.
+            // Launcher: how many rows the automatic app list shows.
             if SettingsState.module-kinds[SettingsState.page - 8] == "launcher" : SettingRow {
                 label: "App rows";
-                help: "The open app list shows this many rows before it scrolls.";
+                help: "The automatic layout shows this many app rows before it scrolls. A custom layout uses the section sizes you set.";
                 help-id: 4023;
                 Stepper {
                     x: 150px;
@@ -4393,17 +4934,138 @@ export component SettingsWindow inherits Window {
                     plus => { SettingsState.step("launcher.max_rows", 1); }
                 }
             }
+
+            // The open list's sections as chips: drag a chip onto the panel
+            // to show it there, drag a chip off the panel to hide it, and
+            // drag or resize the blocks on the panel. The ? tooltips of the
+            // chips show what each section does.
+            if SettingsState.module-kinds[SettingsState.page - 8] == "launcher" : VerticalLayout {
+                spacing: 4px;
+
+                SubTitle { text: "Panel layout"; }
+                Text {
+                    text: "Preset picks a built-in panel style for the bar layout. Drag a section chip onto the panel to show it there, or drag it off the panel to hide it. Drag a block on the panel to move it, and drag its lower right corner to change its size. Sections cannot overlap. A move, resize, add or remove saves a custom layout. Reset puts the automatic layout back. App rows sets the height of the automatic layout only.";
+                    color: PopupTheme.dim;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    height: 22px;
+                    spacing: 4px;
+
+                    Text {
+                        width: 112px;
+                        height: 100%;
+                        text: "Preset";
+                        color: PopupTheme.dim;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        width: 16px;
+                        height: 22px;
+                        background: transparent;
+
+                        Rectangle {
+                            y: 3px;
+                            width: 16px;
+                            height: 16px;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: lp-tip-ta.has-hover ? PopupTheme.text : PopupTheme.dim;
+                            background: lp-tip-ta.has-hover ? PopupTheme.hover : transparent;
+
+                            Text {
+                                width: 100%;
+                                height: 100%;
+                                text: "?";
+                                color: lp-tip-ta.has-hover ? PopupTheme.text : PopupTheme.dim;
+                                font-size: 10px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            lp-tip-ta := TouchArea {
+                                changed has-hover => {
+                                    if (self.has-hover) {
+                                        SettingsState.hover-module("A preset shows a set of sections in a layout that fits a desktop style: the Windows Start menus, the macOS Launchpad or the KDE Kickoff menu. Picking a preset also sets which sections are on. Drag a section or a chip to make your own layout.", 4042, self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+                                    } else {
+                                        SettingsState.unhover-module(4042);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Text {
+                        height: 100%;
+                        text: SettingsState.launcher-preset-name;
+                        color: PopupTheme.text;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                    }
+                }
+                PickGrid {
+                    cols: 3;
+                    options: SettingsState.launcher-preset-options;
+                    selected: SettingsState.launcher-preset;
+                    picked(i) => { SettingsState.choose("launcher.preset", i); }
+                }
+                launcher-grid := LauncherGrid { }
+                if SettingsState.launcher-palette.length == 0 : Text {
+                    height: 22px;
+                    text: "All sections are on the panel. Drag one off the panel to hide it.";
+                    color: PopupTheme.dim;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+                if SettingsState.launcher-palette.length > 0 : Rectangle {
+                    height: Math.max(1, Math.ceil(SettingsState.launcher-palette.length / 6)) * 28px;
+                    width: 100%;
+                    for item[i] in SettingsState.launcher-palette : LauncherPaletteChip {
+                        section: item;
+                        tip-id: 7100 + i;
+                        cell: launcher-grid.cell;
+                        panel-x: launcher-grid.absolute-position.x;
+                        panel-y: launcher-grid.absolute-position.y;
+                        panel-width: launcher-grid.width;
+                        panel-height: launcher-grid.height;
+                        x: Math.mod(i, 6) * 70px;
+                        y: Math.floor(i / 6) * 28px;
+                    }
+                }
+                if SettingsState.launcher-layout-custom : HorizontalLayout {
+                    height: 28px;
+                    alignment: end;
+
+                    Rectangle {
+                        width: 150px;
+                        height: 24px;
+                        border-radius: 4px;
+                        background: lg-reset.has-hover ? PopupTheme.hover : PopupTheme.faint;
+
+                        Text {
+                            width: 100%;
+                            height: 100%;
+                            text: "Reset to automatic";
+                            color: PopupTheme.text;
+                            font-size: 11px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        lg-reset := TouchArea { clicked => { SettingsState.launcher-grid-reset(); } }
+                    }
+                }
+            }
             if SettingsState.module-kinds[SettingsState.page - 8] == "launcher" : SettingRow {
-                label: "Recent";
-                help: "Recent shows the last apps you started and your latest documents in the open list. Pins: a single dash is a separator, \"Label|command\" sets a label, and \"@Folder|Label|command;...\" makes a folder. Drag a pinned tile to move it.";
-                help-id: 4024;
+                label: "Section outline";
+                help: "Draws a line around each section of the open list. The line is light on a dark panel and dark on a light one, so it shows on any panel color.";
+                help-id: 4041;
                 Pick {
                     x: 150px;
                     y: 1px;
                     width: 250px;
-                    options: ["Off", "On"];
-                    selected: SettingsState.launcher-recent;
-                    picked(v) => { SettingsState.choose("launcher.recent", v); }
+                    options: ["Off", "1 px", "2 px"];
+                    selected: SettingsState.launcher-outline;
+                    picked(v) => { SettingsState.choose("launcher.outline", v); }
                 }
             }
 

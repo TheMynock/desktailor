@@ -31,6 +31,8 @@ pub const CLIPBOARD_PINS_MIN: i32 = 1;
 pub const CLIPBOARD_PINS_MAX: i32 = 5;
 /// The most a bar corner may be rounded, logical pixels.
 pub const RADIUS_MAX: i32 = 40;
+/// The most a custom title bar window corner may be rounded, logical pixels.
+pub const TITLEBAR_RADIUS_MAX: i32 = 24;
 
 /// What the desktop behind the bar shows through. The bar keeps a per-pixel
 /// alpha, so `opacity` decides how solid it is.
@@ -565,6 +567,28 @@ pub struct LauncherCfg {
     pub max_rows: i32,
     /// Show recent apps and documents in the open list.
     pub recent: bool,
+    /// Show the user header (picture and name) in the open list.
+    pub show_user: bool,
+    /// Show the search box in the open list. It needs the all-apps list.
+    pub show_search: bool,
+    /// Show the pinned apps section in the open list.
+    pub show_pinned: bool,
+    /// Show the shortcuts section (folders, Settings, Run) in the open list.
+    pub show_shortcuts: bool,
+    /// Show the all-apps section in the open list.
+    pub show_apps: bool,
+    /// Show the Power button along the bottom of the open list.
+    pub show_power: bool,
+    /// Shortcuts the open list shows, by name from LAUNCHER_SHORTCUTS. Empty
+    /// gives the default set.
+    pub shortcuts: Vec<String>,
+    /// Width in pixels of a line around each section of the open list: 0 off,
+    /// 1 or 2.
+    pub outline: i32,
+    /// Custom placement of the open list's sections on the panel grid, one
+    /// "name x y width height" entry per section in grid cells. Empty gives
+    /// the automatic layout.
+    pub sections: Vec<String>,
 }
 
 impl Default for LauncherCfg {
@@ -578,6 +602,627 @@ impl Default for LauncherCfg {
             background: String::new(),
             max_rows: 14,
             recent: false,
+            show_user: true,
+            show_search: true,
+            show_pinned: true,
+            show_shortcuts: true,
+            show_apps: true,
+            show_power: true,
+            shortcuts: Vec::new(),
+            outline: 0,
+            sections: Vec::new(),
+        }
+    }
+}
+
+/// The open launcher panel is laid out on a grid. A section takes one
+/// rectangle of cells, so a custom layout can move sections and change their
+/// size.
+pub const LAUNCHER_GRID_COLS: i32 = 20;
+pub const LAUNCHER_GRID_ROWS: i32 = 18;
+/// Side of one grid cell, in logical pixels.
+pub const LAUNCHER_CELL: i32 = 32;
+/// The number of sections of the open launcher panel.
+pub const LAUNCHER_SECTION_COUNT: usize = 7;
+/// The sections of the open launcher panel, in layout order.
+pub const LAUNCHER_SECTIONS: [&str; LAUNCHER_SECTION_COUNT] = [
+    "search",
+    "user",
+    "pinned",
+    "recent",
+    "shortcuts",
+    "apps",
+    "power",
+];
+
+/// A folder or system shortcut of the open launcher panel. `target` is the
+/// shell address or command that opens it. `settings` and `run` have special
+/// launch code in src/modules/launcher.rs; the others open their target with
+/// the shell.
+pub struct LauncherShortcut {
+    pub word: &'static str,
+    pub title: &'static str,
+    pub target: &'static str,
+}
+
+/// Every shortcut the config file can name, with its default title.
+pub const LAUNCHER_SHORTCUTS: [LauncherShortcut; 10] = [
+    LauncherShortcut {
+        word: "documents",
+        title: "Documents",
+        target: "shell:::{FDD39AD0-238F-46AF-ADB4-6C85480369C7}",
+    },
+    LauncherShortcut {
+        word: "downloads",
+        title: "Downloads",
+        target: "shell:::{374DE290-123F-4565-9164-39C4925E467B}",
+    },
+    LauncherShortcut {
+        word: "pictures",
+        title: "Pictures",
+        target: "shell:::{33E28130-4E1E-4676-835A-98395C3BC3BB}",
+    },
+    LauncherShortcut {
+        word: "music",
+        title: "Music",
+        target: "shell:::{4BD8D571-6D19-48D3-BE97-422220080E43}",
+    },
+    LauncherShortcut {
+        word: "videos",
+        title: "Videos",
+        target: "shell:::{18989B1D-99B5-455B-841C-AB7C74E4DDFC}",
+    },
+    LauncherShortcut {
+        word: "desktop",
+        title: "Desktop",
+        target: "shell:::{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}",
+    },
+    LauncherShortcut {
+        word: "computer",
+        title: "This PC",
+        target: "shell:MyComputerFolder",
+    },
+    LauncherShortcut {
+        word: "control_panel",
+        title: "Control Panel",
+        target: "shell:::{26EE0668-A00A-44D7-9371-BEB064C98683}",
+    },
+    LauncherShortcut {
+        word: "settings",
+        title: "Settings",
+        target: "ms-settings:",
+    },
+    LauncherShortcut {
+        word: "run",
+        title: "Run",
+        target: "shell:::{2559a1f3-21d7-11d4-bdaf-00c04f60b9f0}",
+    },
+];
+
+/// The shortcuts the panel shows when the config list is empty.
+pub const LAUNCHER_SHORTCUTS_DEFAULT: [&str; 8] = [
+    "documents",
+    "downloads",
+    "pictures",
+    "music",
+    "videos",
+    "desktop",
+    "settings",
+    "run",
+];
+
+/// Where one section of the open launcher panel sits, in grid cells.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LauncherRect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl LauncherRect {
+    /// Clamp a rectangle to the grid, at least one cell in each direction.
+    pub fn fit(x: i32, y: i32, w: i32, h: i32) -> LauncherRect {
+        let w = w.clamp(1, LAUNCHER_GRID_COLS);
+        let h = h.clamp(1, LAUNCHER_GRID_ROWS);
+        let x = x.clamp(0, LAUNCHER_GRID_COLS - w);
+        let y = y.clamp(0, LAUNCHER_GRID_ROWS - h);
+        LauncherRect { x, y, w, h }
+    }
+
+    pub fn right(self) -> i32 {
+        self.x + self.w
+    }
+
+    pub fn bottom(self) -> i32 {
+        self.y + self.h
+    }
+
+    /// True when the two rectangles share at least one grid cell.
+    pub fn overlaps(self, other: LauncherRect) -> bool {
+        self.x < other.right()
+            && self.right() > other.x
+            && self.y < other.bottom()
+            && self.bottom() > other.y
+    }
+}
+
+/// The layout of the open launcher panel: where each section sits and whether
+/// it shows. `custom` is true when the config file holds a layout of the
+/// user's own; otherwise the rectangles are the automatic ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LauncherLayout {
+    pub rects: [LauncherRect; LAUNCHER_SECTION_COUNT],
+    pub visible: [bool; LAUNCHER_SECTION_COUNT],
+    pub custom: bool,
+}
+
+/// Read custom section placements. `None` when no entry is a valid section.
+pub fn parse_launcher_sections(
+    list: &[String],
+) -> Option<[Option<LauncherRect>; LAUNCHER_SECTION_COUNT]> {
+    let mut out = [None; LAUNCHER_SECTION_COUNT];
+    let mut any = false;
+    for entry in list {
+        let mut parts = entry.split_whitespace();
+        let Some(name) = parts.next() else {
+            continue;
+        };
+        let Some(i) = LAUNCHER_SECTIONS
+            .iter()
+            .position(|n| n.eq_ignore_ascii_case(name))
+        else {
+            continue;
+        };
+        let x = parts.next().and_then(|v| v.parse::<i32>().ok());
+        let y = parts.next().and_then(|v| v.parse::<i32>().ok());
+        let w = parts.next().and_then(|v| v.parse::<i32>().ok());
+        let h = parts.next().and_then(|v| v.parse::<i32>().ok());
+        let (Some(x), Some(y), Some(w), Some(h)) = (x, y, w, h) else {
+            continue;
+        };
+        if parts.next().is_some() {
+            continue;
+        }
+        out[i] = Some(LauncherRect::fit(x, y, w, h));
+        any = true;
+    }
+    any.then_some(out)
+}
+
+/// The config key that turns one section of the open launcher panel on or off.
+pub fn launcher_section_key(kind: &str) -> Option<&'static str> {
+    match kind {
+        "search" => Some("show_search"),
+        "user" => Some("show_user"),
+        "pinned" => Some("show_pinned"),
+        "recent" => Some("recent"),
+        "shortcuts" => Some("show_shortcuts"),
+        "apps" => Some("show_apps"),
+        "power" => Some("show_power"),
+        _ => None,
+    }
+}
+
+/// The rectangle a section gets when it is dragged onto the panel grid from
+/// the list of sections that are off.
+pub fn launcher_default_rect(kind: &str) -> LauncherRect {
+    match kind {
+        "search" => LauncherRect {
+            x: 0,
+            y: 0,
+            w: 12,
+            h: 1,
+        },
+        "user" => LauncherRect {
+            x: 0,
+            y: 0,
+            w: 9,
+            h: 2,
+        },
+        "pinned" => LauncherRect {
+            x: 0,
+            y: 0,
+            w: 9,
+            h: 8,
+        },
+        "recent" => LauncherRect {
+            x: 0,
+            y: 0,
+            w: 9,
+            h: 4,
+        },
+        "shortcuts" => LauncherRect {
+            x: 0,
+            y: 0,
+            w: 11,
+            h: 1,
+        },
+        "apps" => LauncherRect {
+            x: 0,
+            y: 0,
+            w: 11,
+            h: 8,
+        },
+        _ => LauncherRect {
+            x: 0,
+            y: 0,
+            w: 8,
+            h: 1,
+        },
+    }
+}
+
+/// Write the rectangles as the config file's section list. A section with no
+/// place (it is off in the automatic layout) is left out.
+pub fn launcher_layout_entries(rects: &[LauncherRect; LAUNCHER_SECTION_COUNT]) -> Vec<String> {
+    LAUNCHER_SECTIONS
+        .iter()
+        .zip(rects.iter())
+        .filter(|(_, r)| r.w > 0 && r.h > 0)
+        .map(|(name, r)| format!("{name} {} {} {} {}", r.x, r.y, r.w, r.h))
+        .collect()
+}
+
+/// One built-in layout of the open launcher panel. A preset shows a set of
+/// sections in a shape that fits a desktop style: the Windows Start menus,
+/// the macOS Launchpad or the KDE Kickoff menu. `flags`
+/// are the section switches in section order; `rects` are the cells of the
+/// sections that are on, zero for the others.
+pub struct LauncherPanelPreset {
+    pub label: &'static str,
+    pub flags: [bool; LAUNCHER_SECTION_COUNT],
+    pub rects: [LauncherRect; LAUNCHER_SECTION_COUNT],
+}
+
+const NO_CELL: LauncherRect = LauncherRect {
+    x: 0,
+    y: 0,
+    w: 0,
+    h: 0,
+};
+
+const fn lr(x: i32, y: i32, w: i32, h: i32) -> LauncherRect {
+    LauncherRect { x, y, w, h }
+}
+
+/// The built-in launcher panel layouts. They go in the same order as the
+/// settings choices. The order of the rectangles is the section order:
+/// search, user, pinned, recent, shortcuts, apps, power.
+pub const LAUNCHER_PANEL_PRESETS: [LauncherPanelPreset; 7] = [
+    // Windows 11 Start: search across the top, pinned apps across the width,
+    // the app list under them, and a bottom row with the user at the left and
+    // Power at the right.
+    LauncherPanelPreset {
+        label: "Win 11 Start",
+        flags: [true, true, true, false, false, true, true],
+        rects: [
+            lr(0, 0, 20, 1),
+            lr(0, 17, 12, 1),
+            lr(0, 1, 20, 6),
+            NO_CELL,
+            NO_CELL,
+            lr(0, 7, 20, 10),
+            lr(12, 17, 8, 1),
+        ],
+    },
+    // Windows 7 and Vista Start: pinned apps and the app list in the main
+    // area, the user in the top right corner, a strip of shortcut icons down
+    // the right edge, search under the app list and Power at the bottom right.
+    LauncherPanelPreset {
+        label: "Win 7 Start",
+        flags: [true, true, true, false, true, true, true],
+        rects: [
+            lr(0, 15, 10, 1),
+            lr(11, 0, 2, 3),
+            lr(0, 0, 11, 3),
+            NO_CELL,
+            lr(12, 3, 1, 12),
+            lr(0, 3, 12, 12),
+            lr(10, 15, 3, 1),
+        ],
+    },
+    // Windows XP Start: the user header across the top left, pinned apps and
+    // the app list under it, and recent items, shortcut icons and Power down
+    // the right side.
+    LauncherPanelPreset {
+        label: "Win XP Start",
+        flags: [true, true, true, true, true, true, true],
+        rects: [
+            lr(0, 15, 11, 1),
+            lr(0, 0, 17, 2),
+            lr(0, 2, 11, 3),
+            lr(11, 2, 6, 7),
+            lr(11, 9, 6, 6),
+            lr(0, 5, 11, 10),
+            lr(11, 15, 6, 1),
+        ],
+    },
+    // Classic Start menus (Windows 95, 98, 3.1, OS/2, KDE 1, CDE and the old
+    // Mac Apple menu): one narrow column with pinned apps, the app list and
+    // Power. It is a simple menu for the old panel styles.
+    LauncherPanelPreset {
+        label: "Classic Start",
+        flags: [false, false, true, false, false, true, true],
+        rects: [
+            NO_CELL,
+            NO_CELL,
+            lr(0, 0, 10, 3),
+            NO_CELL,
+            NO_CELL,
+            lr(0, 3, 10, 12),
+            lr(0, 15, 10, 1),
+        ],
+    },
+    // macOS Launchpad: a large grid of pinned apps, a centered search box on
+    // top, the app list under the grid and Power along the bottom. It keeps
+    // the search, app grid, app list and Power of the full-screen app grid.
+    LauncherPanelPreset {
+        label: "Launchpad",
+        flags: [true, false, true, false, false, true, true],
+        rects: [
+            lr(3, 0, 14, 1),
+            NO_CELL,
+            lr(0, 1, 20, 10),
+            NO_CELL,
+            NO_CELL,
+            lr(0, 11, 20, 6),
+            lr(0, 17, 20, 1),
+        ],
+    },
+    // KDE Kickoff: the user and the pinned app grid in the left column, the
+    // app list as tall as both in the right column, search beside the user at
+    // the top right, and Power across the bottom.
+    LauncherPanelPreset {
+        label: "KDE Kickoff",
+        flags: [true, true, true, false, false, true, true],
+        rects: [
+            lr(10, 0, 10, 2),
+            lr(0, 0, 10, 2),
+            lr(0, 2, 10, 14),
+            NO_CELL,
+            NO_CELL,
+            lr(10, 2, 10, 14),
+            lr(0, 16, 20, 1),
+        ],
+    },
+    // Compact: a small menu with search, a tall app list with its alphabet,
+    // shortcuts and Power on one row under it. It fits bars without much room.
+    LauncherPanelPreset {
+        label: "Compact",
+        flags: [true, false, false, false, true, true, true],
+        rects: [
+            lr(0, 0, 10, 1),
+            NO_CELL,
+            NO_CELL,
+            NO_CELL,
+            lr(0, 12, 6, 1),
+            lr(0, 1, 10, 11),
+            lr(6, 12, 4, 1),
+        ],
+    },
+];
+
+/// The section switches that save a preset: one entry per section, in section
+/// order, for `set_launcher_panel`.
+pub fn launcher_preset_flags(preset: &LauncherPanelPreset) -> Vec<(&'static str, bool)> {
+    LAUNCHER_SECTIONS
+        .iter()
+        .zip(preset.flags.iter())
+        .filter_map(|(kind, on)| launcher_section_key(kind).map(|key| (key, *on)))
+        .collect()
+}
+
+/// The preset that the panel layout of a bar matches: 0 for the automatic
+/// layout, 1 for the first preset in `LAUNCHER_PANEL_PRESETS`, and so on, or
+/// -1 for a custom layout of the user's own.
+pub fn launcher_preset_index(cfg: &LauncherCfg) -> i32 {
+    let layout = cfg.section_layout();
+    if !layout.custom {
+        return 0;
+    }
+    for (i, preset) in LAUNCHER_PANEL_PRESETS.iter().enumerate() {
+        if preset.flags == layout.visible && preset.rects == layout.rects {
+            return i as i32 + 1;
+        }
+    }
+    -1
+}
+
+impl LauncherCfg {
+    /// The shortcuts to show: the config list, or the default set when the
+    /// list is empty. Unknown names are left out.
+    pub fn shortcut_defs(&self) -> Vec<&'static LauncherShortcut> {
+        let words: Vec<&str> = if self.shortcuts.is_empty() {
+            LAUNCHER_SHORTCUTS_DEFAULT.to_vec()
+        } else {
+            self.shortcuts.iter().map(|s| s.as_str()).collect()
+        };
+        let mut out: Vec<&'static LauncherShortcut> = Vec::new();
+        for word in words {
+            if let Some(def) = LAUNCHER_SHORTCUTS
+                .iter()
+                .find(|d| d.word.eq_ignore_ascii_case(word.trim()))
+            {
+                if !out.iter().any(|d| d.word == def.word) {
+                    out.push(def);
+                }
+            }
+        }
+        out
+    }
+
+    /// The automatic layout: user header, pinned apps and recent in the left
+    /// column, all apps and shortcuts in the right column, search across the
+    /// top and power along the bottom. A column that is off lets the other
+    /// use the room.
+    fn auto_layout(&self) -> [LauncherRect; LAUNCHER_SECTION_COUNT] {
+        let right = self.show_apps || self.show_shortcuts;
+        let left = self.show_user || self.show_pinned || self.recent;
+        let search = self.show_search && self.show_apps;
+        let left_w = if right { 9 } else { 10 };
+        let right_w = if left { 11 } else { 12 };
+        let total_w = if left && right {
+            LAUNCHER_GRID_COLS
+        } else if right {
+            right_w
+        } else if left {
+            left_w
+        } else {
+            10
+        };
+        let top = if search { 1 } else { 0 };
+        let main_h = (self.max_rows.max(3) + 1).clamp(4, LAUNCHER_GRID_ROWS - 2);
+        let mut r = [LauncherRect::default(); LAUNCHER_SECTION_COUNT];
+        if search {
+            r[0] = LauncherRect {
+                x: 0,
+                y: 0,
+                w: total_w,
+                h: 1,
+            };
+        }
+        if left {
+            let mut y = top;
+            if self.show_user {
+                let h = 2.min(main_h);
+                r[1] = LauncherRect {
+                    x: 0,
+                    y,
+                    w: left_w,
+                    h,
+                };
+                y += h;
+            }
+            let rest = (top + main_h - y).max(1);
+            if self.show_pinned && self.recent {
+                let recent_h = 4.min(rest.saturating_sub(2)).max(1);
+                let pin_h = (rest - recent_h).max(1);
+                r[2] = LauncherRect {
+                    x: 0,
+                    y,
+                    w: left_w,
+                    h: pin_h,
+                };
+                r[3] = LauncherRect {
+                    x: 0,
+                    y: y + pin_h,
+                    w: left_w,
+                    h: recent_h,
+                };
+            } else if self.show_pinned {
+                r[2] = LauncherRect {
+                    x: 0,
+                    y,
+                    w: left_w,
+                    h: rest,
+                };
+            } else if self.recent {
+                r[3] = LauncherRect {
+                    x: 0,
+                    y,
+                    w: left_w,
+                    h: rest,
+                };
+            }
+        }
+        if right {
+            let x = if left { left_w } else { 0 };
+            if self.show_apps && self.show_shortcuts {
+                // The shortcuts are small icon tiles: one row holds the set.
+                let shortcuts_h = 1;
+                let apps_h = (main_h - shortcuts_h).max(1);
+                r[5] = LauncherRect {
+                    x,
+                    y: top,
+                    w: right_w,
+                    h: apps_h,
+                };
+                r[4] = LauncherRect {
+                    x,
+                    y: top + apps_h,
+                    w: right_w,
+                    h: shortcuts_h,
+                };
+            } else if self.show_apps {
+                r[5] = LauncherRect {
+                    x,
+                    y: top,
+                    w: right_w,
+                    h: main_h,
+                };
+            } else if self.show_shortcuts {
+                r[4] = LauncherRect {
+                    x,
+                    y: top,
+                    w: right_w,
+                    h: main_h,
+                };
+            }
+        }
+        let w = if left || right { total_w } else { 10 };
+        let y = if left || right { top + main_h } else { 0 };
+        r[6] = LauncherRect { x: 0, y, w, h: 1 };
+        r
+    }
+
+    /// Where each section sits and whether it shows. Search needs all apps.
+    /// A section that is off has no rectangle. A custom layout holds the
+    /// rectangles of the sections that are on; a section that is on but left
+    /// out of the list keeps its automatic place.
+    pub fn section_layout(&self) -> LauncherLayout {
+        let visible = [
+            self.show_search && self.show_apps,
+            self.show_user,
+            self.show_pinned,
+            self.recent,
+            self.show_shortcuts,
+            self.show_apps,
+            self.show_power,
+        ];
+        let mut auto = self.auto_layout();
+        for i in 0..LAUNCHER_SECTION_COUNT {
+            if !visible[i] {
+                auto[i] = LauncherRect::default();
+            }
+        }
+        let mut rects = auto;
+        let mut custom = false;
+        if !self.sections.is_empty() {
+            if let Some(own) = parse_launcher_sections(&self.sections) {
+                let mut merged = [LauncherRect::default(); LAUNCHER_SECTION_COUNT];
+                for i in 0..LAUNCHER_SECTION_COUNT {
+                    if visible[i] {
+                        merged[i] = own[i].unwrap_or(auto[i]);
+                    }
+                }
+                // A layout with two sections on the same cells is not kept.
+                // This also drops a layout from an older version that lacks
+                // the newer sections, so the automatic layout takes over.
+                let mut clear = merged.iter().any(|r| r.w > 0 && r.h > 0);
+                for i in 0..LAUNCHER_SECTION_COUNT {
+                    if merged[i].w <= 0 || merged[i].h <= 0 {
+                        continue;
+                    }
+                    for j in i + 1..LAUNCHER_SECTION_COUNT {
+                        if merged[j].w <= 0 || merged[j].h <= 0 {
+                            continue;
+                        }
+                        if merged[i].overlaps(merged[j]) {
+                            clear = false;
+                        }
+                    }
+                }
+                if clear {
+                    rects = merged;
+                    custom = true;
+                }
+            }
+        }
+        LauncherLayout {
+            rects,
+            visible,
+            custom,
         }
     }
 }
@@ -1616,8 +2261,8 @@ impl ButtonSide {
     }
 }
 
-/// The look of the custom title bar buttons: full boxes, round stop lights or
-/// small square buttons.
+/// The look of the custom title bar buttons: full boxes, round stop lights,
+/// small square buttons or vertical bars that hang from the top edge.
 #[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum ButtonStyle {
@@ -1625,6 +2270,7 @@ pub enum ButtonStyle {
     Box,
     Lights,
     Squares,
+    Bars,
 }
 
 impl ButtonStyle {
@@ -1633,6 +2279,7 @@ impl ButtonStyle {
             ButtonStyle::Box => "Box buttons",
             ButtonStyle::Lights => "Stop lights",
             ButtonStyle::Squares => "Squares",
+            ButtonStyle::Bars => "Vertical bars",
         }
     }
 
@@ -1641,6 +2288,7 @@ impl ButtonStyle {
             ButtonStyle::Box => "box",
             ButtonStyle::Lights => "lights",
             ButtonStyle::Squares => "squares",
+            ButtonStyle::Bars => "bars",
         }
     }
 
@@ -1649,6 +2297,7 @@ impl ButtonStyle {
             ButtonStyle::Box => 0,
             ButtonStyle::Lights => 1,
             ButtonStyle::Squares => 2,
+            ButtonStyle::Bars => 3,
         }
     }
 
@@ -1656,6 +2305,7 @@ impl ButtonStyle {
         match value {
             1 => ButtonStyle::Lights,
             2 => ButtonStyle::Squares,
+            3 => ButtonStyle::Bars,
             _ => ButtonStyle::Box,
         }
     }
@@ -1746,6 +2396,50 @@ impl TitleBarTab {
             1 => TitleBarTab::Left,
             2 => TitleBarTab::Right,
             _ => TitleBarTab::None,
+        }
+    }
+}
+
+/// The surface finish of the custom title bar: plain, glass or frosted.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum TitleBarSurface {
+    #[default]
+    Solid,
+    Glass,
+    Frosted,
+}
+
+impl TitleBarSurface {
+    pub fn label(self) -> &'static str {
+        match self {
+            TitleBarSurface::Solid => "Solid",
+            TitleBarSurface::Glass => "Glass",
+            TitleBarSurface::Frosted => "Frosted",
+        }
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            TitleBarSurface::Solid => "solid",
+            TitleBarSurface::Glass => "glass",
+            TitleBarSurface::Frosted => "frosted",
+        }
+    }
+
+    pub fn code(self) -> i32 {
+        match self {
+            TitleBarSurface::Solid => 0,
+            TitleBarSurface::Glass => 1,
+            TitleBarSurface::Frosted => 2,
+        }
+    }
+
+    pub fn from_choice(value: i32) -> TitleBarSurface {
+        match value {
+            1 => TitleBarSurface::Glass,
+            2 => TitleBarSurface::Frosted,
+            _ => TitleBarSurface::Solid,
         }
     }
 }
@@ -1932,7 +2626,8 @@ pub struct TitleBarCustomCfg {
     /// The second caption color of a gradient.
     pub caption_end: String,
     pub caption_end_inactive: String,
-    /// The colors of the stop light buttons: minimize, maximize, close.
+    /// The colors of the stop light buttons and the vertical bars: minimize,
+    /// maximize, close.
     pub light_min: String,
     pub light_max: String,
     pub light_close: String,
@@ -1957,14 +2652,18 @@ pub struct TitleBarCustomCfg {
     pub button_side: ButtonSide,
     /// Older files: button order, left to right.
     pub button_order: String,
-    /// Box buttons, round stop lights or small square buttons.
+    /// Box buttons, round stop lights, small square buttons or vertical bars.
     pub button_style: ButtonStyle,
     /// False draws the glyphs directly on the caption, with no button box.
     pub button_bg: bool,
     /// Solid caption or a gradient left to right or top to bottom.
     pub gradient: TitleBarGradient,
+    /// Plain, glass or frosted surface finish on the caption.
+    pub surface: TitleBarSurface,
     /// Full width caption, or a tab on the left or the right.
     pub tab: TitleBarTab,
+    /// Round the window's corners by this many logical pixels, 0 to 24.
+    pub corner_radius: i32,
     /// True: draw a shadow under the title text.
     pub title_shadow: bool,
     /// True: a click on the app icon opens the window menu.
@@ -2011,7 +2710,9 @@ impl Default for TitleBarCustomCfg {
             button_style: ButtonStyle::Box,
             button_bg: true,
             gradient: TitleBarGradient::None,
+            surface: TitleBarSurface::Solid,
             tab: TitleBarTab::None,
+            corner_radius: 0,
             title_shadow: false,
             icon_menu: true,
             button_width: 44,
@@ -2217,6 +2918,15 @@ impl BarCfg {
         }
         let p = &mut self.panel;
         self.launcher.max_rows = self.launcher.max_rows.clamp(3, 40);
+        self.launcher.outline = self.launcher.outline.clamp(0, 2);
+        if !self.launcher.sections.is_empty() {
+            let layout = self.launcher.section_layout();
+            if layout.custom {
+                self.launcher.sections = launcher_layout_entries(&layout.rects);
+            } else {
+                self.launcher.sections.clear();
+            }
+        }
         self.tasks.spacing = self.tasks.spacing.clamp(0, 24);
         self.tasks.quick_launch_width = self.tasks.quick_launch_width.clamp(0, 10_000);
         self.command.interval = self.command.interval.clamp(0, 86_400);
@@ -2960,6 +3670,29 @@ pub fn set_launcher_list(path: &Path, key: &str, entries: &[String]) -> Result<(
     write_config(path, &old, new)
 }
 
+/// Replace the open launcher panel's custom section layout for one bar. An
+/// empty list puts the automatic layout back.
+pub fn set_launcher_sections(path: &Path, bar: usize, entries: &[String]) -> Result<(), String> {
+    set_bar_key(path, bar, "launcher", "sections", &list_literal(entries))
+}
+
+/// Save the open launcher panel's section switches and custom layout for one
+/// bar in a single file write, so a reload never sees half a change.
+pub fn set_launcher_panel(
+    path: &Path,
+    bar: usize,
+    flags: &[(&str, bool)],
+    entries: &[String],
+) -> Result<(), String> {
+    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let mut new = old.clone();
+    for (key, on) in flags {
+        new = set_bar_key_in(&new, bar, "launcher", key, &on.to_string())?;
+    }
+    new = set_bar_key_in(&new, bar, "launcher", "sections", &list_literal(entries))?;
+    write_config(path, &old, new)
+}
+
 /// Set one key in the shared top-level `[weather]` table, keeping the rest of
 /// the file. Every weather module reads it, so one change reaches them all.
 pub fn set_weather_value(path: &Path, key: &str, value: &str) -> Result<(), String> {
@@ -3221,7 +3954,9 @@ fn titlebar_custom_pairs(c: &TitleBarCustomCfg) -> Vec<(&'static str, String)> {
         ("button_style", toml_string(c.button_style.word())),
         ("button_bg", c.button_bg.to_string()),
         ("gradient", toml_string(c.gradient.word())),
+        ("surface", toml_string(c.surface.word())),
         ("tab", toml_string(c.tab.word())),
+        ("corner_radius", c.corner_radius.to_string()),
         ("title_shadow", c.title_shadow.to_string()),
         ("icon_menu", c.icon_menu.to_string()),
         ("button_width", c.button_width.to_string()),
@@ -3748,6 +4483,35 @@ fn write_bar_look(
             "background",
             toml_string(&src.launcher.background),
         ),
+        ("launcher", "show_user", src.launcher.show_user.to_string()),
+        (
+            "launcher",
+            "show_search",
+            src.launcher.show_search.to_string(),
+        ),
+        (
+            "launcher",
+            "show_pinned",
+            src.launcher.show_pinned.to_string(),
+        ),
+        (
+            "launcher",
+            "show_shortcuts",
+            src.launcher.show_shortcuts.to_string(),
+        ),
+        ("launcher", "show_apps", src.launcher.show_apps.to_string()),
+        (
+            "launcher",
+            "show_power",
+            src.launcher.show_power.to_string(),
+        ),
+        (
+            "launcher",
+            "shortcuts",
+            list_literal(&src.launcher.shortcuts),
+        ),
+        ("launcher", "outline", src.launcher.outline.to_string()),
+        ("launcher", "sections", list_literal(&src.launcher.sections)),
         ("tray", "style", toml_string(src.tray.style.word())),
         ("tray", "background", toml_string(&src.tray.background)),
         ("system", "style", toml_string(src.system.style.word())),
@@ -4889,6 +5653,8 @@ pub const BUILTIN_LAYOUTS: &[(&str, &str)] = &[
     ("Windows Vista", VISTA_LAYOUT),
     ("Plate", PLATE_LAYOUT),
     ("Dock", DOCK_LAYOUT),
+    ("Island Dark", ISLAND_DARK_LAYOUT),
+    ("Island Light", ISLAND_LIGHT_LAYOUT),
     ("Ink", INK_LAYOUT),
     ("Windows Whistler", WHISTLER_LAYOUT),
     ("Windows Longhorn", LONGHORN_LAYOUT),
@@ -4929,6 +5695,8 @@ const BUILTIN_STYLES: &[(&str, &str, &str)] = &[
     ("Windows Vista", "vista", ""),
     ("Plate", "slate", ""),
     ("Dock", "slate", ""),
+    ("Island Dark", "islanddark", ""),
+    ("Island Light", "islandlight", ""),
     ("Ink", "slate", ""),
     ("Windows Whistler", "winxp", ""),
     ("Windows Longhorn", "win7", ""),
@@ -4956,6 +5724,14 @@ const WIN9X_LAYOUT: &str = include_str!("../assets/layouts/win9x_layout.toml");
 
 const PLATE_LAYOUT: &str = include_str!("../assets/layouts/plate_layout.toml");
 const DOCK_LAYOUT: &str = include_str!("../assets/layouts/dock_layout.toml");
+
+/// Island Dark: a dark glass island at the top, a dark dock at the bottom, and
+/// a dark glass title bar.
+const ISLAND_DARK_LAYOUT: &str = include_str!("../assets/layouts/island_dark_layout.toml");
+
+/// Island Light: a light frosted island at the top, a light frosted dock at
+/// the bottom, and a light frosted title bar.
+const ISLAND_LIGHT_LAYOUT: &str = include_str!("../assets/layouts/island_light_layout.toml");
 const INK_LAYOUT: &str = include_str!("../assets/layouts/ink_layout.toml");
 const WHISTLER_LAYOUT: &str = include_str!("../assets/layouts/whistler_layout.toml");
 const LONGHORN_LAYOUT: &str = include_str!("../assets/layouts/longhorn_layout.toml");
@@ -5302,6 +6078,19 @@ mod tests {
         assert_eq!(c.titlebar.custom.caption_inactive, "#20252A");
         assert!(c.titlebar.custom.bold);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_vertical_bars_button_style_reads_and_saves() {
+        assert_eq!(ButtonStyle::Bars.label(), "Vertical bars");
+        assert_eq!(ButtonStyle::Bars.word(), "bars");
+        assert_eq!(ButtonStyle::Bars.code(), 3);
+        assert_eq!(ButtonStyle::from_choice(3), ButtonStyle::Bars);
+        let c = Config::parse(
+            "[[bar]]\n\n[titlebar]\nskin = \"custom\"\n\n[titlebar.custom]\nbutton_style = \"bars\"\n",
+        )
+        .unwrap();
+        assert_eq!(c.titlebar.custom.button_style, ButtonStyle::Bars);
     }
 
     #[test]
@@ -6877,5 +7666,142 @@ mod tests {
         std::fs::write(&path, "style = \"sunken\"\n").unwrap();
         assert_ne!(first, file_stamp_of(&path).unwrap());
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn launcher_panel_presets_fit_the_grid() {
+        let mut labels = std::collections::HashSet::new();
+        for preset in &LAUNCHER_PANEL_PRESETS {
+            assert!(
+                labels.insert(preset.label),
+                "the preset {} is named twice",
+                preset.label
+            );
+            assert_eq!(launcher_preset_flags(preset).len(), LAUNCHER_SECTION_COUNT);
+            assert!(
+                preset.flags.iter().any(|on| *on),
+                "{} shows nothing",
+                preset.label
+            );
+            // Search shows its results in All apps.
+            assert!(
+                !preset.flags[0] || preset.flags[5],
+                "{}: search needs all apps",
+                preset.label
+            );
+            for i in 0..LAUNCHER_SECTION_COUNT {
+                let r = preset.rects[i];
+                if !preset.flags[i] {
+                    assert!(
+                        r.w == 0 && r.h == 0,
+                        "{}: the off section {i} has a rect",
+                        preset.label
+                    );
+                    continue;
+                }
+                assert!(
+                    r.w >= 1 && r.h >= 1,
+                    "{}: section {i} is empty",
+                    preset.label
+                );
+                assert!(
+                    r.x >= 0 && r.y >= 0,
+                    "{}: section {i} is off the grid",
+                    preset.label
+                );
+                assert!(
+                    r.right() <= LAUNCHER_GRID_COLS,
+                    "{}: section {i} is too wide",
+                    preset.label
+                );
+                assert!(
+                    r.bottom() <= LAUNCHER_GRID_ROWS,
+                    "{}: section {i} is too tall",
+                    preset.label
+                );
+                for j in i + 1..LAUNCHER_SECTION_COUNT {
+                    if preset.flags[j] {
+                        assert!(
+                            !r.overlaps(preset.rects[j]),
+                            "{}: section {i} meets section {j}",
+                            preset.label
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_preset_choice_reads_back_as_the_same_preset() {
+        for (i, preset) in LAUNCHER_PANEL_PRESETS.iter().enumerate() {
+            let mut cfg = LauncherCfg {
+                show_search: preset.flags[0],
+                show_user: preset.flags[1],
+                show_pinned: preset.flags[2],
+                recent: preset.flags[3],
+                show_shortcuts: preset.flags[4],
+                show_apps: preset.flags[5],
+                show_power: preset.flags[6],
+                sections: launcher_layout_entries(&preset.rects),
+                ..LauncherCfg::default()
+            };
+            let layout = cfg.section_layout();
+            assert!(layout.custom, "{}: the sections did not save", preset.label);
+            assert_eq!(layout.visible, preset.flags, "{}", preset.label);
+            assert_eq!(layout.rects, preset.rects, "{}", preset.label);
+            assert_eq!(
+                launcher_preset_index(&cfg),
+                i as i32 + 1,
+                "{}",
+                preset.label
+            );
+            cfg.sections.clear();
+            assert_eq!(launcher_preset_index(&cfg), 0);
+        }
+    }
+
+    #[test]
+    fn builtin_panels_fit_the_grid_and_use_presets() {
+        for (name, text) in BUILTIN_LAYOUTS {
+            let c = Config::parse(text).unwrap();
+            for bar in &c.bars {
+                let has_launcher = bar
+                    .layout
+                    .start
+                    .iter()
+                    .chain(&bar.layout.center)
+                    .chain(&bar.layout.end)
+                    .any(|i| i.module == "launcher");
+                let layout = bar.launcher.section_layout();
+                assert!(
+                    !layout.visible[0] || layout.visible[5],
+                    "{name}: search without all apps"
+                );
+                for i in 0..LAUNCHER_SECTION_COUNT {
+                    if !layout.visible[i] {
+                        continue;
+                    }
+                    let r = layout.rects[i];
+                    assert!(r.w >= 1 && r.h >= 1, "{name}: section {i} is empty");
+                    assert!(
+                        r.right() <= LAUNCHER_GRID_COLS && r.bottom() <= LAUNCHER_GRID_ROWS,
+                        "{name}: section {i} leaves the grid"
+                    );
+                    for j in i + 1..LAUNCHER_SECTION_COUNT {
+                        assert!(
+                            !(layout.visible[j] && r.overlaps(layout.rects[j])),
+                            "{name}: sections {i} and {j} meet"
+                        );
+                    }
+                }
+                if has_launcher && !bar.launcher.sections.is_empty() {
+                    assert!(
+                        launcher_preset_index(&bar.launcher) > 0,
+                        "{name}: the panel layout is not a preset"
+                    );
+                }
+            }
+        }
     }
 }
