@@ -113,6 +113,7 @@ struct Settings {
     blacklist: Vec<String>,
     custom: shared::CustomStyle,
     double_click: u32,
+    accent: u32,
 }
 
 /// The custom skin's look in the form the hook reads.
@@ -165,6 +166,10 @@ fn custom_style(c: &crate::config::TitleBarCustomCfg) -> shared::CustomStyle {
         button_gap: c.button_gap.clamp(0, 16) as u32,
         hover: color(&c.hover, d.hover),
         pressed: color(&c.pressed, d.pressed),
+        accent_border: c.accent_border,
+        accent_line: c.accent_line,
+        accent_title: c.accent_title,
+        accent_hover: c.accent_hover,
     }
 }
 
@@ -184,6 +189,7 @@ fn desired() -> Settings {
             blacklist: Vec::new(),
             custom: shared::CustomStyle::default(),
             double_click: 0,
+            accent: 0,
         })
 }
 
@@ -204,12 +210,23 @@ pub fn apply(cfg: &crate::config::TitleBarCfg) {
         blacklist: cfg.blacklist.clone(),
         custom: custom_style(&cfg.custom),
         double_click: cfg.double_click.code().clamp(0, 3) as u32,
+        accent: crate::theme::accent_word(),
     };
     *settings_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(setting.clone());
     if setting.enabled {
         start();
     } else {
         stop(true);
+    }
+}
+
+/// Put the current accent color in the settings for the title bar skins. The
+/// worker picks it up on its next tick and repaints open windows.
+pub fn refresh_accent() {
+    let accent = crate::theme::accent_word();
+    let mut slot = settings_slot().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(s) = slot.as_mut() {
+        s.accent = accent;
     }
 }
 
@@ -221,6 +238,7 @@ pub fn shutdown() {
         blacklist: Vec::new(),
         custom: shared::CustomStyle::default(),
         double_click: 0,
+        accent: 0,
     });
     stop(true);
 }
@@ -372,6 +390,9 @@ struct Host {
     helper32: Option<PathBuf>,
     failed: HashSet<(u32, u32)>,
     attached: HashMap<isize, Attached>,
+    /// Windows that did not take a refresh message yet: the window and the
+    /// tries left. They are tried again on the next tick.
+    refresh_pending: Vec<(isize, u8)>,
     skipped: HashSet<isize>,
     /// True when the program of this process may not be skinned (a game
     /// anti-cheat module, or a process the host cannot look into).
@@ -444,6 +465,22 @@ impl Host {
         }
     }
 
+    /// Ask one skinned window to paint its frame again with the new accent.
+    /// False when it did not answer in time, so the worker can try it again
+    /// on a later tick instead of waiting for it now.
+    unsafe fn send_refresh(&self, hwnd: HWND) -> bool {
+        SendMessageTimeoutW(
+            hwnd,
+            proto::msgs().refresh,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            30,
+            None,
+        )
+        .0 != 0
+    }
+
     /// True when our window procedure answers the probe. A program can put
     /// its own subclass above ours, and that still answers; if the chain was
     /// broken, the probe fails and the caller sends attach again.
@@ -466,10 +503,15 @@ impl Host {
         let old = self.settings.clone();
         let skin_changed = want.skin != old.skin;
         let custom_changed = want.custom != old.custom;
+        let accent_changed = want.accent != old.accent;
         let custom_on = want.skin == crate::config::TitleBarSkin::Custom.code() as usize;
         if skin_changed || custom_changed {
             self.shared.write_custom(&want.custom);
             self.settings.custom = want.custom;
+        }
+        if accent_changed {
+            self.shared.accent.store(want.accent, Ordering::SeqCst);
+            self.settings.accent = want.accent;
         }
         if want.double_click != old.double_click {
             self.shared
@@ -481,11 +523,26 @@ impl Host {
             self.shared.skin.store(want.skin as u32, Ordering::SeqCst);
             self.settings.skin = want.skin;
         }
+        // Only a skin change needs new system metrics: setting the window
+        // metrics is a system-wide call that makes every window lay out
+        // again. An accent change just repaints the open windows.
         if skin_changed || (custom_changed && custom_on) {
             if let Some(m) = &self.metrics {
                 m.apply(self.skin());
             }
-            self.broadcast(proto::msgs().refresh, 80);
+        }
+        if skin_changed || accent_changed || (custom_changed && custom_on) {
+            // Try each window once with a short wait. A window that is busy
+            // (for example while Windows changes its own colors) goes on the
+            // list for the next ticks, so one slow program does not hold up
+            // the repaint of the others.
+            let mut again = Vec::new();
+            for &k in self.attached.keys() {
+                if !self.send_refresh(hwnd_from(k)) {
+                    again.push((k, 12u8));
+                }
+            }
+            self.refresh_pending = again;
         }
         if want.blacklist != old.blacklist {
             let blacklist = &want.blacklist;
@@ -624,6 +681,15 @@ impl Host {
     }
 
     unsafe fn scan(&mut self) {
+        if !self.refresh_pending.is_empty() {
+            let mut again = Vec::new();
+            for (k, tries) in std::mem::take(&mut self.refresh_pending) {
+                if self.attached.contains_key(&k) && tries > 1 && !self.send_refresh(hwnd_from(k)) {
+                    again.push((k, tries - 1));
+                }
+            }
+            self.refresh_pending = again;
+        }
         let ended: Vec<(u32, u32)> = self
             .helpers
             .iter_mut()
@@ -823,6 +889,7 @@ unsafe fn run_worker() -> Result<(), String> {
     metrics::restore_backup();
     shared.skin.store(setting.skin as u32, Ordering::SeqCst);
     shared.write_custom(&setting.custom);
+    shared.accent.store(setting.accent, Ordering::SeqCst);
     shared
         .double_click
         .store(setting.double_click, Ordering::SeqCst);
@@ -838,6 +905,7 @@ unsafe fn run_worker() -> Result<(), String> {
         helper32: None,
         failed: HashSet::new(),
         attached: HashMap::new(),
+        refresh_pending: Vec::new(),
         skipped: HashSet::new(),
         blocked_pids: HashMap::new(),
         shared,

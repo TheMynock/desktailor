@@ -123,6 +123,25 @@ windows_key = true
 [update]
 automatic = false
 
+# Windows light and dark mode. The Default layout has a dark and a light look;
+# when follow_windows is true it switches between them with the Windows mode.
+# `pair` names the paired layout this layout is based on. `windows_mode` is the
+# Windows mode a layout uses: "dark" or "light" sets Windows to that mode when
+# the layout is loaded, and "follow" switches between the pair's two looks with
+# the Windows mode. The Layouts page writes pair and windows_mode, and the
+# settings window writes follow_windows.
+[theme]
+follow_windows = true
+pair = "Default"
+windows_mode = "follow"
+accent_source = "layout"    # where the accent color comes from: "layout" (this
+                            # layout's own accent), "windows" or "wallpaper".
+                            # "wallpaper" picks a prominent color from the
+                            # current wallpaper and follows a slideshow.
+accent = "#3DAEE9"          # the layout's accent color. Built-in layouts pick
+                            # one from their palette. Choose a color in the
+                            # settings window to set your own.
+
 # Window title bar skins. When enabled, the bar redraws the title bar and the
 # borders of other windows in an old style. The hook DLL officiumsera_hook.dll
 # belongs beside the bar program. The on/off switch and the skin are saved with
@@ -132,7 +151,7 @@ automatic = false
 # and programs that draw their own title bar are always left alone.
 [titlebar]
 enabled = true
-skin = "slate"            # "slate" | "win9x" | "system7" | "winxp" | "win7" | "win10" | "win10_dark" | "aqua" | "elementary" | "gnome" |
+skin = "slate"            # "slate" | "slate_light" | "win9x" | "system7" | "winxp" | "win7" | "win10" | "win10_dark" | "aqua" | "elementary" | "gnome" |
                           # "beos" | "nextstep" | "win31" | "cde" | "amiga" | "kde1" | "platinum" | "vista" |
                           # "plate" | "dock" | "ink" | "whistler" | "longhorn" | "win8" | "breeze" | "ambiance" | "radiance" | "os2"
 blacklist = []
@@ -156,6 +175,12 @@ close = "#C4423A"
 close_glyph = "#FFFFFF"
 hover = "#3D4852"              # button fill while the mouse is over it
 pressed = "#1B2026"            # button fill while it is held down
+# Accent color options: use the accent in use when the window is active for the
+# frame, a thin top line, the title text or the button hover fill.
+accent_border = false
+accent_line = false
+accent_title = false
+accent_hover = false
 caption_end = "#3A444F"
 caption_end_inactive = "#2A3138"
 # The colors of the stop lights and the vertical bars: minimize, maximize,
@@ -215,6 +240,12 @@ padding = 8                # empty space at both ends of the bar
 spacing = 6                # gap between items
 background = "#252A30"
 text_color = "#FFFFFF"     # color of the clock and the window titles
+# Accent color options for the bar's own parts: a tint behind the active task,
+# the open launcher and its raised edges, and the hover highlight of the bar
+# buttons.
+accent_tasks = false
+accent_launcher = false
+accent_hover = false
 font = "Segoe UI"          # font of the text on the bar
 radius = 0                 # round the bar's corners, 0 ... 40 pixels
 opacity = 100              # how solid the bar is, percent

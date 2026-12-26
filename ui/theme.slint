@@ -10,6 +10,19 @@ export global PanelTheme {
     in property <color> outline: #000000c0;
     // Gold that stays readable on this bar: dark amber on a light bar.
     in property <color> holiday: #ffd166;
+    // The accent color in use: task markers, reminder dots and drop hints.
+    in property <color> accent: #3daee9;
+    // Text and glyphs on the accent fill: dark on a light accent.
+    in property <color> accent-ink: #ffffff;
+    // Hover and open-state tints. With the bar's Accent hover option, these
+    // become soft tints of the accent color.
+    in property <color> hover: #ffffff28;
+    in property <color> hover-soft: #ffffff1c;
+    // The focused task button fill with the Accent task buttons option.
+    in property <color> task-active: #ffffff1c;
+    // The launcher's bright edge or open tint with the Accent launcher option.
+    in property <color> launcher-mark: #ffffff;
+    in property <color> launcher-active: #ffffff1c;
 }
 
 // The bar's own background, text colour and font, on the bar's other windows:
@@ -25,5 +38,9 @@ export global PopupTheme {
     in property <color> hover: #ffffff28;
     in property <color> dim: #ffffffb0;
     in property <color> faint: #ffffff20;
+    // The Windows accent color: selections, highlights and progress bars.
+    in property <color> accent: #3daee9;
+    // Text and glyphs on the accent fill: dark on a light accent.
+    in property <color> accent-ink: #ffffff;
     in property <string> font: "Segoe UI";
 }

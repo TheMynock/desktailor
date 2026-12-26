@@ -458,16 +458,11 @@ unsafe fn ensure_subclass(hwnd: HWND, _st: &WinState) -> bool {
     true
 }
 
-/// True when the current title bar has this layout part. Only the Custom skin
-/// can show Pin and Roll up.
+/// True when the current title bar has this layout part. Only the custom look
+/// (the Custom skin and the built-in looks built from it) can show Pin and
+/// Roll up.
 fn skin_has_part(part: u32) -> bool {
-    if current_skin().0.name() != "Custom" {
-        return false;
-    }
-    let s = shared::read_custom();
-    [s.layout_left, s.layout_center, s.layout_right]
-        .iter()
-        .any(|z| shared::zone_parts(*z).contains(&part))
+    current_skin().0.has_part(part)
 }
 
 /// Take away a topmost state that the Pin button added. A window the program
@@ -2032,7 +2027,7 @@ unsafe fn perform(hwnd: HWND, hit: Hit, st: &WinState) {
             return;
         }
         Hit::Icon => {
-            let menu_on = current_skin().0.name() != "Custom" || shared::read_custom().icon_menu;
+            let menu_on = current_skin().0.icon_menu();
             if menu_on {
                 show_system_menu(hwnd, st, Hit::Icon);
             }

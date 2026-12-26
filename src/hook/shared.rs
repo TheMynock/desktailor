@@ -70,6 +70,13 @@ pub struct Shared {
     pub custom_surface: AtomicU32,
     /// Rounded window corners in logical pixels, 0 to 24.
     pub custom_corner_radius: AtomicU32,
+    /// The accent color in use, 0xRRGGBB, for the skins with an accent mark.
+    pub accent: AtomicU32,
+    /// The custom title bar accent options: frame, top line, title and hover.
+    pub custom_accent_border: AtomicU32,
+    pub custom_accent_line: AtomicU32,
+    pub custom_accent_title: AtomicU32,
+    pub custom_accent_hover: AtomicU32,
 }
 
 // Parts of the custom title bar layout, packed four bits each in a zone.
@@ -393,6 +400,14 @@ pub struct CustomStyle {
     /// Button fill colors on hover and while pressed.
     pub hover: u32,
     pub pressed: u32,
+    /// True: the frame uses the accent color when the window is active.
+    pub accent_border: bool,
+    /// True: a thin accent line along the top of the caption or tab.
+    pub accent_line: bool,
+    /// True: the title text uses the accent color when the window is active.
+    pub accent_title: bool,
+    /// True: the button hover fill uses the accent color.
+    pub accent_hover: bool,
 }
 
 impl Default for CustomStyle {
@@ -436,6 +451,10 @@ impl Default for CustomStyle {
             button_gap: 0,
             hover: 0x3D4852,
             pressed: 0x1B2026,
+            accent_border: false,
+            accent_line: false,
+            accent_title: false,
+            accent_hover: false,
         }
     }
 }
@@ -499,6 +518,14 @@ impl Shared {
         self.custom_button_gap.store(s.button_gap, Ordering::SeqCst);
         self.custom_hover.store(s.hover, Ordering::SeqCst);
         self.custom_pressed.store(s.pressed, Ordering::SeqCst);
+        self.custom_accent_border
+            .store(u32::from(s.accent_border), Ordering::SeqCst);
+        self.custom_accent_line
+            .store(u32::from(s.accent_line), Ordering::SeqCst);
+        self.custom_accent_title
+            .store(u32::from(s.accent_title), Ordering::SeqCst);
+        self.custom_accent_hover
+            .store(u32::from(s.accent_hover), Ordering::SeqCst);
     }
 
     fn custom(&self) -> CustomStyle {
@@ -541,6 +568,10 @@ impl Shared {
             button_gap: self.custom_button_gap.load(Ordering::Relaxed),
             hover: self.custom_hover.load(Ordering::Relaxed),
             pressed: self.custom_pressed.load(Ordering::Relaxed),
+            accent_border: self.custom_accent_border.load(Ordering::Relaxed) != 0,
+            accent_line: self.custom_accent_line.load(Ordering::Relaxed) != 0,
+            accent_title: self.custom_accent_title.load(Ordering::Relaxed) != 0,
+            accent_hover: self.custom_accent_hover.load(Ordering::Relaxed) != 0,
         }
     }
 }
@@ -558,6 +589,15 @@ pub fn read_double_click() -> u32 {
         view()
             .map(|s| s.double_click.load(Ordering::Relaxed))
             .unwrap_or(0)
+    }
+}
+
+/// The accent color in use, 0xRRGGBB, or None when the host has not set one.
+pub fn read_accent() -> Option<u32> {
+    unsafe {
+        view()
+            .map(|s| s.accent.load(Ordering::Relaxed))
+            .filter(|c| *c != 0)
     }
 }
 

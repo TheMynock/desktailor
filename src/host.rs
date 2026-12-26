@@ -189,6 +189,13 @@ impl Platform for PanelPlatform {
     }
 }
 
+/// The Windows accent color, and dark or white for words on it.
+fn accent_colors() -> (Color, Color) {
+    let (r, g, b) = crate::theme::accent_rgb();
+    let (ir, ig, ib) = config::readable_text((r, g, b), (255, 255, 255));
+    (Color::from_rgb_u8(r, g, b), Color::from_rgb_u8(ir, ig, ib))
+}
+
 pub struct Host {
     hwnd: HWND,
     /// Which bar this window shows, in config order.
@@ -400,6 +407,72 @@ impl Host {
 
     // ------------------------------------------------------------ config ---
 
+    /// Put the accent color on the bar's markers and controls, and pick the
+    /// hover and highlight shades from the bar's accent options.
+    fn apply_accent_theme(&self) {
+        let (accent, accent_ink) = accent_colors();
+        let cfg = self.cfg.borrow();
+        let theme = self.ui.global::<PanelTheme>();
+        let white = |alpha: u8| Color::from_argb_u8(alpha, 255, 255, 255);
+        // Set only the properties that changed: a wallpaper accent that leaves
+        // the hover and launcher tints alone must not dirty the whole bar.
+        if theme.get_accent() != accent {
+            theme.set_accent(accent);
+        }
+        if theme.get_accent_ink() != accent_ink {
+            theme.set_accent_ink(accent_ink);
+        }
+        let hover = if cfg.panel.accent_hover {
+            accent.transparentize(0.84)
+        } else {
+            white(0x28)
+        };
+        if theme.get_hover() != hover {
+            theme.set_hover(hover);
+        }
+        let hover_soft = if cfg.panel.accent_hover {
+            accent.transparentize(0.89)
+        } else {
+            white(0x1c)
+        };
+        if theme.get_hover_soft() != hover_soft {
+            theme.set_hover_soft(hover_soft);
+        }
+        let task_active = if cfg.panel.accent_tasks {
+            accent.transparentize(0.75)
+        } else {
+            white(0x1c)
+        };
+        if theme.get_task_active() != task_active {
+            theme.set_task_active(task_active);
+        }
+        let launcher_mark = if cfg.panel.accent_launcher {
+            accent
+        } else {
+            Color::from_rgb_u8(255, 255, 255)
+        };
+        if theme.get_launcher_mark() != launcher_mark {
+            theme.set_launcher_mark(launcher_mark);
+        }
+        let launcher_active = if cfg.panel.accent_launcher {
+            accent.transparentize(0.75)
+        } else {
+            white(0x1c)
+        };
+        if theme.get_launcher_active() != launcher_active {
+            theme.set_launcher_active(launcher_active);
+        }
+    }
+
+    /// Follow a new accent color on a live bar. Draw the bar now instead of
+    /// waking every module: only the colors changed, so no module data or
+    /// animation has to be polled.
+    pub fn apply_accent(&self) {
+        self.apply_accent_theme();
+        self.render_if_needed();
+        self.schedule_wakeup();
+    }
+
     /// Called at startup and on every config reload.
     pub fn apply_config(&self, cfg: &BarCfg, dpi: i32) {
         *self.cfg.borrow_mut() = cfg.clone();
@@ -453,6 +526,7 @@ impl Host {
         let theme = self.ui.global::<PanelTheme>();
         theme.set_text(Color::from_rgb_u8(tr, tg, tb));
         theme.set_holiday(Color::from_rgb_u8(hr, hg, hb));
+        self.apply_accent_theme();
         // The menus and the settings window follow the bar.
         crate::popup::refresh_theme();
         // A pin made from the app list or the task list shows on the settings

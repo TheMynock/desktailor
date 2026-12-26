@@ -38,9 +38,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use slint::{ComponentHandle, Image, SharedPixelBuffer, Timer, TimerMode};
 use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::RECT;
-use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
+    COINIT_APARTMENTTHREADED,
+};
 use windows::Win32::UI::Shell::{DesktopWallpaper, IDesktopWallpaper, DESKTOP_WALLPAPER_POSITION};
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::Win32::UI::WindowsAndMessaging::{
+    SystemParametersInfoW, SPI_GETDESKWALLPAPER, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+};
 
 use super::Module;
 use crate::config::{BarCfg, WallpaperCfg, WallpaperMode, WallpaperMonitorCfg, WallpaperStyle};
@@ -233,6 +238,92 @@ fn wallpaper_monitors(w: &IDesktopWallpaper) -> Vec<WinMonitor> {
     out
 }
 
+/// The picture Windows shows on the main screen now. Asks the shell's
+/// wallpaper object first: Windows 11 keeps a separate copy for each screen,
+/// and the old `TranscodedWallpaper` file that `SPI_GETDESKWALLPAPER` names
+/// can hold another picture or an old one. Call this from a worker thread,
+/// never from the UI thread: the wallpaper object can wait while the desktop
+/// changes.
+pub fn current_picture_path() -> Option<PathBuf> {
+    if let Some(path) = desktop_wallpaper_path().filter(|path| !is_transcoded_copy(path)) {
+        return Some(path);
+    }
+    // Fall back to the old call for a system that gives no path above.
+    let mut buf = vec![0u16; 1024];
+    let result = unsafe {
+        SystemParametersInfoW(
+            SPI_GETDESKWALLPAPER,
+            buf.len() as u32,
+            Some(buf.as_mut_ptr() as *mut c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    result.ok()?;
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    if len == 0 {
+        return None;
+    }
+    let text = String::from_utf16_lossy(&buf[..len]);
+    let text = text.trim();
+    (!text.is_empty())
+        .then(|| PathBuf::from(text))
+        .filter(|path| !is_transcoded_copy(path))
+}
+
+/// True for the small copies Windows keeps in its Themes folder for the
+/// logon screen and the shell. They can be stale or recompressed, so their
+/// color differs a little from the picture they were made from.
+fn is_transcoded_copy(path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.to_ascii_lowercase())
+        .unwrap_or_default();
+    let transcoded = name == "transcodedwallpaper"
+        || name.starts_with("transcoded_")
+        || name.starts_with("transcodedwallpaper_");
+    transcoded
+        && path
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .contains("\\microsoft\\windows\\themes\\")
+}
+
+/// The wallpaper file of the main screen from the shell's wallpaper object,
+/// or the shared file of a picture that spans all screens.
+fn desktop_wallpaper_path() -> Option<PathBuf> {
+    unsafe {
+        let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let result = (|| {
+            let w: IDesktopWallpaper = CoCreateInstance(
+                &DesktopWallpaper,
+                None::<&windows::core::IUnknown>,
+                CLSCTX_ALL,
+            )
+            .ok()?;
+            let monitors = wallpaper_monitors(&w);
+            if let Some(id) = screen_id(&monitors, 0) {
+                let idw = wide(&id);
+                if let Ok(raw) = w.GetWallpaper(PCWSTR(idw.as_ptr())) {
+                    let text = take_wide(raw);
+                    let text = text.trim();
+                    if !text.is_empty() {
+                        return Some(PathBuf::from(text));
+                    }
+                }
+            }
+            let raw = w.GetWallpaper(PCWSTR::null()).ok()?;
+            let text = take_wide(raw);
+            let text = text.trim();
+            (!text.is_empty()).then(|| PathBuf::from(text))
+        })();
+        if init.is_ok() {
+            CoUninitialize();
+        }
+        result
+    }
+}
+
 /// The Windows monitor path for screen `index` (0 is the main screen), matched
 /// by its rectangle. When Windows lists the screens in another order, the same
 /// place in its list is the fallback.
@@ -256,11 +347,48 @@ fn position(style: WallpaperStyle) -> DESKTOP_WALLPAPER_POSITION {
     })
 }
 
+/// What a screen shows: a picture file or a solid color.
+enum Shown {
+    Picture(PathBuf),
+    Solid((u8, u8, u8)),
+}
+
+/// The picture file or solid color one screen's setting shows.
+fn shown_source(
+    mode: WallpaperMode,
+    picture: &str,
+    preset: &str,
+    color: &str,
+) -> Result<Shown, String> {
+    let solid = || -> Result<Shown, String> {
+        crate::config::parse_color(color)
+            .map(Shown::Solid)
+            .ok_or_else(|| format!("could not make a solid color image for {color}"))
+    };
+    match mode {
+        WallpaperMode::Solid => solid(),
+        WallpaperMode::Picture | WallpaperMode::Slideshow => {
+            let picture = picture.trim();
+            if !picture.is_empty() {
+                if !Path::new(picture).is_file() {
+                    return Err(format!("picture not found: {picture}"));
+                }
+                Ok(Shown::Picture(PathBuf::from(picture)))
+            } else if !preset.trim().is_empty() {
+                preset_path(preset.trim())
+                    .map(Shown::Picture)
+                    .ok_or_else(|| format!("no built-in wallpaper named {preset}"))
+            } else {
+                solid()
+            }
+        }
+    }
+}
+
 /// A BMP filled with one colour, as large as the screen it shows on. A
 /// full-size solid image fills the screen with every Windows style, and Windows
 /// keeps one style for the whole desktop.
-fn solid_image(color: &str, width: i32, height: i32) -> Option<PathBuf> {
-    let (r, g, b) = crate::config::parse_color(color)?;
+fn solid_image((r, g, b): (u8, u8, u8), width: i32, height: i32) -> Option<PathBuf> {
     let dir = crate::config::config_dir().join("wallpaper");
     std::fs::create_dir_all(&dir).ok()?;
     let width = width.max(1) as u32;
@@ -277,36 +405,24 @@ fn solid_image(color: &str, width: i32, height: i32) -> Option<PathBuf> {
     Some(path)
 }
 
-fn set_one(
+/// Put one screen's picture or solid color on the desktop.
+fn set_shown(
     w: &IDesktopWallpaper,
     monitor: Option<&str>,
-    mode: WallpaperMode,
-    picture: &str,
-    preset: &str,
-    color: &str,
+    shown: &Shown,
     rect: RECT,
 ) -> Result<(), String> {
-    let solid = |color: &str| -> Result<PathBuf, String> {
-        let width = (rect.right - rect.left).max(1);
-        let height = (rect.bottom - rect.top).max(1);
-        solid_image(color, width, height)
-            .ok_or_else(|| format!("could not make a solid color image for {color}"))
-    };
-    let path = match mode {
-        WallpaperMode::Solid => solid(color)?,
-        WallpaperMode::Picture | WallpaperMode::Slideshow => {
-            let picture = picture.trim();
-            if !picture.is_empty() {
-                if !Path::new(picture).is_file() {
-                    return Err(format!("picture not found: {picture}"));
-                }
-                PathBuf::from(picture)
-            } else if !preset.trim().is_empty() {
-                preset_path(preset.trim())
-                    .ok_or_else(|| format!("no built-in wallpaper named {preset}"))?
-            } else {
-                solid(color)?
-            }
+    let path = match shown {
+        Shown::Picture(path) => path.clone(),
+        Shown::Solid(rgb) => {
+            let width = (rect.right - rect.left).max(1);
+            let height = (rect.bottom - rect.top).max(1);
+            solid_image(*rgb, width, height).ok_or_else(|| {
+                format!(
+                    "could not make a solid color image for #{:02X}{:02X}{:02X}",
+                    rgb.0, rgb.1, rgb.2
+                )
+            })?
         }
     };
     let path = path.to_string_lossy().into_owned();
@@ -320,6 +436,51 @@ fn set_one(
         None => unsafe { w.SetWallpaper(PCWSTR::null(), PCWSTR(pw.as_ptr())) }
             .map_err(|e| e.to_string()),
     }
+}
+
+/// The hint the accent sampler gets for a shown source: the picture file, or
+/// the solid color itself.
+fn hint_of(shown: &Shown) -> (Option<PathBuf>, Option<(u8, u8, u8)>) {
+    match shown {
+        Shown::Picture(path) => (Some(path.clone()), None),
+        Shown::Solid(rgb) => (None, Some(*rgb)),
+    }
+}
+
+/// Put the shared setting, or a slideshow picture, on every screen. Returns
+/// the source of the main screen when it was applied, so the accent can be
+/// sampled from it.
+fn apply_screens(
+    w: &IDesktopWallpaper,
+    monitors: &[WinMonitor],
+    rects: &[RECT],
+    own: &[Option<&WallpaperMonitorCfg>],
+    cfg: &WallpaperCfg,
+    slide: Option<&Path>,
+) -> Option<Shown> {
+    let mut applied_main = None;
+    for (i, rect) in rects.iter().enumerate() {
+        let id = screen_id(monitors, i);
+        let rect = *rect;
+        let chosen = if let Some(m) = own[i] {
+            shown_source(m.mode, &m.picture, &m.preset, &m.color)
+        } else if let Some(file) = slide {
+            Ok(Shown::Picture(file.to_path_buf()))
+        } else {
+            shown_source(cfg.mode, &cfg.picture, &cfg.preset, &cfg.color)
+        };
+        match chosen {
+            Ok(shown) => {
+                if let Err(e) = set_shown(w, id.as_deref(), &shown, rect) {
+                    crate::warn!("wallpaper: screen {i}: {e}");
+                } else if i == 0 {
+                    applied_main = Some(shown);
+                }
+            }
+            Err(e) => crate::warn!("wallpaper: screen {i}: {e}"),
+        }
+    }
+    applied_main
 }
 
 /// The place of one screen on the composite desktop image.
@@ -827,6 +988,7 @@ fn apply_span_path(path: &Path) {
         }
     };
     apply_span_file(&w, path);
+    crate::wallpaper_applied(Some(path.to_path_buf()), None);
 }
 
 /// Put the configured wallpaper on every screen. Screens with their own entry
@@ -893,75 +1055,36 @@ fn apply(cfg: &WallpaperCfg, files: &[Slide], index: usize) {
             if style == WallpaperStyle::Span {
                 // No screen has its own setting: one picture covers them all.
                 let rect = rects[0];
-                let result = if let Some((_, file)) = &slide {
-                    set_one(
-                        &w,
-                        None,
-                        WallpaperMode::Picture,
-                        &file.to_string_lossy(),
-                        "",
-                        &cfg.color,
-                        rect,
-                    )
+                let shown = if let Some((_, file)) = &slide {
+                    Ok(Shown::Picture(file.clone()))
                 } else {
-                    set_one(
-                        &w,
-                        None,
-                        cfg.mode,
-                        &cfg.picture,
-                        &cfg.preset,
-                        &cfg.color,
-                        rect,
-                    )
+                    shown_source(cfg.mode, &cfg.picture, &cfg.preset, &cfg.color)
                 };
-                if let Err(e) = result {
-                    crate::warn!("wallpaper: span: {e}");
+                match shown {
+                    Ok(shown) => {
+                        if let Err(e) = set_shown(&w, None, &shown, rect) {
+                            crate::warn!("wallpaper: span: {e}");
+                        } else {
+                            let (picture, color) = hint_of(&shown);
+                            crate::wallpaper_applied(picture, color);
+                        }
+                    }
+                    Err(e) => crate::warn!("wallpaper: span: {e}"),
                 }
                 return;
             }
-            for (i, rect) in rects.iter().enumerate() {
-                let id = screen_id(&monitors, i);
-                let rect = *rect;
-                let result = if let Some(m) = own[i] {
-                    set_one(
-                        &w,
-                        id.as_deref(),
-                        m.mode,
-                        &m.picture,
-                        &m.preset,
-                        &m.color,
-                        rect,
-                    )
-                } else if let Some((_, file)) = &slide {
-                    set_one(
-                        &w,
-                        id.as_deref(),
-                        WallpaperMode::Picture,
-                        &file.to_string_lossy(),
-                        "",
-                        &cfg.color,
-                        rect,
-                    )
-                } else {
-                    set_one(
-                        &w,
-                        id.as_deref(),
-                        cfg.mode,
-                        &cfg.picture,
-                        &cfg.preset,
-                        &cfg.color,
-                        rect,
-                    )
-                };
-                if let Err(e) = result {
-                    crate::warn!("wallpaper: screen {i}: {e}");
-                }
+            if let Some(shown) = apply_screens(&w, &monitors, &rects, &own, cfg, slide_path) {
+                let (picture, color) = hint_of(&shown);
+                crate::wallpaper_applied(picture, color);
             }
             return;
         }
     }
     match composite_wallpaper(cfg, &own, &rects, slide_path) {
-        CompositeOutcome::Ready(path) => apply_span_file(&w, &path),
+        CompositeOutcome::Ready(path) => {
+            apply_span_file(&w, &path);
+            crate::wallpaper_applied(Some(path), None);
+        }
         CompositeOutcome::Building => {}
         CompositeOutcome::Failed => {
             // The composite could not be made: use the shared image on every
@@ -971,33 +1094,9 @@ fn apply(cfg: &WallpaperCfg, files: &[Slide], index: usize) {
                 other => other,
             };
             let _ = unsafe { w.SetPosition(position(style)) };
-            for (i, rect) in rects.iter().enumerate() {
-                let id = screen_id(&monitors, i);
-                let rect = *rect;
-                let result = if let Some((_, file)) = &slide {
-                    set_one(
-                        &w,
-                        id.as_deref(),
-                        WallpaperMode::Picture,
-                        &file.to_string_lossy(),
-                        "",
-                        &cfg.color,
-                        rect,
-                    )
-                } else {
-                    set_one(
-                        &w,
-                        id.as_deref(),
-                        cfg.mode,
-                        &cfg.picture,
-                        &cfg.preset,
-                        &cfg.color,
-                        rect,
-                    )
-                };
-                if let Err(e) = result {
-                    crate::warn!("wallpaper: screen {i}: {e}");
-                }
+            if let Some(shown) = apply_screens(&w, &monitors, &rects, &own, cfg, slide_path) {
+                let (picture, color) = hint_of(&shown);
+                crate::wallpaper_applied(picture, color);
             }
         }
     }
@@ -2166,14 +2265,14 @@ mod tests {
 
     #[test]
     fn a_solid_image_is_written_once_and_has_the_right_size() {
-        let path = solid_image("#FF8000", 64, 32).unwrap();
+        let path = solid_image((0xFF, 0x80, 0x00), 64, 32).unwrap();
         let bytes = std::fs::read(&path).unwrap();
         // BITMAPFILEHEADER: "BM", then the width and height in the info header.
         assert_eq!(&bytes[0..2], b"BM");
         let width = i32::from_le_bytes(bytes[18..22].try_into().unwrap());
         let height = i32::from_le_bytes(bytes[22..26].try_into().unwrap());
         assert_eq!((width, height), (64, 32));
-        let again = solid_image("#FF8000", 64, 32).unwrap();
+        let again = solid_image((0xFF, 0x80, 0x00), 64, 32).unwrap();
         assert_eq!(path, again);
         let _ = std::fs::remove_file(path);
     }

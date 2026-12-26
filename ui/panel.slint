@@ -403,7 +403,7 @@ component ClockModule inherits Rectangle {
         width: 6px;
         height: 6px;
         border-radius: 3px;
-        background: #3daee9;
+        background: PanelTheme.accent;
     }
     if ClockState.holiday-mark : Rectangle {
         x: parent.width - 8px;
@@ -457,7 +457,7 @@ component TaskButton inherits Rectangle {
         ? (root.data.active
             ? root.base.darker(0.12)
             : (ta.has-hover ? root.base.brighter(0.08) : root.base))
-        : (ta.has-hover ? #ffffff28 : (root.idx == TasksState.drag-from ? #ffffff20 : (root.data.active ? #ffffff1c : transparent)));
+        : (ta.has-hover ? PanelTheme.hover : (root.idx == TasksState.drag-from ? #ffffff20 : (root.data.active ? PanelTheme.task-active : transparent)));
     animate background { duration: root.boxed ? 0ms : 120ms; }
 
     // Two-pixel edges: a pressed button sinks deeper than a raised one, and
@@ -483,7 +483,7 @@ component TaskButton inherits Rectangle {
         width: parent.width - 20px;
         height: 3px;
         border-radius: 1.5px;
-        background: #3daee9;
+        background: PanelTheme.accent;
     }
     if root.data.active && root.vertical && !root.boxed : Rectangle {
         x: 0px;
@@ -491,7 +491,7 @@ component TaskButton inherits Rectangle {
         width: 3px;
         height: parent.height - 16px;
         border-radius: 1.5px;
-        background: #3daee9;
+        background: PanelTheme.accent;
     }
 
     // Running but not focused: a short line, so it is clear the app is open.
@@ -501,7 +501,7 @@ component TaskButton inherits Rectangle {
         x: (parent.width - self.width) / 2;
         y: parent.height - 3px;
         border-radius: 1.5px;
-        background: #3daee9a0;
+        background: PanelTheme.accent.transparentize(0.37);
     }
     if root.data.running && !root.data.active && root.vertical && !root.boxed : Rectangle {
         width: 3px;
@@ -509,7 +509,7 @@ component TaskButton inherits Rectangle {
         x: 0px;
         y: (parent.height - self.height) / 2;
         border-radius: 1.5px;
-        background: #3daee9a0;
+        background: PanelTheme.accent.transparentize(0.37);
     }
 
     Image {
@@ -656,7 +656,7 @@ component TasksModule inherits Rectangle {
         width: root.vertical ? root.width : 3px;
         height: root.vertical ? 3px : root.height;
         border-radius: 2px;
-        background: #3daee9;
+        background: PanelTheme.accent;
     }
 
     // The list is full: this opens the buttons that did not fit. The host keeps
@@ -667,7 +667,7 @@ component TasksModule inherits Rectangle {
         width: 26px;
         height: 26px;
         border-radius: 4px;
-        background: more-ta.has-hover ? #ffffff28 : transparent;
+        background: more-ta.has-hover ? PanelTheme.hover : transparent;
 
         // Two chevrons, so this is not taken for the tray chevron that sits
         // next to it on a side bar.
@@ -735,7 +735,7 @@ component TasksModule inherits Rectangle {
         width: 26px;
         height: 26px;
         border-radius: 4px;
-        background: quick-more-ta.has-hover ? #ffffff28 : transparent;
+        background: quick-more-ta.has-hover ? PanelTheme.hover : transparent;
 
         if !root.vertical : Path {
             x: 3px;
@@ -826,7 +826,7 @@ component LauncherModule inherits Rectangle {
         width: 100%;
         height: 100%;
         border-radius: 6px;
-        background: grid-ta.has-hover ? #ffffff28 : (LauncherState.open ? #ffffff1c : transparent);
+        background: grid-ta.has-hover ? PanelTheme.hover : (LauncherState.open ? PanelTheme.launcher-active : transparent);
     }
 
     // The button. With a word it fills its slot, which Rust sizes to the word.
@@ -840,7 +840,7 @@ component LauncherModule inherits Rectangle {
             ? (root.pressed
                 ? root.base.darker(0.10)
                 : (grid-ta.has-hover ? root.base.brighter(0.08) : root.base))
-            : (root.with-label ? transparent : (grid-ta.has-hover ? #ffffff28 : (LauncherState.open ? #ffffff1c : transparent)));
+            : (root.with-label ? transparent : (grid-ta.has-hover ? PanelTheme.hover : (LauncherState.open ? PanelTheme.launcher-active : transparent)));
 
         // A raised edge: light on the top and left, dark on the bottom and
         // right, 2 px, square, as that taskbar drew its Start button.
@@ -851,10 +851,10 @@ component LauncherModule inherits Rectangle {
             height: parent.height;
 
             // Pressed: the light and dark edges swap, so the button sinks in.
-            Rectangle { x: 0px; y: 0px; width: parent.width; height: 2px; background: root.pressed ? #404040 : #ffffff; }
-            Rectangle { x: 0px; y: 0px; width: 2px; height: parent.height; background: root.pressed ? #404040 : #ffffff; }
-            Rectangle { x: 0px; y: parent.height - 2px; width: parent.width; height: 2px; background: root.pressed ? #ffffff : #404040; }
-            Rectangle { x: parent.width - 2px; y: 0px; width: 2px; height: parent.height; background: root.pressed ? #ffffff : #404040; }
+            Rectangle { x: 0px; y: 0px; width: parent.width; height: 2px; background: root.pressed ? #404040 : PanelTheme.launcher-mark; }
+            Rectangle { x: 0px; y: 0px; width: 2px; height: parent.height; background: root.pressed ? #404040 : PanelTheme.launcher-mark; }
+            Rectangle { x: 0px; y: parent.height - 2px; width: parent.width; height: 2px; background: root.pressed ? PanelTheme.launcher-mark : #404040; }
+            Rectangle { x: parent.width - 2px; y: 0px; width: 2px; height: parent.height; background: root.pressed ? PanelTheme.launcher-mark : #404040; }
         }
 
         // Nine white dots. A solid dark ring around each one keeps it visible
@@ -1066,7 +1066,7 @@ component TrayButton inherits Rectangle {
     width: 26px;
     height: 26px;
     border-radius: 4px;
-    background: tb-ta.has-hover ? #ffffff28 : transparent;
+    background: tb-ta.has-hover ? PanelTheme.hover : transparent;
 
     Image {
         source: root.item.icon;
@@ -1107,7 +1107,7 @@ component TrayModule inherits Rectangle {
         width: 26px;
         height: 26px;
         border-radius: 4px;
-        background: TrayState.over_more ? #3daee9aa : (more-ta.has-hover ? #ffffff28 : transparent);
+        background: TrayState.over_more ? PanelTheme.accent.transparentize(0.33) : (more-ta.has-hover ? PanelTheme.hover : transparent);
 
         // Away from the bar: up on a bottom bar, down on a top bar.
         if !root.vertical : Path {
@@ -1188,7 +1188,7 @@ component SystemModule inherits Rectangle {
         width: 24px;
         height: 24px;
         border-radius: 6px;
-        background: bell-ta.has-hover ? #ffffff28 : transparent;
+        background: bell-ta.has-hover ? PanelTheme.hover : transparent;
 
         for edge in 4 : Text {
             x: Math.mod(edge, 2) == 0 ? -1px : 1px;
@@ -1223,7 +1223,7 @@ component SystemModule inherits Rectangle {
         width: 24px;
         height: 24px;
         border-radius: 6px;
-        background: gear-ta.has-hover ? #ffffff28 : (SystemState.open ? #ffffff1c : transparent);
+        background: gear-ta.has-hover ? PanelTheme.hover : (SystemState.open ? PanelTheme.hover-soft : transparent);
 
         // Text has no drop shadow, so four dark copies make the outline that
         // keeps the gear visible on a light bar.
@@ -1290,7 +1290,7 @@ component DesktopsModule inherits Rectangle {
         width: 26px;
         height: 26px;
         border-radius: 5px;
-        background: dk-prev.has-hover ? #ffffff28 : transparent;
+        background: dk-prev.has-hover ? PanelTheme.hover : transparent;
         Text {
             width: 100%;
             height: 100%;
@@ -1330,7 +1330,7 @@ component DesktopsModule inherits Rectangle {
         width: 26px;
         height: 26px;
         border-radius: 5px;
-        background: dk-next.has-hover ? #ffffff28 : transparent;
+        background: dk-next.has-hover ? PanelTheme.hover : transparent;
         Text {
             width: 100%;
             height: 100%;
@@ -1359,7 +1359,7 @@ component DesktopsModule inherits Rectangle {
         width: root.v-btn;
         height: root.v-btn;
         border-radius: 5px;
-        background: dkv-prev.has-hover ? #ffffff28 : transparent;
+        background: dkv-prev.has-hover ? PanelTheme.hover : transparent;
         Text {
             width: 100%;
             height: 100%;
@@ -1400,7 +1400,7 @@ component DesktopsModule inherits Rectangle {
         width: root.v-btn;
         height: root.v-btn;
         border-radius: 5px;
-        background: dkv-next.has-hover ? #ffffff28 : transparent;
+        background: dkv-next.has-hover ? PanelTheme.hover : transparent;
         Text {
             width: 100%;
             height: 100%;
@@ -1835,7 +1835,7 @@ component MediaModule inherits Rectangle {
         height: root.key;
         border-radius: 4px;
         opacity: MediaState.can-prev ? 1 : 0.35;
-        background: (prev-key.has-hover && MediaState.can-prev) ? #ffffff28 : transparent;
+        background: (prev-key.has-hover && MediaState.can-prev) ? PanelTheme.hover : transparent;
 
         MediaGlyph {
             width: parent.width;
@@ -1863,7 +1863,7 @@ component MediaModule inherits Rectangle {
         height: root.key;
         border-radius: 4px;
         opacity: MediaState.can-toggle ? 1 : 0.35;
-        background: (play-key.has-hover && MediaState.can-toggle) ? #ffffff28 : transparent;
+        background: (play-key.has-hover && MediaState.can-toggle) ? PanelTheme.hover : transparent;
 
         MediaGlyph {
             width: parent.width;
@@ -1891,7 +1891,7 @@ component MediaModule inherits Rectangle {
         height: root.key;
         border-radius: 4px;
         opacity: MediaState.can-next ? 1 : 0.35;
-        background: (next-key.has-hover && MediaState.can-next) ? #ffffff28 : transparent;
+        background: (next-key.has-hover && MediaState.can-next) ? PanelTheme.hover : transparent;
 
         MediaGlyph {
             width: parent.width;
@@ -2154,7 +2154,7 @@ component MonitorGraph inherits Rectangle {
 component MonitorModule inherits Rectangle {
     in property <bool> vertical;
     border-radius: 6px;
-    background: mon-ta.has-hover ? #ffffff1c : (MonitorState.open ? #ffffff14 : transparent);
+    background: mon-ta.has-hover ? PanelTheme.hover-soft : (MonitorState.open ? #ffffff14 : transparent);
     property <bool> compact: !root.vertical && root.height < 36px;
     property <bool> stacked: !root.vertical && root.height >= 36px;
     property <bool> graphs: !root.vertical && root.height >= 60px;
@@ -2565,7 +2565,7 @@ export component MonitorPopup inherits Window {
                 width: parent.width * Math.max(0.0, Math.min(1.0, row.fraction));
                 height: parent.height;
                 border-radius: 1px;
-                background: #3daee9;
+                background: PopupTheme.accent;
             }
         }
     }
@@ -2628,7 +2628,7 @@ export component MonitorPopup inherits Window {
                 width: parent.width * Math.max(0.0, Math.min(1.0, cpu.fraction));
                 height: parent.height;
                 border-radius: 1px;
-                background: #3daee9;
+                background: PopupTheme.accent;
             }
         }
     }
@@ -2841,7 +2841,7 @@ export component TasksPopup inherits Window {
             width: 2px;
             height: 10px;
             border-radius: 1px;
-            background: #3daee9;
+            background: PopupTheme.accent;
         }
 
         Image {
@@ -3281,7 +3281,7 @@ component PlaylistControl inherits Rectangle {
         width: parent.width;
         height: parent.height;
         icon: root.icon;
-        ink: root.lit ? #3daee9 : PopupTheme.text;
+        ink: root.lit ? PopupTheme.accent : PopupTheme.text;
     }
     control-ta := TouchArea {
         clicked => { root.clicked(); }
@@ -3507,7 +3507,7 @@ export component PlaylistWindow inherits Window {
             width: parent.width * parent.frac;
             height: 4px;
             border-radius: 2px;
-            background: #3daee9;
+            background: PopupTheme.accent;
         }
         if root.has-track : Rectangle {
             x: Math.max(0px, Math.min(parent.width - 10px, parent.width * parent.frac - 5px));
@@ -3628,7 +3628,7 @@ export component PlaylistWindow inherits Window {
                 width: 2px;
                 height: 12px;
                 border-radius: 1px;
-                background: #3daee9;
+                background: PopupTheme.accent;
             }
             Text {
                 x: track.header ? 6px : 20px;
@@ -4011,14 +4011,14 @@ export component CalendarWindow inherits Window {
             width: parent.width - 4px;
             height: parent.height - 4px;
             border-radius: 4px;
-            background: day.selected ? #3daee9 : (day-ta.has-hover ? PopupTheme.hover : transparent);
+            background: day.selected ? PopupTheme.accent : (day-ta.has-hover ? PopupTheme.hover : transparent);
         }
         Text {
             y: 2px;
             width: 100%;
             height: 20px;
             text: day.day;
-            color: day.selected ? #ffffff : (day.holiday ? PopupTheme.holiday : PopupTheme.text);
+            color: day.selected ? PopupTheme.accent-ink : (day.holiday ? PopupTheme.holiday : PopupTheme.text);
             opacity: day.in-month ? 1.0 : 0.35;
             font-size: 12px;
             font-weight: day.today ? 700 : 400;
@@ -4032,7 +4032,7 @@ export component CalendarWindow inherits Window {
             width: 5px;
             height: 5px;
             border-radius: 2.5px;
-            background: day.selected ? #ffffff : #3daee9;
+            background: day.selected ? PopupTheme.accent-ink : PopupTheme.accent;
         }
         if day.holiday : Rectangle {
             x: parent.width / 2 - 7px + (day.reminder ? 7px : 0px);
@@ -4048,7 +4048,7 @@ export component CalendarWindow inherits Window {
             width: parent.width - 8px;
             height: 2px;
             border-radius: 1px;
-            background: day.selected ? #ffffff : #3daee9;
+            background: day.selected ? PopupTheme.accent-ink : PopupTheme.accent;
         }
         day-ta := TouchArea { clicked => { root.pick(i); } }
     }
@@ -4209,12 +4209,12 @@ export component CalendarWindow inherits Window {
             width: 45px;
             height: 18px;
             border-radius: 3px;
-            background: !root.alarm-once ? #3daee9 : transparent;
+            background: !root.alarm-once ? PopupTheme.accent : transparent;
             Text {
                 width: 100%;
                 height: 100%;
                 text: "Daily";
-                color: !root.alarm-once ? #ffffff : PopupTheme.dim;
+                color: !root.alarm-once ? PopupTheme.accent-ink : PopupTheme.dim;
                 font-size: 10px;
                 horizontal-alignment: center;
                 vertical-alignment: center;
@@ -4227,12 +4227,12 @@ export component CalendarWindow inherits Window {
             width: 45px;
             height: 18px;
             border-radius: 3px;
-            background: root.alarm-once ? #3daee9 : transparent;
+            background: root.alarm-once ? PopupTheme.accent : transparent;
             Text {
                 width: 100%;
                 height: 100%;
                 text: "Once";
-                color: root.alarm-once ? #ffffff : PopupTheme.dim;
+                color: root.alarm-once ? PopupTheme.accent-ink : PopupTheme.dim;
                 font-size: 10px;
                 horizontal-alignment: center;
                 vertical-alignment: center;
@@ -4437,12 +4437,12 @@ export component CalendarWindow inherits Window {
                 width: hour-menu.cw - 2px;
                 height: 26px;
                 border-radius: 4px;
-                background: (root.clock-24h ? root.alarm-hour == i : root.hour12 == i + 1) ? #3daee9 : (ho-ta.has-hover ? PopupTheme.hover : transparent);
+                background: (root.clock-24h ? root.alarm-hour == i : root.hour12 == i + 1) ? PopupTheme.accent : (ho-ta.has-hover ? PopupTheme.hover : transparent);
                 Text {
                     width: 100%;
                     height: 100%;
                     text: option;
-                    color: (root.clock-24h ? root.alarm-hour == i : root.hour12 == i + 1) ? #ffffff : PopupTheme.text;
+                    color: (root.clock-24h ? root.alarm-hour == i : root.hour12 == i + 1) ? PopupTheme.accent-ink : PopupTheme.text;
                     font-size: 12px;
                     horizontal-alignment: center;
                     vertical-alignment: center;
@@ -4487,12 +4487,12 @@ export component CalendarWindow inherits Window {
                 width: minute-menu.cw - 2px;
                 height: 26px;
                 border-radius: 4px;
-                background: root.alarm-minute == i ? #3daee9 : (mo-ta.has-hover ? PopupTheme.hover : transparent);
+                background: root.alarm-minute == i ? PopupTheme.accent : (mo-ta.has-hover ? PopupTheme.hover : transparent);
                 Text {
                     width: 100%;
                     height: 100%;
                     text: option;
-                    color: root.alarm-minute == i ? #ffffff : PopupTheme.text;
+                    color: root.alarm-minute == i ? PopupTheme.accent-ink : PopupTheme.text;
                     font-size: 12px;
                     horizontal-alignment: center;
                     vertical-alignment: center;
@@ -4526,12 +4526,12 @@ export component CalendarWindow inherits Window {
                 spacing: 4px;
                 for option[i] in ["AM", "PM"] : Rectangle {
                     border-radius: 4px;
-                    background: (root.alarm-hour < 12 ? 0 : 1) == i ? #3daee9 : (ap-ta.has-hover ? PopupTheme.hover : transparent);
+                    background: (root.alarm-hour < 12 ? 0 : 1) == i ? PopupTheme.accent : (ap-ta.has-hover ? PopupTheme.hover : transparent);
                     Text {
                         width: 100%;
                         height: 100%;
                         text: option;
-                        color: (root.alarm-hour < 12 ? 0 : 1) == i ? #ffffff : PopupTheme.text;
+                        color: (root.alarm-hour < 12 ? 0 : 1) == i ? PopupTheme.accent-ink : PopupTheme.text;
                         font-size: 12px;
                         horizontal-alignment: center;
                         vertical-alignment: center;
@@ -4860,7 +4860,7 @@ component ShowDesktopModule inherits Rectangle {
     property <length> ox: (root.width - root.size) / 2;
     property <length> oy: (root.height - root.size) / 2;
 
-    background: sd-ta.has-hover ? #ffffff28 : transparent;
+    background: sd-ta.has-hover ? PanelTheme.hover : transparent;
 
     // A pixel with no alpha lets the mouse through on a layered window. This
     // keeps the cell clickable on a clear bar, and draws nothing to the eye.
@@ -5701,7 +5701,7 @@ export component PanelWindow inherits Window {
                     width: 8px;
                     height: 8px;
                     border-radius: 4px;
-                    background: #3daee9;
+                    background: PanelTheme.accent;
                 }
                 if root.island-peek == 7 : Rectangle {
                     x: 12px;

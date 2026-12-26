@@ -79,6 +79,7 @@ const TIMER_UPDATE: usize = 44;
 /// Checks for a downloaded update that waits for a restart.
 const TIMER_UPDATE_POLL: usize = 45;
 const TIMER_ALERT: usize = 46;
+const TIMER_QUEUE_DRAW: usize = 47;
 const TIMER_CALENDAR: usize = 35;
 const TIMER_NOTES: usize = 40;
 const TIMER_STOPWATCH: usize = 41;
@@ -893,10 +894,15 @@ pub fn init() {
     let values = ui.global::<SettingsState>();
     values.on_step(|key, delta| step_option(&key, delta));
     values.on_choose(|key, value| choose_option(&key, value));
+    values.on_switch_windows_mode(switch_windows_mode);
     values.on_launcher_grid_change(|kind, x, y, w, h| launcher_grid_change(&kind, x, y, w, h));
     values.on_launcher_grid_add(|kind, x, y| launcher_grid_add(&kind, x, y));
     values.on_launcher_grid_remove(|kind| launcher_grid_remove(&kind));
     values.on_launcher_grid_reset(launcher_grid_reset);
+    values.on_save_launcher_panel(|name| launcher_panel_save(&name));
+    values.on_remove_launcher_panel(launcher_panel_remove);
+    values.on_use_launcher_panel(launcher_panel_use);
+    values.on_save_launcher_panel_over(launcher_panel_save_over);
     values.on_pick_color(|key| pick_color(&key));
     values.on_restore(restore_defaults);
     values.on_rename(|name| rename_bar(&name));
@@ -940,6 +946,7 @@ pub fn init() {
     values.on_load_layout(layout_load);
     values.on_remove_layout(layout_file_remove);
     values.on_load_builtin(layout_builtin);
+    values.on_set_layout_mode(layout_mode);
     values.on_set_weather_city(|text| weather_city(&text));
     values.on_set_pet_name(|text| pet_name(&text));
     values.on_set_desktops_names(|text| desktops_names(&text));
@@ -1514,6 +1521,17 @@ pub fn init() {
 /// black or white when the chosen one is too close to the background, so the
 /// menus and the settings window never become unreadable.
 pub fn refresh_theme() {
+    apply_popup_theme(false);
+}
+
+/// Update only the accent color on the bar's menus and windows. A new accent
+/// does not change the backgrounds, text, holiday tint, font or transparency,
+/// so those are left alone and the window is not dirtied for them.
+pub fn refresh_accent_theme() {
+    apply_popup_theme(true);
+}
+
+fn apply_popup_theme(accent_only: bool) {
     let cfg = crate::current_config();
     let (r, g, b) = crate::config::parse_color(&cfg.panel.background).unwrap_or((0x25, 0x2A, 0x30));
     let chosen = crate::config::parse_color(&cfg.panel.text_color).unwrap_or((255, 255, 255));
@@ -1525,6 +1543,11 @@ pub fn refresh_theme() {
     let faint = slint::Color::from_argb_u8(0x20, tr, tg, tb);
     let (hr, hg, hb) = crate::config::holiday_color(r, g, b);
     let holiday = slint::Color::from_rgb_u8(hr, hg, hb);
+    // The Windows accent color, and dark or white for words on it.
+    let (ar, ag, ab) = crate::theme::accent_rgb();
+    let accent = slint::Color::from_rgb_u8(ar, ag, ab);
+    let (ir, ig, ib) = crate::config::readable_text((ar, ag, ab), (255, 255, 255));
+    let accent_ink = slint::Color::from_rgb_u8(ir, ig, ib);
     let font: slint::SharedString = cfg.panel.font.clone().into();
     // A menu is as see-through as the bar, but not so faint that its words
     // are hard to read. A clear bar has no colour of its own, so its menus
@@ -1543,14 +1566,37 @@ pub fn refresh_theme() {
     macro_rules! apply {
         ($ui:expr, $hwnd:expr) => {{
             let t = $ui.global::<PopupTheme>();
-            t.set_background(background);
-            t.set_text(text);
-            t.set_holiday(holiday);
-            t.set_hover(hover);
-            t.set_dim(dim);
-            t.set_faint(faint);
-            t.set_font(font.clone());
-            set_popup_alpha($hwnd, alpha);
+            if t.get_accent() != accent {
+                t.set_accent(accent);
+            }
+            if t.get_accent_ink() != accent_ink {
+                t.set_accent_ink(accent_ink);
+            }
+            if !accent_only {
+                if t.get_background() != background {
+                    t.set_background(background);
+                }
+                if t.get_text() != text {
+                    t.set_text(text);
+                }
+                if t.get_holiday() != holiday {
+                    t.set_holiday(holiday);
+                }
+                if t.get_hover() != hover {
+                    t.set_hover(hover);
+                }
+                if t.get_dim() != dim {
+                    t.set_dim(dim);
+                }
+                if t.get_faint() != faint {
+                    t.set_faint(faint);
+                }
+                if t.get_font() != font {
+                    t.set_font(font.clone());
+                }
+                // Only a config or theme refresh changes the alpha.
+                set_popup_alpha($hwnd, alpha);
+            }
         }};
     }
     if let Some(p) = current() {
@@ -1664,8 +1710,8 @@ fn create_settings_window() -> Result<HWND, String> {
 }
 
 /// The bar's gear glyph, drawn as a window icon: an `HICON` of `px` x `px`.
-/// GDI draws the glyph in blue on black; each pixel's brightness becomes its
-/// alpha, so the icon has clean edges and no background.
+/// GDI draws the glyph in the accent color on black; each pixel's brightness
+/// becomes its alpha, so the icon has clean edges and no background.
 fn gear_icon(px: i32) -> Option<HICON> {
     if px <= 0 {
         return None;
@@ -1700,8 +1746,12 @@ fn gear_icon(px: i32) -> Option<HICON> {
 
         let old = SelectObject(mem, dib);
         SetBkMode(mem, windows::Win32::Graphics::Gdi::TRANSPARENT);
-        // A COLORREF is 0x00BBGGRR: the bar's accent blue, #3DAEE9.
-        SetTextColor(mem, COLORREF(0x00E9AE3D));
+        // A COLORREF is 0x00BBGGRR: the Windows accent color.
+        let (ar, ag, ab) = crate::theme::accent_rgb();
+        SetTextColor(
+            mem,
+            COLORREF(((ab as u32) << 16) | ((ag as u32) << 8) | ar as u32),
+        );
         let font = CreateFontW(
             -(px * 9 / 10),
             0,
@@ -1955,6 +2005,9 @@ fn push_values() {
         Mode::Island => 2,
     });
     g.set_autohide(p.autohide);
+    g.set_accent_tasks(p.accent_tasks);
+    g.set_accent_launcher(p.accent_launcher);
+    g.set_accent_hover(p.accent_hover);
     // The screens, and the one this bar sits on. The list counts from 0, the
     // config file from 1.
     let screens = crate::monitor_count().max(1);
@@ -1997,16 +2050,27 @@ fn push_values() {
     // The Windows key choice is the program's own too.
     g.set_windows_key(all.keys.windows_key);
     g.set_update_auto(all.update.automatic);
+    g.set_follow_windows(all.theme.follow_windows);
+    g.set_windows_mode(if crate::theme::system_light() { 1 } else { 0 });
+    g.set_accent_source(crate::config::accent_source_index(
+        all.theme.accent_source(),
+    ));
+    let (ar, ag, ab) = crate::theme::accent_rgb();
+    g.set_accent_color(slint::Color::from_rgb_u8(ar, ag, ab));
     g.set_titlebar_enabled(all.titlebar.enabled);
     g.set_titlebar_skin(all.titlebar.skin.code());
-    // The built-in skins, in the same order as TitleBarSkin::ALL. The Custom
-    // skin has its own choice beside the saved title bars.
-    g.set_titlebar_skins(strings(
-        crate::config::TitleBarSkin::ALL
-            .iter()
-            .filter(|s| **s != crate::config::TitleBarSkin::Custom)
-            .map(|s| s.label().to_string()),
-    ));
+    // The built-in skins, in the order of TitleBarSkin::ALL. The Custom skin
+    // has its own choice beside the saved title bars; it comes after the last
+    // built-in skin, so each choice sends its skin code, not its place.
+    let builtin_skins: Vec<&crate::config::TitleBarSkin> = crate::config::TitleBarSkin::ALL
+        .iter()
+        .filter(|s| **s != crate::config::TitleBarSkin::Custom)
+        .collect();
+    g.set_titlebar_skins(strings(builtin_skins.iter().map(|s| s.label().to_string())));
+    g.set_titlebar_skin_codes(ModelRc::new(slint::VecModel::from(
+        builtin_skins.iter().map(|s| s.code()).collect::<Vec<i32>>(),
+    )));
+    g.set_titlebar_custom_code(crate::config::TitleBarSkin::Custom.code());
     g.set_titlebar_setups(strings(crate::config::titlebar_setup_names().into_iter()));
     g.set_current_titlebar(crate::config::current_titlebar().unwrap_or_default().into());
     g.set_titlebar_blacklist("".into());
@@ -2079,6 +2143,10 @@ fn push_values() {
     g.set_titlebar_button_gap(custom.button_gap.clamp(0, 16));
     g.set_titlebar_hover(color(&custom.hover, (0x3D, 0x48, 0x52)));
     g.set_titlebar_pressed(color(&custom.pressed, (0x1B, 0x20, 0x26)));
+    g.set_titlebar_accent_border(custom.accent_border);
+    g.set_titlebar_accent_line(custom.accent_line);
+    g.set_titlebar_accent_title(custom.accent_title);
+    g.set_titlebar_accent_hover(custom.accent_hover);
     g.set_titlebar_double_click(all.titlebar.double_click.code());
     g.set_titlebar_fonts(strings(
         crate::config::TITLEBAR_FONTS.iter().map(|f| f.to_string()),
@@ -2090,11 +2158,16 @@ fn push_values() {
     ));
     // The layouts that can be loaded. The name typed in the box stays as it is.
     g.set_layout_names(strings(crate::config::layout_names().into_iter()));
-    g.set_builtin_layouts(strings(
-        crate::config::BUILTIN_LAYOUTS
-            .iter()
-            .map(|(name, _)| name.to_string()),
-    ));
+    // A star marks a layout that has a dark and a light half.
+    g.set_builtin_layouts(strings(crate::config::BUILTIN_LAYOUTS.iter().map(
+        |(name, _)| {
+            if crate::config::builtin_pair(name).is_some() {
+                format!("{name}*")
+            } else {
+                name.to_string()
+            }
+        },
+    )));
 
     // The sidebar: the bar's name, then one row per module in use. The label
     // says which bar the module is on, so two bars read apart.
@@ -2247,6 +2320,12 @@ fn push_values() {
     g.set_launcher_sections(ModelRc::new(slint::VecModel::from(sections)));
     g.set_launcher_palette(ModelRc::new(slint::VecModel::from(palette)));
     g.set_launcher_layout_custom(layout.custom);
+    g.set_launcher_panel_names(strings(crate::config::launcher_panel_names().into_iter()));
+    g.set_current_launcher_panel(
+        crate::config::current_launcher_panel()
+            .unwrap_or_default()
+            .into(),
+    );
     // The panel preset choices: Automatic first, then the built-in styles.
     let mut preset_options = vec!["Automatic".to_string()];
     preset_options.extend(
@@ -2335,6 +2414,24 @@ fn push_values() {
     // Layouts page names the layout in use and marks unsaved changes.
     g.set_current_layout(crate::config::current_layout().unwrap_or_default().into());
     g.set_layout_in_use(crate::config::current_layout_label().into());
+    // The Windows mode of the layout in use. A layout based on a pair can
+    // follow Windows; a layout with one look picks dark or light. Unchanged
+    // built-in layouts set their own mode, so the row shows only when the
+    // layout is saved, custom, or a built-in with changes.
+    let mut mode_options = vec!["Dark", "Light"];
+    if !all.theme.pair.is_empty() {
+        mode_options.push("Follow");
+    }
+    let layout_mode_index = if all.theme.follows_pair() {
+        2
+    } else if all.layout_windows_mode() == Some(true) {
+        1
+    } else {
+        0
+    };
+    g.set_layout_mode_options(strings(mode_options.into_iter().map(str::to_string)));
+    g.set_layout_mode(layout_mode_index);
+    g.set_layout_mode_row(crate::config::layout_customizing());
     g.set_tasks_text(if cfg.tasks.text == crate::config::TasksText::Running {
         0
     } else {
@@ -2371,6 +2468,84 @@ fn push_values() {
     // The bars read the file again, so a change shows at once. The watcher does
     // this too; this call makes sure our own saves are never missed.
     crate::request_reload();
+}
+
+/// Update the Windows mode controls of the settings window after Windows
+/// changed its light or dark mode.
+pub fn refresh_windows_mode_ui() {
+    let Some(s) = current_settings() else {
+        return;
+    };
+    let g = s.ui.global::<SettingsState>();
+    let cfg = crate::config::file_config();
+    let mode = if crate::theme::system_light() { 1 } else { 0 };
+    if g.get_follow_windows() == cfg.theme.follow_windows && g.get_windows_mode() == mode {
+        return;
+    }
+    g.set_follow_windows(cfg.theme.follow_windows);
+    g.set_windows_mode(mode);
+    if s.surface.visible() {
+        s.surface.queue_pump();
+    }
+}
+
+/// Update the accent controls of the settings window after the accent color
+/// changed: a new wallpaper color, or a layout switch.
+pub fn refresh_accent_ui() {
+    let Some(s) = current_settings() else {
+        return;
+    };
+    let g = s.ui.global::<SettingsState>();
+    let cfg = crate::config::file_config();
+    let source = crate::config::accent_source_index(cfg.theme.accent_source());
+    let (r, gr, b) = crate::theme::accent_rgb();
+    let color = slint::Color::from_rgb_u8(r, gr, b);
+    if g.get_accent_source() == source && g.get_accent_color() == color {
+        return;
+    }
+    g.set_accent_source(source);
+    g.set_accent_color(color);
+    if s.surface.visible() {
+        s.surface.queue_pump();
+    }
+}
+
+/// Switch Windows between its dark and light mode, like the Colors page of
+/// Windows Settings. A failed switch opens that page instead.
+fn switch_windows_mode(target: i32) {
+    let want_light = target > 0;
+    if want_light == crate::theme::system_light() && want_light == crate::theme::apps_light() {
+        refresh_windows_mode_ui();
+        return;
+    }
+    match crate::theme::switch_mode(want_light) {
+        Ok(()) => {
+            let cfg = crate::config::file_config();
+            let follow = cfg.theme.follow_windows;
+            let pair = cfg.theme.follows_pair();
+            crate::follow_windows_mode();
+            refresh_windows_mode_ui();
+            let mode = if want_light { "light" } else { "dark" };
+            let message = if follow && pair {
+                format!("Windows is now in {mode} mode. The layout switched with it.")
+            } else if pair {
+                format!(
+                    "Windows is now in {mode} mode. Turn on Follow Windows mode to switch the layout."
+                )
+            } else if follow {
+                format!("Windows is now in {mode} mode. Load a paired layout to see it switch.")
+            } else {
+                format!("Windows is now in {mode} mode.")
+            };
+            note(&message);
+        }
+        Err(e) => {
+            note(&format!(
+                "Could not switch the Windows mode: {e} Opening Colors settings."
+            ));
+            crate::theme::open_color_settings();
+        }
+    }
 }
 
 /// A short line in the sidebar: why a change did not happen, or where a bar
@@ -2876,6 +3051,9 @@ fn save_wallpaper(cfg: &WallpaperCfg) {
         note(&format!("Could not save the wallpaper: {e}"));
         return;
     }
+    // The wallpaper belongs to the program, not to a bar: the next reload
+    // needs no bar setup.
+    crate::mark_program_save();
     push_values();
 }
 
@@ -3772,6 +3950,12 @@ fn layout_load(index: i32) {
     match crate::config::load_layout(name) {
         Ok(clean) => {
             let copied = spread_layout();
+            // A layout with one look puts Windows in the mode it is for, the
+            // same as a built-in layout of that mode. A paired layout has no
+            // mode of its own and follows Windows.
+            if let Some(light) = crate::config::file_config().layout_windows_mode() {
+                apply_layout_windows_mode(&clean, light);
+            }
             let message = if copied > 0 {
                 format!("Loaded the layout \"{clean}\" on every screen.")
             } else {
@@ -3783,9 +3967,24 @@ fn layout_load(index: i32) {
     }
 }
 
+/// Put Windows in the mode a layout is for when it is not there yet: dark for
+/// a dark look, light for a light look. A paired layout has no mode of its own
+/// and follows Windows.
+fn apply_layout_windows_mode(name: &str, light: bool) {
+    if crate::theme::system_light() == light && crate::theme::apps_light() == light {
+        return;
+    }
+    if let Err(e) = crate::theme::switch_mode(light) {
+        crate::warn!("could not switch the Windows mode for layout {name}: {e}");
+    }
+}
+
 fn layout_builtin(index: i32) {
     match crate::config::load_builtin(index.max(0) as usize) {
         Ok(name) => {
+            if let Some(light) = crate::config::builtin_layout_mode(&name) {
+                apply_layout_windows_mode(&name, light);
+            }
             let copied = spread_layout();
             let message = if copied > 0 {
                 format!("Loaded \"{name}\" on every screen. Your pins and tray lists stayed.")
@@ -3796,6 +3995,34 @@ fn layout_builtin(index: i32) {
         }
         Err(e) => note(&format!("Could not load the layout: {e}")),
     }
+}
+
+/// Pick the Windows mode of the layout in use. Dark and Light set Windows to
+/// that mode when the layout is loaded. Follow Windows switches between the
+/// dark and light halves of the paired layout it is based on.
+fn layout_mode(index: i32) {
+    let cfg = crate::config::file_config();
+    let has_pair = !cfg.theme.pair.is_empty();
+    let mode = match index {
+        0 => "dark",
+        1 => "light",
+        2 if has_pair => "follow",
+        _ => return,
+    };
+    let path = config_path();
+    if let Err(e) = crate::config::set_layout_windows_mode(&path, mode) {
+        note(&format!("Could not save the Windows mode: {e}"));
+        return;
+    }
+    // Following Windows takes the half of the Windows mode set now. The layout
+    // stays marked as changed until it is saved.
+    if mode == "follow" && cfg.theme.follow_windows {
+        let (system_light, apps_light) = crate::theme::modes();
+        if let Err(e) = crate::config::set_pair_side(&path, system_light, apps_light) {
+            crate::warn!("settings: could not set the paired layout look: {e}");
+        }
+    }
+    push_values();
 }
 
 fn layout_file_remove(index: i32) {
@@ -4892,6 +5119,22 @@ fn choose_option(key: &str, value: i32) {
         write_titlebar_custom("icon_menu", if value == 0 { "false" } else { "true" });
         return;
     }
+    if key == "titlebar.accent_border" {
+        write_titlebar_custom("accent_border", if value == 0 { "false" } else { "true" });
+        return;
+    }
+    if key == "titlebar.accent_line" {
+        write_titlebar_custom("accent_line", if value == 0 { "false" } else { "true" });
+        return;
+    }
+    if key == "titlebar.accent_title" {
+        write_titlebar_custom("accent_title", if value == 0 { "false" } else { "true" });
+        return;
+    }
+    if key == "titlebar.accent_hover" {
+        write_titlebar_custom("accent_hover", if value == 0 { "false" } else { "true" });
+        return;
+    }
     if key == "titlebar.double_click" {
         let d = crate::config::TitleBarDoubleClick::from_choice(value);
         let path = config_path();
@@ -4947,6 +5190,41 @@ fn choose_option(key: &str, value: i32) {
             note(&format!("Could not save the update option: {e}"));
         }
         push_values();
+        return;
+    }
+    // The Windows mode option belongs to the program too.
+    if key == "theme.follow_windows" {
+        let on = value != 0;
+        let path = config_path();
+        let cfg = file_config();
+        if let Err(e) =
+            crate::config::set_theme(&path, on, &cfg.theme.pair, &cfg.theme.windows_mode)
+        {
+            note(&format!("Could not save the Windows mode option: {e}"));
+        }
+        push_values();
+        if on {
+            crate::follow_windows_mode();
+        }
+        return;
+    }
+    // The accent source belongs to the program too.
+    if key == "theme.accent_source" {
+        let started = std::time::Instant::now();
+        let word = crate::config::accent_source_word(value);
+        let path = config_path();
+        if let Err(e) =
+            crate::config::set_theme_value(&path, "accent_source", &format!("\"{word}\""))
+        {
+            note(&format!("Could not save the accent option: {e}"));
+        } else {
+            crate::mark_program_save();
+        }
+        push_values();
+        let ms = started.elapsed().as_millis();
+        if ms >= 30 {
+            crate::warn!("accent: accent source change took {ms} ms");
+        }
         return;
     }
     // The start with Windows switch lives in the registry, not the file.
@@ -5224,6 +5502,12 @@ fn choose_option(key: &str, value: i32) {
         ("mode", 2) => ("mode", "\"island\""),
         ("autohide", 0) => ("autohide", "false"),
         ("autohide", 1) => ("autohide", "true"),
+        ("accent_tasks", 0) => ("accent_tasks", "false"),
+        ("accent_tasks", 1) => ("accent_tasks", "true"),
+        ("accent_launcher", 0) => ("accent_launcher", "false"),
+        ("accent_launcher", 1) => ("accent_launcher", "true"),
+        ("accent_hover", 0) => ("accent_hover", "false"),
+        ("accent_hover", 1) => ("accent_hover", "true"),
         ("font", 0) => ("font", "\"Segoe UI\""),
         ("font", 1) => ("font", "\"Arial\""),
         ("font", 2) => ("font", "\"Tahoma\""),
@@ -5307,6 +5591,24 @@ fn pick_color(key: &str) {
         Some((section, field)) => (section, field),
         None => ("panel", key),
     };
+    if section == "theme" {
+        if field != "accent" {
+            return;
+        }
+        let (r, gr, b) = crate::theme::accent_rgb();
+        let current = format!("#{r:02X}{gr:02X}{b:02X}");
+        if let Some(picked) = choose_color(s.surface.hwnd, &current) {
+            let path = config_path();
+            if let Err(e) = crate::config::set_accent_color(&path, &picked) {
+                note(&format!("Could not save the accent color: {e}"));
+            } else {
+                crate::mark_program_save();
+                push_values();
+            }
+        }
+        s.surface.pump();
+        return;
+    }
     if section == "titlebar" {
         let cfg = file_config().titlebar.custom;
         let current = match field {
@@ -5499,6 +5801,13 @@ unsafe extern "system" fn settings_wnd_proc(
             s.ui.global::<SettingsState>().set_page_scroll_drag(false);
             s.ui.global::<SettingsState>().set_side_scroll_drag(false);
             surface.release_capture();
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == TIMER_QUEUE_DRAW => {
+            unsafe {
+                let _ = KillTimer(hwnd, TIMER_QUEUE_DRAW);
+            }
+            surface.pump();
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {
@@ -5815,6 +6124,18 @@ fn search_hits(g: &SettingsState, text: &str) -> Vec<SearchHit> {
         ),
         opt("Windows taskbar", "Program", 0, "hide auto-hide taskbar"),
         opt("Windows key", "Program", 0, "launcher start menu hotkey"),
+        opt(
+            "Follow Windows mode",
+            "Program",
+            0,
+            "light dark mode theme windows follow switch paired",
+        ),
+        opt(
+            "Windows mode",
+            "Program",
+            0,
+            "light dark mode theme switch windows paired",
+        ),
         opt(
             "Window title bars",
             "Title bars",
@@ -9679,6 +10000,7 @@ fn launcher_grid_reset() {
         note(&format!("Could not reset the panel layout: {e}"));
         return;
     }
+    crate::config::set_current_launcher_panel(None);
     push_values();
 }
 
@@ -9705,7 +10027,82 @@ fn launcher_panel_preset(index: i32) {
         note(&format!("Could not save the panel layout: {e}"));
         return;
     }
+    crate::config::set_current_launcher_panel(None);
     push_values();
+}
+
+/// Save the panel layout of the current bar under the typed name.
+fn launcher_panel_save(name: &str) {
+    let cfg = settings_bar_cfg(&file_config());
+    match crate::config::save_launcher_panel(name, &cfg.launcher) {
+        Ok(clean) => {
+            push_values();
+            note(&format!("Saved the panel layout \"{clean}\"."));
+        }
+        Err(e) => note(&format!("Could not save the panel layout: {e}")),
+    }
+}
+
+/// Remove one saved panel layout.
+fn launcher_panel_remove(index: i32) {
+    let names = crate::config::launcher_panel_names();
+    let Some(name) = names.get(index.max(0) as usize) else {
+        return;
+    };
+    match crate::config::remove_launcher_panel(name) {
+        Ok(clean) => {
+            push_values();
+            note(&format!("Removed the panel layout \"{clean}\"."));
+        }
+        Err(e) => note(&format!("Could not remove the panel layout: {e}")),
+    }
+}
+
+/// Use a saved panel layout: its section switches and section places become
+/// the panel of the current bar.
+fn launcher_panel_use(index: i32) {
+    let names = crate::config::launcher_panel_names();
+    let Some(name) = names.get(index.max(0) as usize) else {
+        return;
+    };
+    let saved = match crate::config::launcher_panel(name) {
+        Ok(p) => p,
+        Err(e) => {
+            note(&format!("Could not use the panel layout: {e}"));
+            return;
+        }
+    };
+    let path = config_path();
+    if let Err(e) =
+        crate::config::set_launcher_panel(&path, settings_bar(), &saved.flags(), &saved.sections)
+    {
+        note(&format!("Could not use the panel layout: {e}"));
+        return;
+    }
+    crate::config::set_current_launcher_panel(Some(name));
+    push_values();
+    note(&format!("Using the panel layout \"{name}\"."));
+}
+
+/// Save the panel layout of the current bar back into the saved panel layout
+/// it came from. The settings window shows this button on that panel only.
+fn launcher_panel_save_over(index: i32) {
+    let names = crate::config::launcher_panel_names();
+    let Some(name) = names.get(index.max(0) as usize) else {
+        return;
+    };
+    if crate::config::current_launcher_panel().as_deref() != Some(name.as_str()) {
+        note("A change is saved only into the panel layout in use.");
+        return;
+    }
+    let cfg = settings_bar_cfg(&file_config());
+    match crate::config::save_launcher_panel(name, &cfg.launcher) {
+        Ok(clean) => {
+            push_values();
+            note(&format!("Saved the panel layout \"{clean}\"."));
+        }
+        Err(e) => note(&format!("Could not save the panel layout: {e}")),
+    }
 }
 
 /// Put the open pinned folder in the popup, or clear it with an empty title.
@@ -9892,9 +10289,23 @@ impl Surface {
     }
 
     fn pump(&self) {
+        let started = std::time::Instant::now();
         slint::platform::update_timers_and_animations();
         self.render_if_needed();
         self.schedule_wakeup();
+        let ms = started.elapsed().as_millis();
+        if ms >= 40 {
+            crate::warn!("ui: popup draw took {ms} ms");
+        }
+    }
+
+    /// Ask for a new frame in a moment: several changes in one go draw once,
+    /// and the caller is not held while the window draws.
+    fn queue_pump(&self) {
+        self.window.request_redraw();
+        unsafe {
+            let _ = SetTimer(self.hwnd, TIMER_QUEUE_DRAW, 16, None);
+        }
     }
 
     fn render_if_needed(&self) {

@@ -195,6 +195,14 @@ pub struct PanelCfg {
     /// 95 taskbar looked.
     pub classic: bool,
     pub hide_native_taskbar: TaskbarMode,
+    /// True: the focused task button gets an accent tint as well as the accent
+    /// line.
+    pub accent_tasks: bool,
+    /// True: the launcher button shows the accent color when it is open or
+    /// pressed.
+    pub accent_launcher: bool,
+    /// True: hover highlights on the bar's buttons use the accent color.
+    pub accent_hover: bool,
 }
 
 impl Default for PanelCfg {
@@ -221,6 +229,9 @@ impl Default for PanelCfg {
             // A file that says nothing about it gets a hidden taskbar, not a
             // taskbar that only slides away.
             hide_native_taskbar: TaskbarMode::Full,
+            accent_tasks: false,
+            accent_launcher: false,
+            accent_hover: false,
         }
     }
 }
@@ -1876,6 +1887,71 @@ pub struct UpdateCfg {
     pub automatic: bool,
 }
 
+/// Windows light and dark mode, from the top-level `[theme]` table.
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct ThemeCfg {
+    /// True: a layout that follows Windows mode (a paired built-in layout, or
+    /// a custom layout based on one) switches between the dark and light halves
+    /// with the Windows light and dark mode.
+    pub follow_windows: bool,
+    /// The paired built-in layout this layout is based on, or empty when it is
+    /// not based on a pair. A saved layout keeps the pair it was saved with.
+    pub pair: String,
+    /// The Windows mode this layout uses: "dark" or "light" sets Windows to
+    /// that mode when the layout is loaded. "follow" switches between the dark
+    /// and light halves of `pair` with the Windows mode. Empty takes the mode
+    /// of the layout's look, or "follow" when it is based on a pair.
+    pub windows_mode: String,
+    /// Where the accent color comes from: "layout" uses `accent`, "windows"
+    /// uses the Windows accent color, and "wallpaper" picks a prominent color
+    /// from the current wallpaper. The source belongs to the program, like
+    /// `follow_windows`; a layout brings its own `accent`.
+    pub accent_source: String,
+    /// The accent color of this layout, "#RRGGBB". Empty falls back to the
+    /// Windows accent color.
+    pub accent: String,
+}
+
+impl ThemeCfg {
+    /// True when the layout switches between its pair's dark and light halves
+    /// with the Windows mode. It needs a pair, and the "follow" mode; an empty
+    /// mode takes the pair's side too, for older files.
+    pub fn follows_pair(&self) -> bool {
+        builtin_pair(&self.pair).is_some()
+            && (self.windows_mode.is_empty() || self.windows_mode == "follow")
+    }
+
+    /// The accent source as the program uses it: "layout", "windows" or
+    /// "wallpaper".
+    pub fn accent_source(&self) -> &str {
+        match self.accent_source.trim().to_ascii_lowercase().as_str() {
+            "windows" => "windows",
+            "wallpaper" => "wallpaper",
+            _ => "layout",
+        }
+    }
+}
+
+/// The accent source a choice on the Options page picks: 0 Layout, 1 Windows,
+/// 2 Wallpaper.
+pub fn accent_source_word(index: i32) -> &'static str {
+    match index {
+        1 => "windows",
+        2 => "wallpaper",
+        _ => "layout",
+    }
+}
+
+/// The choice index of an accent source word.
+pub fn accent_source_index(word: &str) -> i32 {
+    match word.trim().to_ascii_lowercase().as_str() {
+        "windows" => 1,
+        "wallpaper" => 2,
+        _ => 0,
+    }
+}
+
 /// The picture a skinned title bar draws. The numbers match skins::list().
 #[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -1939,11 +2015,19 @@ pub enum TitleBarSkin {
     Os2,
     #[serde(rename = "custom")]
     Custom,
+    #[serde(rename = "gruvbox_dark")]
+    GruvboxDark,
+    #[serde(rename = "gruvbox_light")]
+    GruvboxLight,
+    #[serde(rename = "dracula")]
+    Dracula,
+    #[serde(rename = "slate_light")]
+    SlateLight,
 }
 
 impl TitleBarSkin {
     /// Every skin, in the same order as the settings choices and skins::list().
-    pub const ALL: [TitleBarSkin; 29] = [
+    pub const ALL: [TitleBarSkin; 33] = [
         TitleBarSkin::Win9x,
         TitleBarSkin::System7,
         TitleBarSkin::WinXp,
@@ -1973,6 +2057,10 @@ impl TitleBarSkin {
         TitleBarSkin::Radiance,
         TitleBarSkin::Os2,
         TitleBarSkin::Custom,
+        TitleBarSkin::GruvboxDark,
+        TitleBarSkin::GruvboxLight,
+        TitleBarSkin::Dracula,
+        TitleBarSkin::SlateLight,
     ];
 
     /// The name the settings window shows for this skin.
@@ -2007,6 +2095,10 @@ impl TitleBarSkin {
             TitleBarSkin::Radiance => "Ubuntu Radiance",
             TitleBarSkin::Os2 => "OS/2 Warp",
             TitleBarSkin::Custom => "Custom",
+            TitleBarSkin::GruvboxDark => "Gruvbox Dark",
+            TitleBarSkin::GruvboxLight => "Gruvbox Light",
+            TitleBarSkin::Dracula => "Dracula",
+            TitleBarSkin::SlateLight => "Slate Light",
         }
     }
 
@@ -2041,6 +2133,10 @@ impl TitleBarSkin {
             TitleBarSkin::Radiance => "radiance",
             TitleBarSkin::Os2 => "os2",
             TitleBarSkin::Custom => "custom",
+            TitleBarSkin::GruvboxDark => "gruvbox_dark",
+            TitleBarSkin::GruvboxLight => "gruvbox_light",
+            TitleBarSkin::Dracula => "dracula",
+            TitleBarSkin::SlateLight => "slate_light",
         }
     }
 
@@ -2076,6 +2172,10 @@ impl TitleBarSkin {
             TitleBarSkin::Radiance => 26,
             TitleBarSkin::Os2 => 27,
             TitleBarSkin::Custom => 28,
+            TitleBarSkin::GruvboxDark => 29,
+            TitleBarSkin::GruvboxLight => 30,
+            TitleBarSkin::Dracula => 31,
+            TitleBarSkin::SlateLight => 32,
         }
     }
 
@@ -2676,6 +2776,14 @@ pub struct TitleBarCustomCfg {
     pub hover: String,
     /// Button color while pressed.
     pub pressed: String,
+    /// True: the window frame uses the accent color when the window is active.
+    pub accent_border: bool,
+    /// True: a thin accent line runs along the top of the caption or tab.
+    pub accent_line: bool,
+    /// True: the title text uses the accent color when the window is active.
+    pub accent_title: bool,
+    /// True: the button hover fill uses the accent color.
+    pub accent_hover: bool,
 }
 
 impl Default for TitleBarCustomCfg {
@@ -2719,6 +2827,10 @@ impl Default for TitleBarCustomCfg {
             button_gap: 0,
             hover: "#3D4852".to_string(),
             pressed: "#1B2026".to_string(),
+            accent_border: false,
+            accent_line: false,
+            accent_title: false,
+            accent_hover: false,
         }
     }
 }
@@ -3031,6 +3143,8 @@ pub struct Config {
     /// Automatic updates from GitHub releases, from the top-level `[update]`
     /// table.
     pub update: UpdateCfg,
+    /// Windows light and dark mode, from the top-level `[theme]` table.
+    pub theme: ThemeCfg,
     /// The mouse pointer set, from the top-level `[cursors]` table. It is
     /// saved with each layout.
     pub cursors: CursorCfg,
@@ -3107,6 +3221,96 @@ impl Config {
             }
         }
         Ok(cfg)
+    }
+
+    /// True when the active paired layout must change to match the Windows
+    /// mode. The bar colors follow the Windows mode (the taskbar's side), and
+    /// the title bar skin follows the app mode. Returns true when a value
+    /// changed.
+    pub fn apply_pair_side(&mut self, system_light: bool, apps_light: bool) -> bool {
+        if !self.theme.follows_pair() {
+            return false;
+        }
+        let Some(pair) = builtin_pair(&self.theme.pair) else {
+            return false;
+        };
+        let (Ok(dark), Ok(light)) = (Config::parse(pair.dark), Config::parse(pair.light)) else {
+            return false;
+        };
+        let bar = if system_light { &light } else { &dark };
+        let title = if apps_light { &light } else { &dark };
+        let mut changed = false;
+        for (i, bar_cfg) in self.bars.iter_mut().enumerate() {
+            let Some(src) = bar.bars.get(i).or_else(|| bar.bars.first()) else {
+                continue;
+            };
+            if bar_cfg.panel.background != src.panel.background {
+                bar_cfg.panel.background = src.panel.background.clone();
+                changed = true;
+            }
+            if bar_cfg.panel.text_color != src.panel.text_color {
+                bar_cfg.panel.text_color = src.panel.text_color.clone();
+                changed = true;
+            }
+        }
+        if self.titlebar.skin != title.titlebar.skin {
+            self.titlebar.skin = title.titlebar.skin;
+            changed = true;
+        }
+        // The accent color follows the pair too: a light half can use a darker
+        // shade of the same accent for its light backgrounds.
+        if self.theme.accent != title.theme.accent {
+            self.theme.accent = title.theme.accent.clone();
+            changed = true;
+        }
+        // A pair with the custom title bar (Island) also brings that half's
+        // custom colors and size.
+        if self.titlebar.skin == TitleBarSkin::Custom
+            && self.titlebar.custom != title.titlebar.custom
+        {
+            self.titlebar.custom = title.titlebar.custom.clone();
+            changed = true;
+        }
+        // The wallpaper follows the pair too, as long as it is still one of
+        // the pair's own built-in wallpapers. A picture the user chose stays.
+        let target = if system_light {
+            pair.light_style
+        } else {
+            pair.dark_style
+        };
+        let own = self.wallpaper.mode == WallpaperMode::Picture
+            && (self.wallpaper.preset == pair.dark_style
+                || self.wallpaper.preset == pair.light_style);
+        if own && self.wallpaper.preset != target {
+            self.wallpaper.preset = target.to_string();
+            changed = true;
+        }
+        changed
+    }
+
+    /// The Windows mode this layout uses. Some(true) is light and Some(false)
+    /// is dark: loading the layout sets Windows to that mode. None means the
+    /// layout follows Windows mode between its pair's dark and light halves.
+    pub fn layout_windows_mode(&self) -> Option<bool> {
+        if self.theme.follows_pair() {
+            return None;
+        }
+        match self.theme.windows_mode.as_str() {
+            "light" => Some(true),
+            "dark" => Some(false),
+            // No choice yet: the mode of the first bar's look. A light bar is
+            // light mode; a dark bar is dark mode.
+            _ => Some(self.look_is_light()),
+        }
+    }
+
+    /// True when the first bar's background is light.
+    fn look_is_light(&self) -> bool {
+        self.bars
+            .first()
+            .and_then(|b| parse_color(&b.panel.background))
+            .map(|(r, g, b)| relative_luminance(r, g, b) >= 0.4)
+            .unwrap_or(false)
     }
 
     pub fn load(path: &Path) -> Result<Config, String> {
@@ -3275,6 +3479,28 @@ impl Config {
             .clipboard
             .pins
             .clamp(CLIPBOARD_PINS_MIN, CLIPBOARD_PINS_MAX);
+        // The paired layout must be one of the built-in pairs, and the layout's
+        // Windows mode must be one the program knows.
+        self.theme.pair = self.theme.pair.trim().to_string();
+        if builtin_pair(&self.theme.pair).is_none() {
+            self.theme.pair.clear();
+        }
+        self.theme.windows_mode = self.theme.windows_mode.trim().to_ascii_lowercase();
+        if !matches!(
+            self.theme.windows_mode.as_str(),
+            "" | "dark" | "light" | "follow"
+        ) {
+            self.theme.windows_mode.clear();
+        }
+        self.theme.accent_source = self.theme.accent_source().to_string();
+        self.theme.accent = self.theme.accent.trim().to_string();
+        let no_pair = self.theme.pair.is_empty();
+        if no_pair && self.theme.windows_mode == "follow" {
+            self.theme.windows_mode.clear();
+        } else if !no_pair && self.theme.windows_mode.is_empty() {
+            // Older files that name a pair follow it.
+            self.theme.windows_mode = "follow".to_string();
+        }
         // The wallpaper: make each field clean, and keep the screen list
         // short.
         self.wallpaper.picture = self.wallpaper.picture.trim().to_string();
@@ -3693,6 +3919,130 @@ pub fn set_launcher_panel(
     write_config(path, &old, new)
 }
 
+/// The folder that holds saved launcher panel layouts: `panels`, next to the
+/// config file.
+pub fn launcher_panels_dir() -> PathBuf {
+    config_dir().join("panels")
+}
+
+/// A saved launcher panel layout: which sections show and where they sit,
+/// with the same keys the config file holds under `[bar.launcher]`.
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct SavedLauncherPanel {
+    pub show_search: bool,
+    pub show_user: bool,
+    pub show_pinned: bool,
+    pub recent: bool,
+    pub show_shortcuts: bool,
+    pub show_apps: bool,
+    pub show_power: bool,
+    pub sections: Vec<String>,
+}
+
+impl SavedLauncherPanel {
+    /// The section switches, in section order, for `set_launcher_panel`.
+    pub fn flags(&self) -> Vec<(&'static str, bool)> {
+        vec![
+            ("show_search", self.show_search),
+            ("show_user", self.show_user),
+            ("show_pinned", self.show_pinned),
+            ("recent", self.recent),
+            ("show_shortcuts", self.show_shortcuts),
+            ("show_apps", self.show_apps),
+            ("show_power", self.show_power),
+        ]
+    }
+}
+
+/// The saved launcher panel layouts, by name, sorted without case.
+pub fn launcher_panel_names() -> Vec<String> {
+    saved_names_in(&launcher_panels_dir())
+}
+
+/// The text a saved launcher panel file holds: the section switches and the
+/// section rectangles of the panel as it is now.
+fn launcher_panel_text(cfg: &LauncherCfg) -> String {
+    let layout = cfg.section_layout();
+    let mut out = String::new();
+    for (i, kind) in LAUNCHER_SECTIONS.iter().enumerate() {
+        if let Some(key) = launcher_section_key(kind) {
+            out.push_str(&format!("{key} = {}\n", layout.visible[i]));
+        }
+    }
+    let entries = launcher_layout_entries(&layout.rects);
+    out.push_str(&format!("sections = {}\n", list_literal(&entries)));
+    out
+}
+
+/// Save the launcher panel of a bar under `name` in the panels folder. That
+/// saved panel becomes the one in use.
+pub fn save_launcher_panel(name: &str, cfg: &LauncherCfg) -> Result<String, String> {
+    let clean = save_launcher_panel_in(&launcher_panels_dir(), name, cfg)?;
+    set_current_launcher_panel(Some(&clean));
+    Ok(clean)
+}
+
+fn save_launcher_panel_in(dir: &Path, name: &str, cfg: &LauncherCfg) -> Result<String, String> {
+    let clean = clean_file_name(name);
+    if clean.is_empty() {
+        return Err("a panel layout needs a name".into());
+    }
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join(format!("{clean}.toml")), launcher_panel_text(cfg))
+        .map_err(|e| e.to_string())?;
+    Ok(clean)
+}
+
+/// Read a saved launcher panel layout.
+pub fn launcher_panel(name: &str) -> Result<SavedLauncherPanel, String> {
+    let clean = clean_file_name(name);
+    let file = launcher_panels_dir().join(format!("{clean}.toml"));
+    let text =
+        std::fs::read_to_string(&file).map_err(|e| format!("could not read {clean}: {e}"))?;
+    toml::from_str(&text).map_err(|e| format!("{clean} does not read: {e}"))
+}
+
+/// Remove a saved launcher panel layout. When it was the one in use, the
+/// panel no longer belongs to a saved layout.
+pub fn remove_launcher_panel(name: &str) -> Result<String, String> {
+    let clean = clean_file_name(name);
+    let file = launcher_panels_dir().join(format!("{clean}.toml"));
+    std::fs::remove_file(&file).map_err(|e| e.to_string())?;
+    if current_launcher_panel().as_deref() == Some(clean.as_str()) {
+        set_current_launcher_panel(None);
+    }
+    Ok(clean)
+}
+
+/// Remember which saved launcher panel the panel layout came from, or clear
+/// it.
+pub fn set_current_launcher_panel(name: Option<&str>) {
+    let dir = launcher_panels_dir();
+    let path = dir.join("current");
+    match name {
+        Some(name) => {
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(&path, name);
+        }
+        None => {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+/// The saved launcher panel the panel layout came from, if it came from one.
+/// The settings window shows a Save button on that saved panel, so a change
+/// can go back into it.
+pub fn current_launcher_panel() -> Option<String> {
+    let name = std::fs::read_to_string(launcher_panels_dir().join("current")).ok()?;
+    let name = name.trim().to_string();
+    if name.is_empty() || !launcher_panels_dir().join(format!("{name}.toml")).is_file() {
+        return None;
+    }
+    Some(name)
+}
+
 /// Set one key in the shared top-level `[weather]` table, keeping the rest of
 /// the file. Every weather module reads it, so one change reaches them all.
 pub fn set_weather_value(path: &Path, key: &str, value: &str) -> Result<(), String> {
@@ -3776,6 +4126,12 @@ fn wallpaper_monitor_literal(monitor: &WallpaperMonitorCfg) -> String {
 /// config watcher reloads the file.
 pub fn set_wallpaper(path: &Path, cfg: &WallpaperCfg) -> Result<(), String> {
     let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let new = wallpaper_keys(old.clone(), cfg)?;
+    write_config(path, &old, new)
+}
+
+/// Write every key of the shared `[wallpaper]` table into a config text.
+fn wallpaper_keys(mut new: String, cfg: &WallpaperCfg) -> Result<String, String> {
     let monitors = format!(
         "[{}]",
         cfg.monitors
@@ -3797,11 +4153,10 @@ pub fn set_wallpaper(path: &Path, cfg: &WallpaperCfg) -> Result<(), String> {
         ("random", cfg.random.to_string()),
         ("monitors", monitors),
     ];
-    let mut new = old.clone();
     for (key, value) in pairs {
         new = set_table_key(&new, "wallpaper", key, &value)?;
     }
-    write_config(path, &old, new)
+    Ok(new)
 }
 
 /// Write the mouse pointer set name into the top-level `[cursors]` table.
@@ -3905,6 +4260,139 @@ fn keep_update(path: &Path, old: &UpdateCfg) -> Result<(), String> {
     write_config(path, &text, new)
 }
 
+/// Set the Windows mode options in the shared top-level `[theme]` table: the
+/// follow switch, the paired layout in use, and the layout's Windows mode. One
+/// write for all three.
+pub fn set_theme(path: &Path, follow: bool, pair: &str, windows_mode: &str) -> Result<(), String> {
+    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let mut new = set_table_key(&old, "theme", "follow_windows", &follow.to_string())?;
+    let pair = if builtin_pair(pair).is_some() {
+        pair
+    } else {
+        ""
+    };
+    let mode = match windows_mode.trim() {
+        "dark" | "light" | "follow" => windows_mode.trim(),
+        _ => "",
+    };
+    let mode = if pair.is_empty() && mode == "follow" {
+        ""
+    } else {
+        mode
+    };
+    new = set_table_key(&new, "theme", "pair", &toml_string(pair))?;
+    new = set_table_key(&new, "theme", "windows_mode", &toml_string(mode))?;
+    write_config(path, &old, new)
+}
+
+/// Set the Windows mode of the layout in use: "dark" or "light" for a layout
+/// with one look, or "follow" for a layout based on a paired layout.
+pub fn set_layout_windows_mode(path: &Path, mode: &str) -> Result<(), String> {
+    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let new = set_table_key(&old, "theme", "windows_mode", &toml_string(mode))?;
+    write_config(path, &old, new)
+}
+
+/// Write the half of the active paired layout that matches the Windows mode
+/// into the config file. The bar colors follow the Windows mode and the title
+/// bar skin follows the app mode. Only changed values are written, so a call
+/// that finds the right half does no work and cannot start a reload loop.
+/// Returns true when the file changed.
+pub fn set_pair_side(path: &Path, system_light: bool, apps_light: bool) -> Result<bool, String> {
+    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let before = Config::parse(&old)?;
+    if !before.theme.follows_pair() {
+        return Ok(false);
+    }
+    let mut after = before.clone();
+    if !after.apply_pair_side(system_light, apps_light) {
+        return Ok(false);
+    }
+    let mut new = old.clone();
+    for (i, (a, b)) in before.bars.iter().zip(after.bars.iter()).enumerate() {
+        if a.panel.background != b.panel.background {
+            new = set_bar_key_in(
+                &new,
+                i,
+                "panel",
+                "background",
+                &toml_string(&b.panel.background),
+            )?;
+        }
+        if a.panel.text_color != b.panel.text_color {
+            new = set_bar_key_in(
+                &new,
+                i,
+                "panel",
+                "text_color",
+                &toml_string(&b.panel.text_color),
+            )?;
+        }
+    }
+    if before.titlebar.skin != after.titlebar.skin {
+        new = set_table_key(
+            &new,
+            "titlebar",
+            "skin",
+            &toml_string(after.titlebar.skin.word()),
+        )?;
+    }
+    if before.titlebar.custom != after.titlebar.custom {
+        let old = titlebar_custom_pairs(&before.titlebar.custom);
+        for (key, value) in titlebar_custom_pairs(&after.titlebar.custom) {
+            if !old.iter().any(|(k, v)| *k == key && *v == value) {
+                new = set_table_key(&new, "titlebar.custom", key, &value)?;
+            }
+        }
+    }
+    if before.theme.accent != after.theme.accent {
+        new = set_table_key(&new, "theme", "accent", &toml_string(&after.theme.accent))?;
+    }
+    if before.wallpaper != after.wallpaper {
+        new = wallpaper_keys(new, &after.wallpaper)?;
+    }
+    write_config(path, &old, new)?;
+    Ok(true)
+}
+
+/// Set one key of the shared top-level `[theme]` table, keeping the rest of
+/// the file.
+pub fn set_theme_value(path: &Path, key: &str, value: &str) -> Result<(), String> {
+    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let new = set_table_key(&old, "theme", key, value)?;
+    write_config(path, &old, new)
+}
+
+/// Set the accent color of the layout in use and pick "layout" as the accent
+/// source, so the picked color is used at once. One write for both.
+pub fn set_accent_color(path: &Path, color: &str) -> Result<(), String> {
+    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let new = set_table_key(&old, "theme", "accent", &toml_string(color))?;
+    let new = set_table_key(&new, "theme", "accent_source", &toml_string("layout"))?;
+    write_config(path, &old, new)
+}
+
+/// Keep the program-wide theme options when another layout becomes the config:
+/// the follow switch and the accent source. The pair, the Windows mode and the
+/// layout's accent belong to the loaded layout, so they stay as that file says;
+/// a saved layout based on a pair keeps switching with it.
+fn keep_theme_follow(path: &Path, old: &ThemeCfg) -> Result<(), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let mut new = set_table_key(
+        &text,
+        "theme",
+        "follow_windows",
+        &old.follow_windows.to_string(),
+    )?;
+    new = set_table_key(
+        &new,
+        "theme",
+        "accent_source",
+        &toml_string(old.accent_source()),
+    )?;
+    write_config(path, &text, new)
+}
+
 /// Set one key in the shared top-level `[titlebar]` table. The settings window
 /// writes the switch, the skin and the blacklist here.
 pub fn set_titlebar_value(path: &Path, key: &str, value: &str) -> Result<(), String> {
@@ -3963,6 +4451,10 @@ fn titlebar_custom_pairs(c: &TitleBarCustomCfg) -> Vec<(&'static str, String)> {
         ("button_gap", c.button_gap.to_string()),
         ("hover", toml_string(&c.hover)),
         ("pressed", toml_string(&c.pressed)),
+        ("accent_border", c.accent_border.to_string()),
+        ("accent_line", c.accent_line.to_string()),
+        ("accent_title", c.accent_title.to_string()),
+        ("accent_hover", c.accent_hover.to_string()),
     ];
     if c.has_layout_keys() {
         pairs.push(("layout_left", list_literal(&layout[0])));
@@ -4039,6 +4531,12 @@ pub fn titlebar_setup_names() -> Vec<String> {
 }
 
 fn titlebar_names_in(dir: &Path) -> Vec<String> {
+    saved_names_in(dir)
+}
+
+/// The `.toml` files in `dir`, by name, sorted without case. A marker file
+/// with no `.toml` ending (the `current` file) is left out.
+fn saved_names_in(dir: &Path) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -5234,9 +5732,18 @@ pub fn load_layout(name: &str) -> Result<String, String> {
         if let Err(e) = keep_update(&config_path(), &old.update) {
             crate::warn!("could not keep the update option: {e}");
         }
+        if let Err(e) = keep_theme_follow(&config_path(), &old.theme) {
+            crate::warn!("could not keep the Windows mode option: {e}");
+        }
         if let Err(e) = keep_titlebar_blacklist(&config_path(), &old.titlebar.blacklist) {
             crate::warn!("could not keep the title bar blacklist: {e}");
         }
+    }
+    // A saved layout that is based on a pair starts on the half of the Windows
+    // mode that is set now, keeping its own bars and modules.
+    let (system_light, apps_light) = crate::theme::modes();
+    if let Err(e) = set_pair_side(&config_path(), system_light, apps_light) {
+        crate::warn!("could not set the paired layout look: {e}");
     }
     set_current_layout(Some(&clean));
     set_current_titlebar(None);
@@ -5297,6 +5804,13 @@ fn set_current_layout(name: Option<&str>) {
             let _ = std::fs::remove_file(dir.join(BASELINE_FILE));
         }
     }
+}
+
+/// True when the layout in use is a saved layout, a hand-written config, or a
+/// built-in layout with changes. The Layouts page shows the layout's Windows
+/// mode only then: a built-in layout sets its own mode when it is loaded.
+pub fn layout_customizing() -> bool {
+    !(current_builtin().is_some() && !layout_changed())
 }
 
 /// The name of the built-in layout in use, if there is one.
@@ -5377,16 +5891,36 @@ fn layout_label(saved: Option<&str>, builtin: Option<&str>, changed: bool) -> St
     }
 }
 
+/// Take a new copy of the config as the clean base of the layout in use.
+/// Automatic changes (a paired layout following the Windows mode) are not
+/// changes the user made, so they do not show as unsaved.
+pub fn refresh_baseline() {
+    if current_layout().is_some() || current_builtin().is_some() {
+        write_baseline();
+    }
+}
+
 /// Make a built-in layout the config. The pins and the tray lists are the
 /// user's own, so they stay as they are: only the bars come from the built-in.
+/// A paired layout (Default, Windows 10, Windows 11, Island, Gruvbox, Ubuntu)
+/// starts on the half of the Windows light or dark mode that is set now.
 pub fn load_builtin(index: usize) -> Result<String, String> {
     let Some((name, text)) = BUILTIN_LAYOUTS.get(index) else {
         return Err("no such layout".into());
     };
-    Config::parse(text).map_err(|e| format!("{name} does not read: {e}"))?;
+    let pair = builtin_pair(name);
+    let (system_light, apps_light) = crate::theme::modes();
+    let base = match pair {
+        Some(p) if system_light => p.light,
+        Some(p) => p.dark,
+        None => text,
+    };
+    Config::parse(base).map_err(|e| format!("{name} does not read: {e}"))?;
     let old = Config::load(&config_path()).ok();
+    let follow = old.as_ref().is_some_and(|o| o.theme.follow_windows);
+    let old_theme = old.as_ref().map(|o| o.theme.clone());
     invalidate_config_cache();
-    std::fs::write(config_path(), *text).map_err(|e| e.to_string())?;
+    std::fs::write(config_path(), base).map_err(|e| e.to_string())?;
     // A built-in is a starting point, not a saved layout.
     if let Some(old) = old {
         let path = config_path();
@@ -5402,16 +5936,51 @@ pub fn load_builtin(index: usize) -> Result<String, String> {
         let _ = keep_update(&path, &old.update);
         let _ = keep_titlebar_blacklist(&path, &old.titlebar.blacklist);
     }
+    let path = config_path();
+    // The follow switch belongs to the program; the pair and the Windows mode
+    // belong to the built-in layout. A pair follows Windows mode; a layout with
+    // one look keeps its own mode.
+    let windows_mode = match pair {
+        Some(_) => "follow",
+        None => match builtin_layout_mode(name) {
+            Some(true) => "light",
+            Some(false) => "dark",
+            None => "",
+        },
+    };
+    if let Err(e) = set_theme(
+        &path,
+        follow,
+        pair.map(|p| p.name).unwrap_or(""),
+        windows_mode,
+    ) {
+        crate::warn!("could not save the Windows mode option: {e}");
+    }
+    // The accent source belongs to the program, not to the layout that was
+    // loaded.
+    if let Some(theme) = &old_theme {
+        if let Err(e) = keep_theme_follow(&path, theme) {
+            crate::warn!("could not keep the theme options: {e}");
+        }
+    }
+    // When a pair's two halves get different Windows modes, the bar took the
+    // Windows mode's half and the title bar takes the app mode's half. A
+    // custom title bar look (Island) comes from the title half too.
     // A built-in layout brings a matching built-in wallpaper and mouse
     // pointer set. Layouts without a matching pointer set use the Windows
     // default.
     let (_, cursor) = builtin_style(name);
-    let wallpaper = builtin_wallpaper(name);
+    let wallpaper = builtin_wallpaper_for(name, system_light);
     if let Err(e) = set_wallpaper(&config_path(), &wallpaper) {
         crate::warn!("could not set the built-in wallpaper: {e}");
     }
     if let Err(e) = set_cursors_value(&config_path(), cursor) {
         crate::warn!("could not set the built-in cursor set: {e}");
+    }
+    if pair.is_some() {
+        if let Err(e) = set_pair_side(&config_path(), system_light, apps_light) {
+            crate::warn!("could not set the paired title bar look: {e}");
+        }
     }
     // A built-in is not a saved layout: the Layouts page shows its name, and
     // any later change shows as unsaved.
@@ -5567,8 +6136,19 @@ fn builtin_style(name: &str) -> (&'static str, &'static str) {
 
 /// The wallpaper a built-in layout brings. Most layouts use their preset as
 /// a full picture. A few use a solid color, and System 7 tiles its pattern.
+#[cfg(test)]
 fn builtin_wallpaper(name: &str) -> WallpaperCfg {
-    let (preset, _) = builtin_style(name);
+    builtin_wallpaper_for(name, false)
+}
+
+/// The wallpaper a built-in layout brings for one side of a pair. A layout
+/// that is not a pair has one look, so `light` does not change it.
+fn builtin_wallpaper_for(name: &str, light: bool) -> WallpaperCfg {
+    let preset = match builtin_pair(name) {
+        Some(p) if light => p.light_style,
+        Some(p) => p.dark_style,
+        None => builtin_style(name).0,
+    };
     let mut cfg = WallpaperCfg {
         preset: preset.to_string(),
         ..WallpaperCfg::default()
@@ -5636,6 +6216,118 @@ fn clean_titlebar_name(name: &str) -> String {
     clean_file_name(name)
 }
 
+/// One built-in layout that comes in two halves: a dark look and a light
+/// look. Both halves share everything but their colors and title bar skin, so
+/// the bar can switch between them when Windows changes its mode.
+pub struct BuiltinPair {
+    /// The name the settings window shows for the pair.
+    pub name: &'static str,
+    pub dark: &'static str,
+    pub light: &'static str,
+    /// The wallpaper preset of each half.
+    pub dark_style: &'static str,
+    pub light_style: &'static str,
+}
+
+/// The built-in layouts that have a dark and a light half.
+pub const BUILTIN_PAIRS: &[BuiltinPair] = &[
+    BuiltinPair {
+        name: "Default",
+        dark: DEFAULT_CONFIG,
+        light: DEFAULT_LIGHT_LAYOUT,
+        dark_style: "slate",
+        light_style: "slate",
+    },
+    BuiltinPair {
+        name: "Windows 10",
+        dark: WIN10_LAYOUT,
+        light: WIN10_LIGHT_LAYOUT,
+        dark_style: "win10dark",
+        light_style: "win10light",
+    },
+    BuiltinPair {
+        name: "Windows 11",
+        dark: WIN11_LAYOUT,
+        light: WIN11_LIGHT_LAYOUT,
+        dark_style: "win11dark",
+        light_style: "win11light",
+    },
+    BuiltinPair {
+        name: "Island",
+        dark: ISLAND_DARK_LAYOUT,
+        light: ISLAND_LIGHT_LAYOUT,
+        dark_style: "islanddark",
+        light_style: "islandlight",
+    },
+    BuiltinPair {
+        name: "Gruvbox",
+        dark: GRUVBOX_DARK_LAYOUT,
+        light: GRUVBOX_LIGHT_LAYOUT,
+        dark_style: "gruvboxdark",
+        light_style: "gruvboxlight",
+    },
+    BuiltinPair {
+        name: "Ubuntu",
+        dark: AMBIANCE_LAYOUT,
+        light: RADIANCE_LAYOUT,
+        dark_style: "gnome",
+        light_style: "gnome",
+    },
+];
+
+/// The built-in pair with that name, if there is one.
+pub fn builtin_pair(name: &str) -> Option<&'static BuiltinPair> {
+    BUILTIN_PAIRS.iter().find(|p| p.name == name)
+}
+
+/// The Windows mode of each built-in layout that is not a pair: true sets the
+/// light mode and false the dark mode. A layout with dark text on a light bar
+/// sets the light mode; one with light text on a dark bar sets the dark mode.
+const BUILTIN_MODES: &[(&str, bool)] = &[
+    ("Apple System 7", true),
+    ("macOS", true),
+    ("Windows 9X", true),
+    ("Windows 3.1", true),
+    ("Windows 7", false),
+    ("Windows Vista", false),
+    ("Plate", false),
+    ("Dock", false),
+    ("Dracula", false),
+    ("Ink", false),
+    ("Windows Whistler", false),
+    ("Windows Longhorn", false),
+    ("Windows 8", false),
+    ("KDE Breeze", true),
+    ("OS/2 Warp", true),
+    ("GNOME", false),
+    ("MATE", true),
+    ("elementary", false),
+    ("BeOS Deskbar", true),
+    ("NeXTSTEP", true),
+    ("CDE Panel", true),
+    ("Amiga Workbench", false),
+    ("KDE 1 / 2", true),
+    ("Mac OS 8 / 9", true),
+    ("Side Dock", false),
+    ("Minimal", false),
+    ("Console", false),
+    ("Work Mode", false),
+    ("Windows XP", false),
+];
+
+/// The Windows mode a built-in layout asks for when it is loaded: Some(true)
+/// for the light mode and Some(false) for the dark mode. A paired layout has
+/// no mode of its own and follows Windows, so it gives None.
+pub fn builtin_layout_mode(name: &str) -> Option<bool> {
+    if builtin_pair(name).is_some() {
+        return None;
+    }
+    BUILTIN_MODES
+        .iter()
+        .find(|(layout, _)| *layout == name)
+        .map(|(_, light)| *light)
+}
+
 /// The layouts that come with the program. Loading one keeps the user's pins
 /// and tray lists, so a look can be tried without losing them.
 pub const BUILTIN_LAYOUTS: &[(&str, &str)] = &[
@@ -5646,25 +6338,20 @@ pub const BUILTIN_LAYOUTS: &[(&str, &str)] = &[
     ("Windows 3.1", WIN31_LAYOUT),
     ("Windows XP", WINXP_LAYOUT),
     ("Windows 7", WIN7_LAYOUT),
-    ("Windows 10 (dark)", WIN10_LAYOUT),
-    ("Windows 10 (light)", WIN10_LIGHT_LAYOUT),
-    ("Windows 11 (dark)", WIN11_LAYOUT),
-    ("Windows 11 (light)", WIN11_LIGHT_LAYOUT),
+    ("Windows 10", WIN10_LAYOUT),
+    ("Windows 11", WIN11_LAYOUT),
     ("Windows Vista", VISTA_LAYOUT),
     ("Plate", PLATE_LAYOUT),
     ("Dock", DOCK_LAYOUT),
-    ("Island Dark", ISLAND_DARK_LAYOUT),
-    ("Island Light", ISLAND_LIGHT_LAYOUT),
-    ("Gruvbox Dark", GRUVBOX_DARK_LAYOUT),
-    ("Gruvbox Light", GRUVBOX_LIGHT_LAYOUT),
+    ("Island", ISLAND_DARK_LAYOUT),
+    ("Gruvbox", GRUVBOX_DARK_LAYOUT),
     ("Dracula", DRACULA_LAYOUT),
     ("Ink", INK_LAYOUT),
     ("Windows Whistler", WHISTLER_LAYOUT),
     ("Windows Longhorn", LONGHORN_LAYOUT),
     ("Windows 8", WIN8_LAYOUT),
     ("KDE Breeze", BREEZE_LAYOUT),
-    ("Ubuntu Ambiance", AMBIANCE_LAYOUT),
-    ("Ubuntu Radiance", RADIANCE_LAYOUT),
+    ("Ubuntu", AMBIANCE_LAYOUT),
     ("OS/2 Warp", OS2_LAYOUT),
     ("GNOME", GNOME_LAYOUT),
     ("MATE", MATE_LAYOUT),
@@ -5691,25 +6378,20 @@ const BUILTIN_STYLES: &[(&str, &str, &str)] = &[
     ("Windows 3.1", "win31", "Windows 3.1 style"),
     ("Windows XP", "winxp", "Windows XP style"),
     ("Windows 7", "win7", ""),
-    ("Windows 10 (dark)", "win10dark", ""),
-    ("Windows 10 (light)", "win10light", ""),
-    ("Windows 11 (dark)", "win11dark", ""),
-    ("Windows 11 (light)", "win11light", ""),
+    ("Windows 10", "win10dark", ""),
+    ("Windows 11", "win11dark", ""),
     ("Windows Vista", "vista", ""),
     ("Plate", "slate", ""),
     ("Dock", "slate", ""),
-    ("Island Dark", "islanddark", ""),
-    ("Island Light", "islandlight", ""),
-    ("Gruvbox Dark", "gruvboxdark", ""),
-    ("Gruvbox Light", "gruvboxlight", ""),
+    ("Island", "islanddark", ""),
+    ("Gruvbox", "gruvboxdark", ""),
     ("Dracula", "dracula", ""),
     ("Ink", "slate", ""),
     ("Windows Whistler", "winxp", ""),
     ("Windows Longhorn", "win7", ""),
     ("Windows 8", "win10dark", ""),
     ("KDE Breeze", "gnome", ""),
-    ("Ubuntu Ambiance", "gnome", ""),
-    ("Ubuntu Radiance", "gnome", ""),
+    ("Ubuntu", "gnome", ""),
     ("OS/2 Warp", "win95", ""),
     ("GNOME", "gnome", "GNOME style"),
     ("MATE", "mate", "GNOME style"),
@@ -5730,6 +6412,10 @@ const WIN9X_LAYOUT: &str = include_str!("../assets/layouts/win9x_layout.toml");
 
 const PLATE_LAYOUT: &str = include_str!("../assets/layouts/plate_layout.toml");
 const DOCK_LAYOUT: &str = include_str!("../assets/layouts/dock_layout.toml");
+
+/// Default Light: the Default layout in light colors, with the Slate Light
+/// title bar.
+const DEFAULT_LIGHT_LAYOUT: &str = include_str!("../assets/layouts/default_light_layout.toml");
 
 /// Island Dark: a dark glass island at the top, a dark dock at the bottom, and
 /// a dark glass title bar.
@@ -5915,9 +6601,11 @@ mod tests {
                 .unwrap_or_else(|| panic!("no {name} layout"))
                 .1
         };
-        let dark = Config::parse(layout("Gruvbox Dark")).unwrap();
-        let light = Config::parse(layout("Gruvbox Light")).unwrap();
+        let pair = builtin_pair("Gruvbox").expect("no Gruvbox pair");
+        let dark = Config::parse(pair.dark).unwrap();
+        let light = Config::parse(pair.light).unwrap();
         let dracula = Config::parse(layout("Dracula")).unwrap();
+        assert_eq!(dark.bars[0].panel.name, light.bars[0].panel.name);
         assert_eq!(dark.bars.len(), 1);
         assert_eq!(dark.bars[0].panel.edge, Edge::Top);
         assert_eq!(dark.bars[0].panel.thickness, 32);
@@ -5939,10 +6627,11 @@ mod tests {
         ];
         for c in [&dark, &light, &dracula] {
             assert_eq!(modules(c), want);
-            assert_eq!(c.titlebar.skin, TitleBarSkin::Custom);
-            assert_eq!(c.titlebar.custom.button_style, ButtonStyle::Bars);
             assert_eq!(c.bars[0].launcher.sections, dark.bars[0].launcher.sections);
         }
+        assert_eq!(dark.titlebar.skin, TitleBarSkin::GruvboxDark);
+        assert_eq!(light.titlebar.skin, TitleBarSkin::GruvboxLight);
+        assert_eq!(dracula.titlebar.skin, TitleBarSkin::Dracula);
         assert_ne!(
             light.bars[0].panel.background,
             dark.bars[0].panel.background
@@ -5951,6 +6640,267 @@ mod tests {
             dracula.bars[0].panel.background,
             dark.bars[0].panel.background
         );
+    }
+
+    #[test]
+    fn a_paired_layout_switches_between_its_dark_and_light_halves() {
+        let pair = builtin_pair("Gruvbox").expect("no Gruvbox pair");
+        let text = format!(
+            "{}\n[wallpaper]\nmode = \"picture\"\npreset = \"gruvboxdark\"\n",
+            pair.dark
+        )
+        .replace(
+            "[theme]\n",
+            "[theme]\nfollow_windows = true\npair = \"Gruvbox\"\n",
+        );
+        let path = temp_config("officiumsera_test_pair.toml", &text);
+        // The file already holds the dark half: nothing to write.
+        assert!(!set_pair_side(&path, false, false).unwrap());
+        let c = Config::load(&path).unwrap();
+        assert_eq!(c.bars[0].panel.background, "#282828");
+        assert_eq!(c.titlebar.skin, TitleBarSkin::GruvboxDark);
+        assert_eq!(c.theme.pair, "Gruvbox");
+        assert_eq!(c.wallpaper.preset, "gruvboxdark");
+        // Light Windows mode writes the light half once, wallpaper included.
+        assert!(set_pair_side(&path, true, true).unwrap());
+        let c = Config::load(&path).unwrap();
+        assert_eq!(c.bars[0].panel.background, "#FBF1C7");
+        assert_eq!(c.titlebar.skin, TitleBarSkin::GruvboxLight);
+        assert_eq!(c.wallpaper.preset, "gruvboxlight");
+        // A second call finds the right half and writes nothing.
+        assert!(!set_pair_side(&path, true, true).unwrap());
+        // The bar can take the light Windows mode while the title bar keeps
+        // the dark app mode.
+        assert!(set_pair_side(&path, true, false).unwrap());
+        let c = Config::load(&path).unwrap();
+        assert_eq!(c.bars[0].panel.background, "#FBF1C7");
+        assert_eq!(c.titlebar.skin, TitleBarSkin::GruvboxDark);
+        assert_eq!(c.wallpaper.preset, "gruvboxlight");
+        // A picture the user chose does not switch with the pair.
+        let own = WallpaperCfg {
+            preset: "slate".to_string(),
+            ..WallpaperCfg::default()
+        };
+        set_wallpaper(&path, &own).unwrap();
+        assert!(set_pair_side(&path, false, false).unwrap());
+        let c = Config::load(&path).unwrap();
+        assert_eq!(c.bars[0].panel.background, "#282828");
+        assert_eq!(c.wallpaper.preset, "slate");
+        // A layout that is not a pair does not switch.
+        std::fs::write(&path, "[[bar]]\n").unwrap();
+        assert!(!set_pair_side(&path, true, true).unwrap());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_theme_options_are_saved_and_kept() {
+        let path = temp_config(
+            "officiumsera_test_theme.toml",
+            "[[bar]]\n\n[theme]\nfollow_windows = false\npair = \"Gruvbox\"\n",
+        );
+        let c = Config::load(&path).unwrap();
+        assert!(!c.theme.follow_windows);
+        assert_eq!(c.theme.pair, "Gruvbox");
+        set_theme(&path, true, "Dracula", "").unwrap();
+        let c = Config::load(&path).unwrap();
+        assert!(c.theme.follow_windows);
+        assert_eq!(c.theme.pair, "", "Dracula is not a pair");
+        set_theme(&path, true, "Windows 11", "follow").unwrap();
+        let c = Config::load(&path).unwrap();
+        assert_eq!(c.theme.pair, "Windows 11");
+        assert_eq!(c.theme.windows_mode, "follow");
+        // A layout switch keeps the follow switch and leaves the loaded
+        // layout's pair and Windows mode as the file has them.
+        // The accent source is a program option too.
+        set_theme_value(&path, "accent_source", "\"wallpaper\"").unwrap();
+        set_theme_value(&path, "accent", "\"#123456\"").unwrap();
+        let old = ThemeCfg {
+            follow_windows: true,
+            pair: "Gruvbox".to_string(),
+            windows_mode: "light".to_string(),
+            accent_source: "wallpaper".to_string(),
+            accent: "#ABCDEF".to_string(),
+        };
+        keep_theme_follow(&path, &old).unwrap();
+        let c = Config::load(&path).unwrap();
+        assert!(c.theme.follow_windows);
+        assert_eq!(c.theme.pair, "Windows 11", "the layout keeps its pair");
+        assert_eq!(c.theme.windows_mode, "follow");
+        assert_eq!(c.theme.accent_source, "wallpaper");
+        assert_eq!(c.theme.accent, "#123456", "the layout keeps its accent");
+        // Picking an accent color turns the source to Layout.
+        set_accent_color(&path, "#224466").unwrap();
+        let c = Config::load(&path).unwrap();
+        assert_eq!(c.theme.accent, "#224466");
+        assert_eq!(c.theme.accent_source(), "layout");
+        assert_eq!(accent_source_index("wallpaper"), 2);
+        assert_eq!(accent_source_word(2), "wallpaper");
+        // A fixed mode keeps the pair link but stops the switching.
+        set_layout_windows_mode(&path, "dark").unwrap();
+        let c = Config::load(&path).unwrap();
+        assert_eq!(c.theme.windows_mode, "dark");
+        assert!(!c.theme.follows_pair());
+        assert_eq!(c.layout_windows_mode(), Some(false));
+        assert!(!set_pair_side(&path, true, true).unwrap());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_builtin_layouts_bring_their_own_accent_color() {
+        for (name, text) in BUILTIN_LAYOUTS {
+            let c = Config::parse(text).unwrap();
+            assert!(
+                parse_color(&c.theme.accent).is_some(),
+                "{name} has no accent color"
+            );
+        }
+        let dracula = Config::parse(
+            BUILTIN_LAYOUTS
+                .iter()
+                .find(|(n, _)| *n == "Dracula")
+                .unwrap()
+                .1,
+        )
+        .unwrap();
+        assert_eq!(dracula.theme.accent.to_ascii_uppercase(), "#BD93F9");
+        let gruvbox = builtin_pair("Gruvbox").unwrap();
+        let dark = Config::parse(gruvbox.dark).unwrap();
+        let light = Config::parse(gruvbox.light).unwrap();
+        assert_eq!(dark.theme.accent.to_ascii_uppercase(), "#FE8019");
+        assert_eq!(light.theme.accent.to_ascii_uppercase(), "#AF3A03");
+        let windows = builtin_pair("Windows 11").unwrap();
+        for text in [windows.dark, windows.light] {
+            let c = Config::parse(text).unwrap();
+            assert!(parse_color(&c.theme.accent).is_some());
+        }
+        let def = Config::builtin();
+        assert_eq!(def.theme.accent_source(), "layout");
+        assert_eq!(def.theme.accent.to_ascii_uppercase(), "#3DAEE9");
+    }
+
+    #[test]
+    fn the_default_layout_has_a_light_half_and_is_a_pair() {
+        let pair = builtin_pair("Default").expect("no Default pair");
+        let dark = Config::parse(pair.dark).unwrap();
+        let light = Config::parse(pair.light).unwrap();
+        assert_eq!(dark.titlebar.skin, TitleBarSkin::Slate);
+        assert_eq!(light.titlebar.skin, TitleBarSkin::SlateLight);
+        assert_ne!(
+            dark.bars[0].panel.background,
+            light.bars[0].panel.background
+        );
+        assert_eq!(dark.bars.len(), light.bars.len());
+        // A new config follows Windows and starts on the Default pair.
+        let def = Config::builtin();
+        assert!(def.theme.follow_windows);
+        assert_eq!(def.theme.pair, "Default");
+        assert_eq!(def.theme.windows_mode, "follow");
+        assert!(def.theme.follows_pair());
+        assert_eq!(def.layout_windows_mode(), None);
+        // The light title bar is a built-in skin with its own code.
+        assert_eq!(TitleBarSkin::SlateLight.label(), "Slate Light");
+        assert_eq!(TitleBarSkin::SlateLight.word(), "slate_light");
+        assert_eq!(TitleBarSkin::SlateLight.code(), 32);
+        assert_eq!(TitleBarSkin::from_choice(32), TitleBarSkin::SlateLight);
+        assert_eq!(
+            TitleBarSkin::ALL[TitleBarSkin::SlateLight.code() as usize],
+            TitleBarSkin::SlateLight
+        );
+    }
+
+    #[test]
+    fn the_island_pair_switches_both_its_custom_title_bar_and_wallpaper() {
+        let pair = builtin_pair("Island").expect("no Island pair");
+        let dark = Config::parse(pair.dark).unwrap();
+        let light = Config::parse(pair.light).unwrap();
+        assert_eq!(dark.titlebar.skin, TitleBarSkin::Custom);
+        assert_eq!(light.titlebar.skin, TitleBarSkin::Custom);
+        assert_ne!(dark.titlebar.custom, light.titlebar.custom);
+        let text = format!("{}\n", pair.dark).replace(
+            "[theme]\n",
+            "[theme]\nfollow_windows = true\npair = \"Island\"\n",
+        );
+        let path = temp_config("officiumsera_test_island_pair.toml", &text);
+        set_wallpaper(
+            &path,
+            &WallpaperCfg {
+                preset: "islanddark".to_string(),
+                ..WallpaperCfg::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            Config::load(&path).unwrap().titlebar.custom,
+            dark.titlebar.custom
+        );
+        // The light Windows mode gives the light bar, custom title bar and
+        // wallpaper.
+        assert!(set_pair_side(&path, true, true).unwrap());
+        let c = Config::load(&path).unwrap();
+        assert_eq!(c.titlebar.custom, light.titlebar.custom);
+        assert_eq!(c.bars[0].panel.background, "#EEF1F5");
+        assert_eq!(c.wallpaper.preset, "islandlight");
+        // A second call finds the right half and writes nothing.
+        assert!(!set_pair_side(&path, true, true).unwrap());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn every_layout_that_is_not_a_pair_sets_its_windows_mode() {
+        for (name, _) in BUILTIN_LAYOUTS {
+            let pair = builtin_pair(name).is_some();
+            assert_eq!(
+                builtin_layout_mode(name).is_none(),
+                pair,
+                "{name} has the wrong Windows mode"
+            );
+        }
+        for (name, _) in BUILTIN_MODES {
+            assert!(
+                BUILTIN_LAYOUTS.iter().any(|(n, _)| n == name),
+                "{name} is not a built-in layout"
+            );
+        }
+    }
+
+    #[test]
+    fn a_custom_layout_uses_its_windows_mode() {
+        // A layout without a choice takes the mode of its look.
+        let dark = Config::parse(
+            "[[bar]]\n[bar.panel]\nbackground = \"#252A30\"\ntext_color = \"#FFFFFF\"\n",
+        )
+        .unwrap();
+        assert_eq!(dark.layout_windows_mode(), Some(false));
+        let light = Config::parse(
+            "[[bar]]\n[bar.panel]\nbackground = \"#EEF1F5\"\ntext_color = \"#1B2430\"\n",
+        )
+        .unwrap();
+        assert_eq!(light.layout_windows_mode(), Some(true));
+        // A pair with the follow mode switches with Windows.
+        let island = format!("{}\n", builtin_pair("Island").unwrap().dark).replace(
+            "[theme]\n",
+            "[theme]\nfollow_windows = true\npair = \"Island\"\n",
+        );
+        let follow = Config::parse(&island).unwrap();
+        assert_eq!(follow.theme.windows_mode, "follow");
+        assert!(follow.theme.follows_pair());
+        assert_eq!(follow.layout_windows_mode(), None);
+        // The same layout with a fixed mode keeps its pair link but does not
+        // switch with Windows.
+        let fixed = island.replace(
+            "pair = \"Island\"",
+            "pair = \"Island\"\nwindows_mode = \"light\"",
+        );
+        let mut fixed = Config::parse(&fixed).unwrap();
+        assert_eq!(fixed.layout_windows_mode(), Some(true));
+        assert!(!fixed.theme.follows_pair());
+        assert!(!fixed.apply_pair_side(false, false));
+        // A mode the program does not know is dropped, and "follow" without a
+        // pair becomes no choice.
+        let bad = Config::parse("[[bar]]\n[theme]\nwindows_mode = \"plaid\"\n").unwrap();
+        assert_eq!(bad.theme.windows_mode, "");
+        let orphan = Config::parse("[[bar]]\n[theme]\nwindows_mode = \"follow\"\n").unwrap();
+        assert_eq!(orphan.theme.windows_mode, "");
     }
 
     #[test]
@@ -6063,22 +7013,20 @@ mod tests {
         assert_eq!(mac.titlebar.skin, TitleBarSkin::Aqua);
         assert_eq!(layout("Windows XP").titlebar.skin, TitleBarSkin::WinXp);
         assert_eq!(layout("Windows 7").titlebar.skin, TitleBarSkin::Win7);
+        let pair = |name: &str, dark: bool| {
+            let p = builtin_pair(name).unwrap_or_else(|| panic!("no {name} pair"));
+            Config::parse(if dark { p.dark } else { p.light }).unwrap()
+        };
         assert_eq!(
-            layout("Windows 10 (dark)").titlebar.skin,
+            pair("Windows 10", true).titlebar.skin,
             TitleBarSkin::Win10Dark
         );
+        assert_eq!(pair("Windows 10", false).titlebar.skin, TitleBarSkin::Win10);
         assert_eq!(
-            layout("Windows 10 (light)").titlebar.skin,
-            TitleBarSkin::Win10
-        );
-        assert_eq!(
-            layout("Windows 11 (dark)").titlebar.skin,
+            pair("Windows 11", true).titlebar.skin,
             TitleBarSkin::Win10Dark
         );
-        assert_eq!(
-            layout("Windows 11 (light)").titlebar.skin,
-            TitleBarSkin::Win10
-        );
+        assert_eq!(pair("Windows 11", false).titlebar.skin, TitleBarSkin::Win10);
         let gnome = layout("GNOME");
         assert!(gnome.titlebar.enabled);
         assert_eq!(gnome.titlebar.skin, TitleBarSkin::Gnome);
@@ -6107,14 +7055,8 @@ mod tests {
         );
         assert_eq!(layout("Windows 8").titlebar.skin, TitleBarSkin::Win8);
         assert_eq!(layout("KDE Breeze").titlebar.skin, TitleBarSkin::Breeze);
-        assert_eq!(
-            layout("Ubuntu Ambiance").titlebar.skin,
-            TitleBarSkin::Ambiance
-        );
-        assert_eq!(
-            layout("Ubuntu Radiance").titlebar.skin,
-            TitleBarSkin::Radiance
-        );
+        assert_eq!(pair("Ubuntu", true).titlebar.skin, TitleBarSkin::Ambiance);
+        assert_eq!(pair("Ubuntu", false).titlebar.skin, TitleBarSkin::Radiance);
         assert_eq!(layout("OS/2 Warp").titlebar.skin, TitleBarSkin::Os2);
     }
 
@@ -6266,6 +7208,49 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_launcher_panel_can_be_used_again() {
+        let dir = std::env::temp_dir().join(format!("officiumsera-panels-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut cfg = LauncherCfg::default();
+        cfg.show_search = false;
+        cfg.show_user = false;
+        cfg.show_shortcuts = false;
+        cfg.show_apps = false;
+        cfg.show_power = false;
+        cfg.sections = vec!["pinned 0 0 10 18".to_string()];
+        let clean = save_launcher_panel_in(&dir, "My Panel", &cfg).unwrap();
+        assert_eq!(clean, "My Panel");
+        assert_eq!(saved_names_in(&dir), vec!["My Panel".to_string()]);
+        let text = std::fs::read_to_string(dir.join("My Panel.toml")).unwrap();
+        let saved: SavedLauncherPanel = toml::from_str(&text).unwrap();
+        assert!(!saved.show_search);
+        assert!(!saved.show_user);
+        assert!(!saved.show_apps);
+        assert!(saved.show_pinned);
+        assert!(saved.sections.iter().any(|s| s == "pinned 0 0 10 18"));
+        let flags = saved.flags();
+        assert_eq!(flags.len(), LAUNCHER_SECTION_COUNT);
+        assert!(flags.iter().any(|(key, on)| *key == "show_apps" && !*on));
+        let back = format!("[[bar]]\n\n[bar.launcher]\n{text}");
+        let c = Config::parse(&back).unwrap();
+        let layout = c.bars[0].launcher.section_layout();
+        assert!(layout.custom);
+        assert!(!layout.visible[0]);
+        assert!(layout.visible[2]);
+        assert!(!layout.visible[5]);
+        assert_eq!(
+            layout.rects[2],
+            LauncherRect {
+                x: 0,
+                y: 0,
+                w: 10,
+                h: 18
+            }
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn every_title_bar_skin_has_a_builtin_layout() {
         for skin in TitleBarSkin::ALL {
             // The custom skin is the user's own look, not a built-in layout.
@@ -6274,7 +7259,12 @@ mod tests {
             }
             let found = BUILTIN_LAYOUTS
                 .iter()
-                .any(|(_, text)| Config::parse(text).is_ok_and(|c| c.titlebar.skin == skin));
+                .any(|(_, text)| Config::parse(text).is_ok_and(|c| c.titlebar.skin == skin))
+                || BUILTIN_PAIRS.iter().any(|p| {
+                    [p.dark, p.light]
+                        .iter()
+                        .any(|text| Config::parse(text).is_ok_and(|c| c.titlebar.skin == skin))
+                });
             assert!(found, "no layout uses the title bar skin {}", skin.word());
         }
     }
@@ -6383,18 +7373,21 @@ mod tests {
             )
             .unwrap()
         };
-        for name in [
-            "Windows 7",
-            "Windows 10 (dark)",
-            "Windows 10 (light)",
-            "Windows 11 (dark)",
-            "Windows 11 (light)",
-        ] {
-            let c = layout(name);
-            let bar = &c.bars[0];
-            let last = bar.layout.end.last().expect("no end items");
-            assert_eq!(last.module, "showdesktop", "{name}");
-            assert_eq!(bar.showdesktop.icon, ShowDesktopIcon::None, "{name}");
+        let win7 = layout("Windows 7");
+        let last = win7.bars[0].layout.end.last().expect("no end items");
+        assert_eq!(last.module, "showdesktop");
+        assert_eq!(win7.bars[0].showdesktop.icon, ShowDesktopIcon::None);
+        for name in ["Windows 10", "Windows 11"] {
+            let p = builtin_pair(name).unwrap_or_else(|| panic!("no {name} pair"));
+            for c in [
+                Config::parse(p.dark).unwrap(),
+                Config::parse(p.light).unwrap(),
+            ] {
+                let bar = &c.bars[0];
+                let last = bar.layout.end.last().expect("no end items");
+                assert_eq!(last.module, "showdesktop", "{name}");
+                assert_eq!(bar.showdesktop.icon, ShowDesktopIcon::None, "{name}");
+            }
         }
         for name in ["Windows 9X", "Windows XP", "Windows Vista"] {
             let c = layout(name);
@@ -7863,8 +8856,7 @@ mod tests {
                 if has_launcher && !bar.launcher.sections.is_empty() {
                     // The color-scheme layouts copy the user's own section
                     // arrangement, which is not one of the presets.
-                    let color_scheme =
-                        matches!(*name, "Gruvbox Dark" | "Gruvbox Light" | "Dracula");
+                    let color_scheme = matches!(*name, "Gruvbox" | "Dracula");
                     assert!(
                         color_scheme || launcher_preset_index(&bar.launcher) > 0,
                         "{name}: the panel layout is not a preset"

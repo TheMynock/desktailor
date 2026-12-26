@@ -1,6 +1,10 @@
 # The Windows 95 and 98 taskbar: gray, small, square, with a raised edge
 # around every module, and Quick Launch beside the running windows. Change it
 # like any other bar.
+# The layout's accent color. It is used when Accent color is Layout.
+[theme]
+accent = "#008080"
+
 [titlebar]
 enabled = true
 skin = "win9x"

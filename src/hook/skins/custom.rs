@@ -617,28 +617,36 @@ fn fill_caption(c: &Canvas, r: RECT, s: &CustomStyle, active: bool) {
     );
 }
 
-impl Skin for Custom {
+/// A title bar look that uses the custom style. The Custom skin reads the
+/// style from the shared block; the built-in Gruvbox and Dracula title bars
+/// keep a fixed copy.
+pub trait Look: Send + Sync {
+    fn name(&self) -> &'static str;
+    fn style(&self) -> CustomStyle;
+}
+
+impl<T: Look> Skin for T {
     fn name(&self) -> &'static str {
-        "Custom"
+        Look::name(self)
     }
 
     fn border(&self, scale: f32) -> i32 {
-        let s = shared::read_custom();
+        let s = Look::style(self);
         px((s.border_w as i32).clamp(1, 4), scale)
     }
 
     fn caption(&self, scale: f32) -> i32 {
-        let s = shared::read_custom();
+        let s = Look::style(self);
         px((s.caption_h as i32).clamp(18, 48), scale)
     }
 
     fn buttons(&self, f: &FrameInfo) -> Vec<(Hit, RECT)> {
-        let s = shared::read_custom();
+        let s = Look::style(self);
         layout(f, &s).1
     }
 
     fn shape(&self, f: &FrameInfo) -> Option<Vec<RECT>> {
-        let s = shared::read_custom();
+        let s = Look::style(self);
         if s.tab == 0 || f.w <= 0 || f.h <= 0 {
             return None;
         }
@@ -652,12 +660,12 @@ impl Skin for Custom {
     }
 
     fn corner_radius(&self, f: &FrameInfo) -> i32 {
-        let s = shared::read_custom();
+        let s = Look::style(self);
         corner_px(f, &s)
     }
 
     fn hit(&self, f: &FrameInfo, x: i32, y: i32) -> Option<Hit> {
-        let s = shared::read_custom();
+        let s = Look::style(self);
         if s.tab == 0 {
             return None;
         }
@@ -685,16 +693,27 @@ impl Skin for Custom {
     }
 
     fn paint(&self, c: &Canvas, f: &FrameInfo) {
-        let s: CustomStyle = shared::read_custom();
+        let s: CustomStyle = Look::style(self);
         let cl = f.client;
         let bar = f.bar();
         let tab = s.tab.min(2);
         let rad = corner_px(f, &s);
         let (cap1, cap2) = caption_colors(&s, f.active);
         let face = cap1;
+        // The accent color in use, for the optional accent parts of the skin.
+        let accent = shared::read_accent().unwrap_or(0x3DAEE9);
         let title_col = if f.active { s.text } else { s.text_inactive };
+        let title_col = if s.accent_title && f.active {
+            accent
+        } else {
+            title_col
+        };
         let border = if f.active {
-            s.border
+            if s.accent_border {
+                accent
+            } else {
+                s.border
+            }
         } else {
             mix(s.border, s.caption_inactive, 0.4)
         };
@@ -773,6 +792,13 @@ impl Skin for Custom {
             }
         }
 
+        // A thin accent line along the top of the caption or tab.
+        if s.accent_line && f.active {
+            let line = px(2, f.scale).max(1);
+            let top = if tab == 0 { bar } else { tab_rect(f, &s) };
+            c.fill(rc(top.left, top.top, top.right, top.top + line), accent);
+        }
+
         // The title where the layout puts it, aligned to its zone.
         let (title_rect, btns) = layout(f, &s);
         if let Some((zone, r)) = title_rect {
@@ -803,7 +829,11 @@ impl Skin for Custom {
             0
         };
         let hover_col = if f.active {
-            s.hover
+            if s.accent_hover {
+                accent
+            } else {
+                s.hover
+            }
         } else {
             mix(s.hover, s.caption_inactive, 0.45)
         };
@@ -1027,5 +1057,141 @@ impl Skin for Custom {
                 }
             }
         }
+    }
+
+    fn has_part(&self, part: u32) -> bool {
+        let s = Look::style(self);
+        [s.layout_left, s.layout_center, s.layout_right]
+            .iter()
+            .any(|z| shared::zone_parts(*z).contains(&part))
+    }
+
+    fn icon_menu(&self) -> bool {
+        Look::style(self).icon_menu
+    }
+}
+
+impl Look for Custom {
+    fn name(&self) -> &'static str {
+        "Custom"
+    }
+
+    fn style(&self) -> CustomStyle {
+        shared::read_custom()
+    }
+}
+
+/// A built-in title bar drawn with the custom style: fixed colors, height,
+/// border and button style, the same as one of the built-in layouts.
+pub struct Builtin {
+    pub name: &'static str,
+    pub look: fn() -> CustomStyle,
+}
+
+impl Look for Builtin {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+
+    fn style(&self) -> CustomStyle {
+        (self.look)()
+    }
+}
+
+/// The settings the three built-in color-scheme looks share: a 24-pixel
+/// caption, a 2-pixel border, bold Segoe UI title on the left, Minimize,
+/// Maximize and Close on the right, and vertical bar buttons.
+fn builtin_style() -> CustomStyle {
+    CustomStyle {
+        caption_h: 24,
+        border_w: 2,
+        font: 0,
+        bold: true,
+        glyphs: 0,
+        glyph_mode: 0,
+        button_style: 3,
+        button_bg: false,
+        button_width: 24,
+        button_gap: 0,
+        gradient: 0,
+        surface: 0,
+        tab: 0,
+        corner_radius: 0,
+        layout_left: shared::pack_zone(["title"]),
+        layout_center: 0,
+        layout_right: shared::pack_zone(["min", "max", "close"]),
+        icon_menu: true,
+        title_shadow: false,
+        ..CustomStyle::default()
+    }
+}
+
+/// Gruvbox Dark: a warm charcoal caption with cream text.
+pub fn gruvbox_dark() -> CustomStyle {
+    CustomStyle {
+        caption: 0x3C3836,
+        caption_inactive: 0x32302F,
+        caption_end: 0x282828,
+        caption_end_inactive: 0x282828,
+        text: 0xFBF1C7,
+        text_inactive: 0xA89984,
+        border: 0x504945,
+        button: 0x504945,
+        glyph: 0xEBDBB2,
+        close: 0xCC241D,
+        close_glyph: 0xFBF1C7,
+        hover: 0x665C54,
+        pressed: 0x1D2021,
+        light_min: 0xFABD2F,
+        light_max: 0xB8BB26,
+        light_close: 0xFB4934,
+        ..builtin_style()
+    }
+}
+
+/// Gruvbox Light: a soft cream caption with dark warm gray text.
+pub fn gruvbox_light() -> CustomStyle {
+    CustomStyle {
+        caption: 0xEBDBB2,
+        caption_inactive: 0xD5C4A1,
+        caption_end: 0xD5C4A1,
+        caption_end_inactive: 0xD5C4A1,
+        text: 0x282828,
+        text_inactive: 0x7C6F64,
+        border: 0xA89984,
+        button: 0xD5C4A1,
+        glyph: 0x3C3836,
+        close: 0xCC241D,
+        close_glyph: 0xFBF1C7,
+        hover: 0xBDAE93,
+        pressed: 0xA89984,
+        light_min: 0xB57614,
+        light_max: 0x79740E,
+        light_close: 0x9D0006,
+        ..builtin_style()
+    }
+}
+
+/// Dracula: a purple-gray caption with a lavender border, and bar buttons in
+/// the pale peach, mint and orchid of the Dracula title bar.
+pub fn dracula() -> CustomStyle {
+    CustomStyle {
+        caption: 0x282A36,
+        caption_inactive: 0x21222C,
+        caption_end: 0x44475A,
+        caption_end_inactive: 0x282A36,
+        text: 0xF8F8F2,
+        text_inactive: 0x6272A4,
+        border: 0x9571C3,
+        button: 0x44475A,
+        glyph: 0xF8F8F2,
+        close: 0xCE83DF,
+        close_glyph: 0xF8F8F2,
+        hover: 0x6272A4,
+        pressed: 0x191A21,
+        light_min: 0xF5C4A1,
+        light_max: 0x84F2B6,
+        light_close: 0xCE83DF,
+        ..builtin_style()
     }
 }

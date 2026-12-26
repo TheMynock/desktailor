@@ -173,12 +173,74 @@ static WARM: Once = Once::new();
 pub fn warm() {
     WARM.call_once(|| {
         std::thread::spawn(|| {
+            custom_ids();
             let map = link_index();
             if let Ok(mut guard) = shortcut_index().lock() {
                 *guard = map;
             }
         });
     });
+}
+
+/// Program paths of the shortcuts in one custom destinations file.
+fn custom_targets(file: &Path) -> Vec<PathBuf> {
+    let Ok(data) = std::fs::read(file) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for chunk in custom_chunks(&data) {
+        let Some(link) = custom_link(chunk) else {
+            continue;
+        };
+        let mut path = [0u16; 1024];
+        if unsafe { link.GetPath(&mut path, std::ptr::null_mut(), 0) }.is_ok() {
+            let text = wide(&path);
+            if !text.is_empty() {
+                out.push(PathBuf::from(text));
+            }
+        }
+    }
+    out
+}
+
+/// Jump list hashes of apps whose app id lives only on the process. A window
+/// property store and `GetApplicationUserModelId` do not give that id to
+/// another program, but the app's own tasks link back to its program, so the
+/// hash is found from the CustomDestinations files. Keyed by program path.
+fn custom_ids() -> &'static HashMap<String, String> {
+    static IDS: OnceLock<HashMap<String, String>> = OnceLock::new();
+    IDS.get_or_init(|| {
+        let mut out = HashMap::new();
+        let Some(dir) = store_dir("CustomDestinations") else {
+            return out;
+        };
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return out;
+        };
+        init_com();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            let Some(stem) = name.strip_suffix(".customdestinations-ms") else {
+                continue;
+            };
+            for target in custom_targets(&path) {
+                if target
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+                {
+                    out.entry(target.to_string_lossy().to_lowercase())
+                        .or_insert_with(|| stem.to_string());
+                }
+            }
+        }
+        out
+    })
+}
+
+fn custom_id(exe: &Path) -> Option<String> {
+    let key = exe.to_string_lossy().to_lowercase();
+    custom_ids().get(&key).cloned()
 }
 
 /// The app id of the shortcut that starts this program, if one has it.
@@ -321,14 +383,21 @@ fn store_dir(kind: &str) -> Option<PathBuf> {
     )
 }
 
-fn list_file(app_id: &str, custom: bool) -> Option<PathBuf> {
+/// The file for an app id hash. Windows drops the leading zeros of a hash in
+/// the file name, so try the trimmed form too.
+fn list_file_hash(hash: &str, custom: bool) -> Option<PathBuf> {
     let (dir, ext) = if custom {
         ("CustomDestinations", "customDestinations-ms")
     } else {
         ("AutomaticDestinations", "automaticDestinations-ms")
     };
-    let file = store_dir(dir)?.join(format!("{app_id}.{ext}"));
-    file.exists().then_some(file)
+    let dir = store_dir(dir)?;
+    let trimmed = hash.trim_start_matches('0').to_ascii_lowercase();
+    let padded = format!("{trimmed:0>16}");
+    [padded, trimmed]
+        .into_iter()
+        .map(|name| dir.join(format!("{name}.{ext}")))
+        .find(|file| file.exists())
 }
 
 /// One parsed file, kept until the shell rewrites it. Reading a list costs a
@@ -476,13 +545,9 @@ const LNK_START: [u8; 20] = [
     0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46, // ...-C000-000000000046}
 ];
 
-/// Read a custom destinations file: the app's own tasks ("New window" and the
-/// like). Each task is stored as a shortcut, after a 16-byte class id, with no
-/// length field. So we find the shortcut headers and cut the file there.
-fn read_custom(file: &Path) -> Vec<Item> {
-    let Ok(data) = std::fs::read(file) else {
-        return Vec::new();
-    };
+/// Split a custom destinations file at each shortcut header. Each task is
+/// stored as a shortcut, after a 16-byte class id, with no length field.
+fn custom_chunks(data: &[u8]) -> Vec<&[u8]> {
     let mut starts: Vec<usize> = Vec::new();
     let mut i = 0;
     while i + LNK_START.len() <= data.len() {
@@ -493,25 +558,37 @@ fn read_custom(file: &Path) -> Vec<Item> {
             i += 1;
         }
     }
+    starts
+        .iter()
+        .enumerate()
+        .map(|(n, start)| {
+            let end = starts.get(n + 1).copied().unwrap_or(data.len());
+            &data[*start..end]
+        })
+        .collect()
+}
 
+/// The shortcut in one chunk of a custom destinations file.
+fn custom_link(chunk: &[u8]) -> Option<IShellLinkW> {
+    let stream = unsafe { SHCreateMemStream(Some(chunk)) }?;
+    let link: IShellLinkW =
+        unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }.ok()?;
+    let persist: IPersistStream = link.cast().ok()?;
+    unsafe { persist.Load(&stream) }.ok()?;
+    Some(link)
+}
+
+/// Read a custom destinations file: the app's own tasks ("New window" and the
+/// like).
+fn read_custom(file: &Path) -> Vec<Item> {
+    let Ok(data) = std::fs::read(file) else {
+        return Vec::new();
+    };
     let mut items: Vec<Item> = Vec::new();
-    for (n, start) in starts.iter().enumerate() {
-        let end = starts.get(n + 1).copied().unwrap_or(data.len());
-        let chunk = &data[*start..end];
-        let Some(stream) = (unsafe { SHCreateMemStream(Some(chunk)) }) else {
+    for chunk in custom_chunks(&data) {
+        let Some(link) = custom_link(chunk) else {
             continue;
         };
-        let Ok(link) = (unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) })
-            as Result<IShellLinkW, _>
-        else {
-            break;
-        };
-        let Ok(persist) = link.cast::<IPersistStream>() else {
-            break;
-        };
-        if unsafe { persist.Load(&stream) }.is_err() {
-            continue;
-        }
         let mut path = [0u16; 1024];
         let mut desc = [0u16; 512];
         let mut args = [0u16; 512];
@@ -644,7 +721,7 @@ pub fn tasks_for(id: &str, max: usize) -> Vec<Item> {
 
 fn for_id(id: &str, custom: bool, max: usize) -> Vec<Item> {
     init_com();
-    match list_file(&app_hash(id), custom) {
+    match list_file_hash(&app_hash(id), custom) {
         Some(file) => cached(&file).into_iter().take(max).collect(),
         None => Vec::new(),
     }
@@ -652,8 +729,18 @@ fn for_id(id: &str, custom: bool, max: usize) -> Vec<Item> {
 
 fn entries(hwnd: isize, exe: Option<&Path>, custom: bool, max: usize) -> Vec<Item> {
     init_com();
-    for id in app_ids(hwnd, exe) {
-        if let Some(file) = list_file(&app_hash(&id), custom) {
+    let mut hashes: Vec<String> = app_ids(hwnd, exe)
+        .into_iter()
+        .map(|id| app_hash(&id))
+        .collect();
+    // An app id set only on the process is invisible to other programs. Its
+    // jump list is still on disk, named by the hash of that id; the tasks in
+    // the custom destinations file point at the program itself.
+    if let Some(hash) = exe.and_then(custom_id) {
+        hashes.push(hash);
+    }
+    for hash in hashes {
+        if let Some(file) = list_file_hash(&hash, custom) {
             let items = cached(&file);
             if !items.is_empty() {
                 return items.into_iter().take(max).collect();

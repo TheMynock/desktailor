@@ -45,7 +45,7 @@ pub fn list() -> &'static [Box<dyn Skin>] {
             Box::new(aqua::Aqua),
             Box::new(elementary::Elementary),
             Box::new(gnome::Gnome),
-            Box::new(slate::Slate),
+            Box::new(slate::Slate { light: false }),
             Box::new(beos::Beos),
             Box::new(nextstep::NextStep),
             Box::new(win31::Win31),
@@ -65,6 +65,19 @@ pub fn list() -> &'static [Box<dyn Skin>] {
             Box::new(radiance::Radiance),
             Box::new(os2::Os2),
             Box::new(custom::Custom),
+            Box::new(custom::Builtin {
+                name: "Gruvbox Dark",
+                look: custom::gruvbox_dark,
+            }),
+            Box::new(custom::Builtin {
+                name: "Gruvbox Light",
+                look: custom::gruvbox_light,
+            }),
+            Box::new(custom::Builtin {
+                name: "Dracula",
+                look: custom::dracula,
+            }),
+            Box::new(slate::Slate { light: true }),
         ]
     })
 }

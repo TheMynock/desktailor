@@ -10,7 +10,7 @@ const WHITE: u32 = 0xFFFFFF;
 const ACCENT: u32 = 0x3DAEE9;
 
 /// Ink: the thinnest of the slate designs. No side borders, only a bottom
-/// rule, a short blue underline under the active title and a small grid mark
+/// rule, a short accent underline under the active title and a small grid mark
 /// at the left. The buttons show a face only on hover.
 pub struct Ink;
 
@@ -80,7 +80,12 @@ impl Skin for Ink {
         let text = if f.active { 0xE8EEF4 } else { 0x8B97A4 };
         let glyph = if f.active { 0xDFE7EE } else { 0x74808D };
         let glyph_disabled = if f.active { 0x56616C } else { 0x424C56 };
-        let dots = if f.active { ACCENT } else { 0x4D5A67 };
+        let accent = crate::shared::read_accent().unwrap_or(ACCENT);
+        let dots = if f.active {
+            accent
+        } else {
+            mix(accent, face, 0.55)
+        };
 
         c.fill(rc(0, 0, f.w, cl.top), face);
         c.fill(rc(0, cl.bottom, f.w, f.h), face);
@@ -95,7 +100,7 @@ impl Skin for Ink {
             let x0 = bar.left + 14 * u;
             let w = 78 * u;
             let r = rc(x0, bar.bottom - 2 * u, (x0 + w).min(bar.right), bar.bottom);
-            c.gradient_h(r, &[(ACCENT, 0.0), (face, 1.0)]);
+            c.gradient_h(r, &[(accent, 0.0), (face, 1.0)]);
         }
 
         // A two by two grid of small squares at the left.

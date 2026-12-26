@@ -3,7 +3,7 @@ use windows::Win32::Graphics::Gdi::{
     DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
 };
 
-use crate::gfx::{px, rc, Canvas};
+use crate::gfx::{mix, px, rc, Canvas};
 use crate::skin::{FrameInfo, Hit, Skin};
 
 struct Colors {
@@ -42,10 +42,37 @@ const INACTIVE: Colors = Colors {
     close_glyph: 0xF0F3F6,
 };
 
-/// Slate Line: the original title bar for the Default layout. It uses the
-/// bar's own dark slate colour, one short blue accent mark at the left, flat
-/// line glyphs, and a thin neutral frame.
-pub struct Slate;
+const LIGHT_ACTIVE: Colors = Colors {
+    face: 0xEEF1F5,
+    border: 0xB4BEC9,
+    title: 0x1B2430,
+    accent: 0x2A7FC0,
+    glyph: 0x2A3542,
+    glyph_disabled: 0xA3AEBA,
+    pressed: 0xD8E0E8,
+    close_pressed: 0xB8342D,
+    close_glyph: 0xFFFFFF,
+};
+
+const LIGHT_INACTIVE: Colors = Colors {
+    face: 0xE7EBF0,
+    border: 0xAAB4C0,
+    title: 0x6D7986,
+    accent: 0x9AAFC3,
+    glyph: 0x7C8896,
+    glyph_disabled: 0xB4BEC9,
+    pressed: 0xD0D8E1,
+    close_pressed: 0x7D3B38,
+    close_glyph: 0xF0F3F6,
+};
+
+/// Slate Line and its light look: the original title bar for the Default
+/// layout. It uses the bar's own slate colour, one short accent mark at the
+/// left, flat line glyphs, and a thin neutral frame. The light look uses a
+/// pale slate face with dark text.
+pub struct Slate {
+    pub light: bool,
+}
 
 fn button_rects(f: &FrameInfo) -> Vec<(Hit, RECT)> {
     let bar = f.bar();
@@ -137,7 +164,11 @@ fn draw_glyph(c: &Canvas, f: &FrameInfo, hit: Hit, r: RECT, col: u32) {
 
 impl Skin for Slate {
     fn name(&self) -> &'static str {
-        "Slate Line"
+        if self.light {
+            "Slate Light"
+        } else {
+            "Slate Line"
+        }
     }
 
     fn border(&self, scale: f32) -> i32 {
@@ -155,7 +186,12 @@ impl Skin for Slate {
     fn paint(&self, c: &Canvas, f: &FrameInfo) {
         let cl = f.client;
         let bar = f.bar();
-        let p = if f.active { &ACTIVE } else { &INACTIVE };
+        let p = match (f.active, self.light) {
+            (true, false) => &ACTIVE,
+            (true, true) => &LIGHT_ACTIVE,
+            (false, false) => &INACTIVE,
+            (false, true) => &LIGHT_INACTIVE,
+        };
         let line = px(1, f.scale).max(1);
 
         // Outer ring and title bar share the bar's slate colour.
@@ -170,13 +206,20 @@ impl Skin for Slate {
             c.frame(full, line, p.border);
         }
 
-        // Blue accent mark at the left.
+        // Accent mark at the left. It follows the Windows accent color; an
+        // inactive window shows a muted mix of it.
+        let accent = crate::shared::read_accent().unwrap_or(p.accent);
+        let mark = if f.active {
+            accent
+        } else {
+            mix(accent, p.face, 0.55)
+        };
         let bh = bar.bottom - bar.top;
         let mw = px(3, f.scale).max(2);
         let mh = px(14, f.scale).min(bh - 4 * line).max(6);
         let mx = bar.left + px(11, f.scale);
         let my = bar.top + (bh - mh) / 2;
-        accent_pill(c, rc(mx, my, mx + mw, my + mh), p.accent);
+        accent_pill(c, rc(mx, my, mx + mw, my + mh), mark);
 
         let btns = button_rects(f);
         let text_right =

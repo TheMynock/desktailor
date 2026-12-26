@@ -1,5 +1,9 @@
 # Windows 3.1: a clear dock with flat controls, so the bar shows no frame
 # of its own. The title bars have the old gray 3D look.
+# The layout's accent color. It is used when Accent color is Layout.
+[theme]
+accent = "#3366AA"
+
 [titlebar]
 enabled = true
 skin = "win31"

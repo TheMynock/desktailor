@@ -1,5 +1,9 @@
 # Island Dark: a dark glass island at the top of the screen, a dark dock at
 # the bottom, and a dark glass title bar for other windows.
+# The layout's accent color. It is used when Accent color is Layout.
+[theme]
+accent = "#3DAEE9"
+
 [titlebar]
 enabled = true
 skin = "custom"

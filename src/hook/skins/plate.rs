@@ -40,7 +40,7 @@ const INACTIVE: Colors = Colors {
 };
 
 /// Plate: a slightly lighter slate plate with a soft top highlight, a centred
-/// title beside a blue status dot, and separate rounded keycap buttons.
+/// title beside a status dot, and separate rounded keycap buttons.
 pub struct Plate;
 
 fn button_rects(f: &FrameInfo) -> Vec<(Hit, RECT)> {
@@ -128,7 +128,14 @@ impl Skin for Plate {
         let text_right = btns.iter().map(|(_, r)| r.left).min().unwrap_or(bar.right) - 10 * u;
         let text_left = bar.left + 10 * u;
 
-        // The centred title, with its blue status dot on the left.
+        // The centred title, with its status dot on the left. The dot follows
+        // the Windows accent color; an inactive window shows a muted mix.
+        let accent = crate::shared::read_accent().unwrap_or(p.dot);
+        let dot_color = if f.active {
+            accent
+        } else {
+            mix(accent, p.bottom, 0.55)
+        };
         let font = c.font_smooth("Segoe UI", px(13, f.scale).max(c.sc(11)), true);
         let dot = 7 * u;
         let gap = 8 * u;
@@ -141,7 +148,7 @@ impl Skin for Plate {
         let room = (text_right - text_left).max(0);
         let start = text_left + ((room - total) / 2).max(0);
         let cy = bar.top + (bar.bottom - bar.top) / 2;
-        c.circle(start + dot / 2, cy, dot / 2, p.dot);
+        c.circle(start + dot / 2, cy, dot / 2, dot_color);
         if tw > 0 {
             c.text(
                 &font,

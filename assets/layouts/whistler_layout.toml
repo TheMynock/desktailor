@@ -1,5 +1,9 @@
 # Windows Whistler: the pale blue Watercolor theme from the early Windows XP
 # beta builds, with a light blue taskbar and a green Start button.
+# The layout's accent color. It is used when Accent color is Layout.
+[theme]
+accent = "#2A7FC0"
+
 [titlebar]
 enabled = true
 skin = "whistler"

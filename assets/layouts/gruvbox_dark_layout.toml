@@ -2,51 +2,18 @@
 # media sit on the left, the launcher and open windows in the middle, and the
 # tray, volume, recycle bin, clock and system button on the right. Other
 # windows get a dark Gruvbox title bar with vertical bar buttons.
+# The layout's accent color. It is used when Accent color is Layout.
+[theme]
+accent = "#FE8019"
+
 [titlebar]
 enabled = true
-skin = "custom"
-
-[titlebar.custom]
-caption = "#3C3836"
-caption_inactive = "#32302F"
-caption_end = "#282828"
-caption_end_inactive = "#282828"
-text = "#FBF1C7"
-text_inactive = "#A89984"
-border = "#504945"
-button = "#504945"
-glyph = "#EBDBB2"
-close = "#CC241D"
-close_glyph = "#FBF1C7"
-hover = "#665C54"
-pressed = "#1D2021"
-light_min = "#FABD2F"
-light_max = "#B8BB26"
-light_close = "#FB4934"
-height = 24
-thickness = 2
-font = "Segoe UI"
-bold = true
-title_shadow = false
-glyphs = "lines"
-glyph_mode = "always"
-layout_left = ["title"]
-layout_center = []
-layout_right = ["min", "max", "close"]
-button_style = "bars"
-button_bg = false
-button_width = 24
-button_gap = 0
-icon_menu = true
-gradient = "none"
-surface = "solid"
-tab = "none"
-corner_radius = 0
+skin = "gruvbox_dark"
 
 [[bar]]
 
 [bar.panel]
-name = "Gruvbox Dark"
+name = "Gruvbox"
 edge = "top"
 monitor = 1
 mode = "full"

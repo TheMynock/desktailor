@@ -1,6 +1,10 @@
 # MATE: two gray panels. The top panel has the Applications menu, the
 # window title, the system monitor, the tray and the clock; the bottom panel
 # has the window list, the workspace switcher and the recycle bin.
+# The layout's accent color. It is used when Accent color is Layout.
+[theme]
+accent = "#4CAF50"
+
 [titlebar]
 enabled = true
 skin = "gnome"

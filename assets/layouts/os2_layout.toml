@@ -1,5 +1,9 @@
 # OS/2 Warp: the grey Presentation Manager bar at the top with the Warp
 # title bar.
+# The layout's accent color. It is used when Accent color is Layout.
+[theme]
+accent = "#2E7DCE"
+
 [titlebar]
 enabled = true
 skin = "os2"

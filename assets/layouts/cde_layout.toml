@@ -1,5 +1,9 @@
 # The CDE panel: a chunky gray bottom bar with workspaces, a launcher
 # and a bold title bar on windows.
+# The layout's accent color. It is used when Accent color is Layout.
+[theme]
+accent = "#4A6EA8"
+
 [titlebar]
 enabled = true
 skin = "cde"

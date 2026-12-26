@@ -1,5 +1,9 @@
 # Mac OS 8 and 9: the Platinum menu bar at the top with the rainbow apple,
 # and a gray dock at the bottom with the open windows.
+# The layout's accent color. It is used when Accent color is Layout.
+[theme]
+accent = "#3366CC"
+
 [titlebar]
 enabled = true
 skin = "platinum"

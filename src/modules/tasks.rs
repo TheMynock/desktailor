@@ -256,13 +256,17 @@ impl Module for TasksModule {
             if std::mem::take(&mut state.borrow_mut().suppress_click) {
                 return;
             }
-            if let Some(row) = row_at(&state.borrow(), index as usize) {
+            // Drop the borrow before the call: starting an app pumps Windows
+            // messages, and a nested message can read or move the state.
+            let row = row_at(&state.borrow(), index as usize);
+            if let Some(row) = row {
                 activate_row(&state, row);
             }
         });
         let state = self.state.clone();
         tasks.on_close(move |index| {
-            if let Some(row) = row_at(&state.borrow(), index as usize) {
+            let row = row_at(&state.borrow(), index as usize);
+            if let Some(row) = row {
                 close_row(&state, row);
             }
         });
@@ -270,7 +274,8 @@ impl Module for TasksModule {
         // Right click asks for a context menu on that button.
         let state = self.state.clone();
         tasks.on_context(move |index| {
-            if let Some(row) = row_at(&state.borrow(), index as usize) {
+            let row = row_at(&state.borrow(), index as usize);
+            if let Some(row) = row {
                 show_menu(&state, row);
             }
         });

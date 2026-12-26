@@ -1,51 +1,18 @@
 # Gruvbox Light: the same top bar as Gruvbox Dark in the light Gruvbox
 # palette. The bar is soft cream, the text dark warm gray, and other windows
 # get a light Gruvbox title bar with dark vertical bar buttons.
+# The layout's accent color. It is used when Accent color is Layout.
+[theme]
+accent = "#AF3A03"
+
 [titlebar]
 enabled = true
-skin = "custom"
-
-[titlebar.custom]
-caption = "#EBDBB2"
-caption_inactive = "#D5C4A1"
-caption_end = "#D5C4A1"
-caption_end_inactive = "#D5C4A1"
-text = "#282828"
-text_inactive = "#7C6F64"
-border = "#A89984"
-button = "#D5C4A1"
-glyph = "#3C3836"
-close = "#CC241D"
-close_glyph = "#FBF1C7"
-hover = "#BDAE93"
-pressed = "#A89984"
-light_min = "#B57614"
-light_max = "#79740E"
-light_close = "#9D0006"
-height = 24
-thickness = 2
-font = "Segoe UI"
-bold = true
-title_shadow = false
-glyphs = "lines"
-glyph_mode = "always"
-layout_left = ["title"]
-layout_center = []
-layout_right = ["min", "max", "close"]
-button_style = "bars"
-button_bg = false
-button_width = 24
-button_gap = 0
-icon_menu = true
-gradient = "none"
-surface = "solid"
-tab = "none"
-corner_radius = 0
+skin = "gruvbox_light"
 
 [[bar]]
 
 [bar.panel]
-name = "Gruvbox Light"
+name = "Gruvbox"
 edge = "top"
 monitor = 1
 mode = "full"

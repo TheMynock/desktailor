@@ -1,5 +1,9 @@
 # Windows Vista: a dark glass taskbar with the round Start orb and Quick
 # Launch beside the open windows.
+# The layout's accent color. It is used when Accent color is Layout.
+[theme]
+accent = "#2A7FC0"
+
 [titlebar]
 enabled = true
 skin = "vista"

@@ -1,4 +1,8 @@
 # Windows 8: the flat dark blue taskbar with a blue flag.
+# The layout's accent color. It is used when Accent color is Layout.
+[theme]
+accent = "#2B5C8F"
+
 [titlebar]
 enabled = true
 skin = "win8"

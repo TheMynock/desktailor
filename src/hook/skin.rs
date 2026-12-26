@@ -128,6 +128,15 @@ pub trait Skin: Send + Sync {
     fn hit(&self, _f: &FrameInfo, _x: i32, _y: i32) -> Option<Hit> {
         None
     }
+    /// True when the title bar layout holds this part. Only the skins that
+    /// lay out their own parts (the custom look) can say yes.
+    fn has_part(&self, _part: u32) -> bool {
+        false
+    }
+    /// True when a click on the app icon opens the window menu.
+    fn icon_menu(&self) -> bool {
+        true
+    }
 }
 
 fn contains(r: &RECT, x: i32, y: i32) -> bool {

@@ -170,7 +170,15 @@ impl Skin for Dock {
             let mx = chip.left + left_pad;
             let mh = 18 * u;
             let my = bar.top + (bar.bottom - bar.top - mh) / 2;
-            c.round_rect(rc(mx, my, mx + mark_w, my + mh), 2 * u, p.mark);
+            // The mark follows the Windows accent color; an inactive window
+            // shows a muted mix.
+            let accent = crate::shared::read_accent().unwrap_or(p.mark);
+            let mark = if f.active {
+                accent
+            } else {
+                mix(accent, p.chip, 0.55)
+            };
+            c.round_rect(rc(mx, my, mx + mark_w, my + mh), 2 * u, mark);
             c.text(
                 &font,
                 rc(

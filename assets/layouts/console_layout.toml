@@ -1,4 +1,8 @@
 # A thin, dark, text-only bar like a terminal status line.
+# The layout's accent color. It is used when Accent color is Layout.
+[theme]
+accent = "#42D66E"
+
 [titlebar]
 enabled = true
 skin = "win10_dark"

@@ -27,6 +27,7 @@ mod power;
 mod search;
 mod session;
 mod taskbar;
+mod theme;
 mod titlebar;
 mod tooltip;
 mod ui;
@@ -37,8 +38,9 @@ mod weather;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::Mutex;
+use std::time::Instant;
 
 use slint::platform::PointerEventButton;
 use windows::core::w;
@@ -66,6 +68,12 @@ const WM_APPBAR_CALLBACK: u32 = WM_APP + 1;
 const WM_CONFIG_CHANGED: u32 = WM_APP + 2;
 /// Our own save: reload the config now, without the watcher's wait.
 const WM_CONFIG_RELOAD: u32 = WM_APP + 6;
+/// Look at the Windows mode after a color change message.
+const WM_THEME_CHECK: u32 = WM_APP + 7;
+/// Look at the accent after a wallpaper sample or a wallpaper change.
+const WM_ACCENT_CHECK: u32 = WM_APP + 8;
+/// Windows says the DWM colorization color (the accent color) changed.
+const WM_DWMCOLORIZATIONCOLORCHANGED: u32 = 0x0320;
 /// A module needs the bar placed again with a new length (dock mode).
 const WM_REPOSITION: u32 = WM_APP + 5;
 // Not exported by the windows-crate modules we import. Without this constant
@@ -80,6 +88,10 @@ const TIMER_FULLSCREEN: usize = 5;
 const TIMER_AUTOHIDE: usize = 6;
 /// Sets the shell up again once, after the last bar of a batch is placed.
 const TIMER_SHELL: usize = 7;
+/// Checks the Windows light or dark mode for a change that no message told.
+const TIMER_THEME: usize = 8;
+/// A short second look after a color change message.
+const TIMER_THEME_RETRY: usize = 9;
 /// How close the pointer must come to an edge to pull a hidden bar out.
 const AUTOHIDE_BAND: i32 = 3;
 /// The pointer may wobble this far outside the bar before it goes away.
@@ -93,6 +105,18 @@ static CONFIG: Mutex<Option<Config>> = Mutex::new(None);
 /// The file stamp of the config last applied, so a reload asked for twice
 /// (by our own save and by the watcher) does its work only once.
 static LAST_CONFIG_STAMP: Mutex<Option<(u64, u128)>> = Mutex::new(None);
+/// The Windows modes last seen, so a look that finds no change does no work.
+static THEME_MODES: Mutex<Option<(bool, bool)>> = Mutex::new(None);
+
+/// The accent the bars showed last, so a look that finds no change does no
+/// work.
+static ACCENT_SHOWN: Mutex<Option<u32>> = Mutex::new(None);
+/// True while a look at the Windows mode and accent is waiting in the message
+/// queue: several messages about one change need only one look.
+static THEME_CHECK_PENDING: AtomicBool = AtomicBool::new(false);
+/// Short retries left for a Windows mode change whose registry value lands
+/// after the message that announced it.
+static THEME_RETRIES: AtomicU8 = AtomicU8::new(0);
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 /// True once Windows has ended the session and the cleanup has started.
 static SESSION_ENDING: AtomicBool = AtomicBool::new(false);
@@ -410,6 +434,17 @@ pub fn set_dock_want(px: i32) {
             }
         }
     }
+}
+
+/// True when the settings window saved only program-wide options (the accent
+/// or the wallpaper). The next config reload can skip the bar setup: no bar
+/// or module setting changed.
+static PROGRAM_SAVE: AtomicBool = AtomicBool::new(false);
+
+/// Mark the next config reload as one that changed no bar. Call it right
+/// after the settings window saves the accent or the wallpaper.
+pub fn mark_program_save() {
+    PROGRAM_SAVE.store(true, Ordering::SeqCst);
 }
 
 /// Ask the bars to read the config file again. The settings window calls this
@@ -1590,7 +1625,197 @@ pub fn strictest(a: TaskbarMode, b: TaskbarMode) -> TaskbarMode {
     }
 }
 
+/// Put a paired layout on the half of the Windows light or dark mode that is
+/// set now. The bar follows the Windows mode and the title bar the app mode.
+/// Writes the config only when a color or the title bar skin must change.
+pub fn follow_windows_mode() {
+    let (system_light, apps_light) = theme::modes();
+    // Remember the mode: a message about this change needs no second look.
+    *THEME_MODES.lock().unwrap_or_else(|e| e.into_inner()) = Some((system_light, apps_light));
+    let cfg = config::file_config();
+    if !cfg.theme.follow_windows || !cfg.theme.follows_pair() {
+        return;
+    }
+    match config::set_pair_side(&config::config_path(), system_light, apps_light) {
+        Ok(true) => {
+            config::refresh_baseline();
+            let hwnd = bar_hwnd(0);
+            if !hwnd.0.is_null() {
+                unsafe {
+                    let _ = PostMessageW(hwnd, WM_CONFIG_RELOAD, WPARAM(0), LPARAM(0));
+                }
+            }
+            popup::refresh_windows_mode_ui();
+        }
+        Ok(false) => {}
+        Err(e) => crate::warn!("windows mode: could not switch the paired layout: {e}"),
+    }
+}
+
+/// Read the Windows modes and remember them. True when either mode is not
+/// what the last look saw.
+fn windows_modes_changed() -> bool {
+    let now = theme::modes();
+    let mut last = THEME_MODES.lock().unwrap_or_else(|e| e.into_inner());
+    let changed = *last != Some(now);
+    *last = Some(now);
+    changed
+}
+
+/// Put the accent color on every bar, every open window and the title bar
+/// skins.
+fn refresh_accent() {
+    let start = Instant::now();
+    HOSTS.with(|h| {
+        for host in h.borrow().iter().flatten() {
+            host.apply_accent();
+        }
+    });
+    log_slow("bar repaint", start, 20);
+    let start = Instant::now();
+    popup::refresh_accent_theme();
+    log_slow("menu colors", start, 20);
+    let start = Instant::now();
+    popup::refresh_accent_ui();
+    log_slow("settings accent controls", start, 20);
+    let start = Instant::now();
+    titlebar::refresh_accent();
+    log_slow("title bar accent", start, 20);
+}
+
+/// Write a line to the log when a step took longer than `limit_ms`. Used to
+/// find slow steps.
+fn log_slow(what: &str, start: Instant, limit_ms: u128) {
+    let ms = start.elapsed().as_millis();
+    if ms >= limit_ms {
+        crate::warn!("accent: {what} took {ms} ms");
+    }
+}
+
+/// Look at the accent in use: pick a color from a new wallpaper picture and
+/// show a changed accent on the bars and windows. True when the accent color
+/// changed.
+fn accent_check() -> bool {
+    let start = Instant::now();
+    theme::refresh_wallpaper_accent();
+    log_slow("wallpaper accent request", start, 20);
+    let word = theme::accent_word();
+    let changed = {
+        let mut guard = ACCENT_SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+        let previous = *guard;
+        *guard = Some(word);
+        previous.is_none_or(|w| w != word)
+    };
+    if changed {
+        crate::warn!("accent: in use is now #{word:06X}");
+        refresh_accent();
+    }
+    changed
+}
+
+/// Ask for a fresh look at the accent color, from the main thread.
+pub fn request_accent_check() {
+    let hwnd = bar_hwnd(0);
+    if !hwnd.0.is_null() {
+        unsafe {
+            let _ = PostMessageW(hwnd, WM_ACCENT_CHECK, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// Ask for a look at the Windows mode and accent on the main thread. Several
+/// messages about one change need only one look.
+unsafe fn request_theme_check(hwnd: HWND) {
+    if !THEME_CHECK_PENDING.swap(true, Ordering::SeqCst)
+        && PostMessageW(hwnd, WM_THEME_CHECK, WPARAM(0), LPARAM(0)).is_err()
+    {
+        THEME_CHECK_PENDING.store(false, Ordering::SeqCst);
+    }
+}
+
+/// The wallpaper module put a picture or a solid color on the main screen:
+/// sample the accent from it now.
+pub fn wallpaper_applied(picture: Option<std::path::PathBuf>, color: Option<(u8, u8, u8)>) {
+    theme::wallpaper_applied(picture, color);
+    request_accent_check();
+}
+
+/// Ask for a fresh look at the accent color from a worker thread, which can
+/// only hold the window as a number.
+pub fn post_theme_check(hwnd: isize) {
+    if hwnd != 0 {
+        unsafe {
+            let _ = PostMessageW(
+                HWND(hwnd as *mut std::ffi::c_void),
+                WM_ACCENT_CHECK,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
+    }
+}
+
+/// A look at the Windows mode: bring a paired layout to the matching half and
+/// show the new mode in the settings window, and follow the accent color. The
+/// message that announces a change can come before the registry holds the new
+/// value, so a message sets a few short retries.
+fn theme_check(fresh: bool) {
+    let changed = windows_modes_changed();
+    if changed {
+        follow_windows_mode();
+    }
+    let accent_changed = accent_check();
+    popup::refresh_windows_mode_ui();
+    if fresh {
+        THEME_RETRIES.store(3, Ordering::Relaxed);
+        schedule_theme_retry();
+    } else if changed || accent_changed {
+        // The other mode value or the accent color may still be on its way:
+        // look again.
+        THEME_RETRIES.store(2, Ordering::Relaxed);
+        schedule_theme_retry();
+    } else {
+        let left = THEME_RETRIES.load(Ordering::Relaxed);
+        if left > 0 {
+            THEME_RETRIES.store(left - 1, Ordering::Relaxed);
+            schedule_theme_retry();
+        }
+    }
+}
+
+/// Set the one-shot timer for the next look.
+fn schedule_theme_retry() {
+    let hwnd = bar_hwnd(0);
+    if !hwnd.0.is_null() {
+        unsafe {
+            SetTimer(hwnd, TIMER_THEME_RETRY, 120, None);
+        }
+    }
+}
+
+/// True when a WM_SETTINGCHANGE message names the Windows theme change, or
+/// gives no name (then every change is a reason to look).
+fn setting_change_is_colors(lparam: LPARAM) -> bool {
+    if lparam.0 == 0 {
+        return true;
+    }
+    let ptr = lparam.0 as *const u16;
+    let mut len = 0usize;
+    while len < 64 {
+        if unsafe { *ptr.add(len) } == 0 {
+            break;
+        }
+        len += 1;
+    }
+    let name = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(ptr, len) });
+    name.eq_ignore_ascii_case("ImmersiveColorSet")
+        || name.eq_ignore_ascii_case("Desktop")
+        || name.eq_ignore_ascii_case("Wallpaper")
+}
+
 fn reload_config() {
+    let started = Instant::now();
+    let skip_bars = PROGRAM_SAVE.swap(false, Ordering::SeqCst);
     let path = config::config_path();
     // The watcher and our own saves can both ask for a reload. Skip it when
     // the file is the same as the one last applied.
@@ -1613,29 +1838,46 @@ fn reload_config() {
                 .iter()
                 .map(|b| b.panel.hide_native_taskbar)
                 .fold(TaskbarMode::Off, strictest);
+            let step = Instant::now();
             set_config(cfg.clone());
-            taskbar::apply(mode);
+            log_slow("config reload: set config", step, 20);
+            if !skip_bars {
+                let step = Instant::now();
+                taskbar::apply(mode);
+                log_slow("config reload: taskbar", step, 20);
+            }
             // The wallpaper belongs to the program, not to a bar, so it is
             // applied even when no bar holds the wallpaper module.
+            let step = Instant::now();
             crate::modules::wallpaper::configure(cfg.wallpaper.clone());
-            unsafe {
-                // A bar that came or went needs a window made or dropped. The
-                // windows that stay are kept: the bars never all vanish, and
-                // the modules keep what they hold (the tray keeps its icons).
-                sync_windows(&cfg);
-                for i in 0..cfg.bars.len() {
-                    apply_bar(i, &cfg);
+            log_slow("config reload: wallpaper", step, 20);
+            // The accent may come from the layout, the wallpaper or Windows.
+            let step = Instant::now();
+            accent_check();
+            log_slow("config reload: accent check", step, 20);
+            if !skip_bars {
+                let step = Instant::now();
+                unsafe {
+                    // A bar that came or went needs a window made or dropped. The
+                    // windows that stay are kept: the bars never all vanish, and
+                    // the modules keep what they hold (the tray keeps its icons).
+                    sync_windows(&cfg);
+                    for i in 0..cfg.bars.len() {
+                        apply_bar(i, &cfg);
+                    }
                 }
-            }
-            // Keep an open app list open across a config reload (reordering
-            // its pins saves the config), unless no bar has a launcher now.
-            if popup::is_open() && !cfg.bars.iter().any(|b| b.shows("launcher")) {
-                popup::hide();
+                log_slow("config reload: bars", step, 20);
+                // Keep an open app list open across a config reload (reordering
+                // its pins saves the config), unless no bar has a launcher now.
+                if popup::is_open() && !cfg.bars.iter().any(|b| b.shows("launcher")) {
+                    popup::hide();
+                }
             }
         }
         // Keep the previous good config running.
         Err(e) => crate::warn!("config error (keeping previous config): {e}"),
     }
+    log_slow("config reload", started, 40);
 }
 
 fn start_watcher(path: PathBuf) -> Option<notify::RecommendedWatcher> {
@@ -1914,6 +2156,31 @@ unsafe fn handle_message(
             position_appbar(hwnd, index, true);
             LRESULT(0)
         }
+        WM_SETTINGCHANGE => {
+            // Windows changed its colors, or another program did: a paired
+            // layout may need its other half, and the accent color may have
+            // changed. The look happens after this message returns, so a
+            // broadcast does not wait for it.
+            if setting_change_is_colors(lparam) {
+                request_theme_check(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_DWMCOLORIZATIONCOLORCHANGED => {
+            // Windows changed the accent color. It sends this message a few
+            // times for one change, so one waiting look is enough.
+            request_theme_check(hwnd);
+            LRESULT(0)
+        }
+        WM_THEME_CHECK => {
+            THEME_CHECK_PENDING.store(false, Ordering::SeqCst);
+            theme_check(true);
+            LRESULT(0)
+        }
+        WM_ACCENT_CHECK => {
+            accent_check();
+            LRESULT(0)
+        }
         WM_CONFIG_CHANGED => {
             // Debounce: editors fire several events per save.
             SetTimer(hwnd, TIMER_RELOAD, 200, None);
@@ -1941,6 +2208,11 @@ unsafe fn handle_message(
                     shell_rebuild_tick();
                 }
                 TIMER_FULLSCREEN => fullscreen_tick(),
+                TIMER_THEME => theme_check(false),
+                TIMER_THEME_RETRY => {
+                    let _ = KillTimer(hwnd, TIMER_THEME_RETRY);
+                    theme_check(false);
+                }
                 TIMER_AUTOHIDE => {
                     autohide_tick();
                     island_tick();
@@ -2192,10 +2464,21 @@ fn main() -> windows::core::Result<()> {
         // A new config starts with what Windows already has pinned and hidden.
         import::from_windows(&path);
     }
-    let cfg = Config::load(&path).unwrap_or_else(|e| {
+    let mut cfg = Config::load(&path).unwrap_or_else(|e| {
         crate::warn!("config error, using built-in defaults: {e}");
         Config::builtin()
     });
+    // A paired layout starts on the half of the Windows mode that is set now.
+    if cfg.theme.follow_windows && cfg.theme.follows_pair() {
+        let (system_light, apps_light) = theme::modes();
+        if cfg.apply_pair_side(system_light, apps_light) {
+            if let Err(e) = config::set_pair_side(&path, system_light, apps_light) {
+                crate::warn!("windows mode: could not save the matching half: {e}");
+            }
+            cfg = Config::load(&path).unwrap_or(cfg);
+            config::refresh_baseline();
+        }
+    }
     *LAST_CONFIG_STAMP.lock().unwrap_or_else(|e| e.into_inner()) = config::file_stamp_of(&path);
     set_config(cfg.clone());
 
@@ -2237,6 +2520,7 @@ fn main() -> windows::core::Result<()> {
         if !first.0.is_null() {
             SetTimer(first, TIMER_FULLSCREEN, 1000, None);
             SetTimer(first, TIMER_AUTOHIDE, 100, None);
+            SetTimer(first, TIMER_THEME, 2000, None);
         }
         // Now the modules know the real size of their bar, and the task list
         // knows how long its dock must be. Each bar shows once, at that length.
@@ -2252,6 +2536,9 @@ fn main() -> windows::core::Result<()> {
 
         let _watcher = start_watcher(path.clone());
         crate::warn!("Config: {}", path.display());
+        // Start the accent from the config: a wallpaper sample may need a
+        // moment.
+        accent_check();
         update::check_at_startup(cfg.update.automatic);
 
         let mut msg = MSG::default();

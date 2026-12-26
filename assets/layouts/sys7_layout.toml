@@ -1,5 +1,9 @@
 # Apple System 7: a light menu bar at the top, and a dock at the bottom
 # where the open windows show as icons. Two bars, as the file shows.
+# The layout's accent color. It is used when Accent color is Layout.
+[theme]
+accent = "#3366CC"
+
 [titlebar]
 enabled = true
 skin = "system7"

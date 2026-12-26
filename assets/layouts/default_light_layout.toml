@@ -1,0 +1,411 @@
+# Default (light): the light look of the Default layout. It has a light slate
+# bar, the Slate Light title bar, and dark text. The Default layout switches
+# between this look and the dark look with the Windows mode.
+# Saved changes apply live.
+#
+# Each bar is one [[bar]] table: its own options in [bar.panel], its own
+# modules and the settings of those modules. Each screen has its own four
+# edges, so a screen can hold one top bar and one bottom bar, and the next
+# screen can as well.
+
+# The launcher's own list belongs to the program, not to one bar: every
+# launcher, on every bar, shows the same pins.
+[launcher]
+# Paths to programs or shortcuts, or program names that are in PATH.
+# "Friendly name|command" shows your own name under the icon.
+# Example: pinned = ["File Explorer|C:\\Windows\\explorer.exe", "notepad"]
+pinned = []
+
+# Programs pinned to the task list, shared by every bar's task list. A pinned
+# app shows at the front even when it is not running; clicking it starts it.
+# "Friendly name|command" works as in [launcher].
+[task_pins]
+pinned = []
+# The order of the task buttons, shared in the same way: dragging a button on
+# one bar moves it on every bar. Written by the program.
+order = []
+
+# The system tray. There is one tray for the whole program, so these lists are
+# shared too: they follow the tray to another bar. `order` and `hidden` are
+# written when you drag icons and are best left alone. Icons that are not in
+# `order` keep their place at the end; icons in `hidden` live in the popup
+# behind the chevron.
+[tray]
+order = []
+hidden = []
+
+# The clipboard manager belongs to the whole program: every clipboard module,
+# on every bar, shows the same list of copied text. Pinned items are saved in
+# clipboard_pins.json beside this file; recent items last until the program
+# closes. Text that a program marks as private, as password managers do, is
+# left out.
+[clipboard]
+# How many recent items the menu keeps (3 ... 10).
+items = 8
+# How many items can be pinned (1 ... 5).
+pins = 5
+
+# The media modules all belong to one source: the Desktailor player with its
+# own playlist, or the Windows media session (a radio page in a browser, or
+# another player that shows in the Windows media card). Every media module,
+# on every bar, shows the same song from that source. A bar's own
+# `[bar.media]` table sets only its frame and color.
+[media]
+source = "local"           # "local" | "session"
+
+# The virtual pet belongs to the whole program: every pet module shows the
+# same pet. A bar's own `[bar.pet]` table sets only its frame and color.
+# Loading another layout keeps this table, so the pet keeps its kind and name.
+[pet]
+# The kind of pet: "cat", "dog", "robot", "bunny" or "fox". Each kind starts
+# with its own name: Mochi, Biscuit, Bolt, Clover or Maple.
+kind = "cat"
+# The pet's name, shown in its menu and on its settings page (24 letters at
+# most).
+name = "Mochi"
+
+# The weather belongs to the whole program: every weather module, on every bar,
+# shows the same place with the same units, and they read the weather together.
+# A bar's own `[bar.weather]` table sets only its frame and color. Loading
+# another layout keeps this table, so the place and the saved places stay.
+[weather]
+# A city name, or a zip code in the United States.
+city = "New York"
+# "imperial" is Fahrenheit and mph; "metric" is Celsius and km/h.
+units = "imperial"
+# Minutes between two reads of the weather.
+refresh = 30
+# Where the forecast comes from: "auto" uses the National Weather Service for
+# places in the United States and Open-Meteo elsewhere; "open-meteo" and "nws"
+# force one service. NWS covers the United States only. Both need no key.
+provider = "auto"
+# Show severe weather alerts from the National Weather Service. NWS alerts
+# cover the United States only. When an alert is active, a red mark with !
+# shows on the weather module, and a click on it reads the alert.
+alerts = true
+# Places saved in the settings window. The module's right-click menu lists
+# them, so one click changes the place on every bar.
+locations = []
+
+# The desktop wallpaper belongs to the whole program. It is shared like the
+# weather: one wallpaper module can change the desktop, and every bar shows the
+# same setting. Saved layouts keep their own wallpaper, and a built-in layout
+# brings a matching built-in wallpaper. `monitors` holds per-screen exceptions:
+# each one has the screen number (1 is the main screen), `mode` ("picture" or
+# "solid"), `picture`, `preset`, `color` and `style`. A screen with no entry
+# follows the settings above it.
+[wallpaper]
+mode = "picture"         # "picture" | "solid" | "slideshow"
+picture = ""
+picture_folder = ""
+preset = ""
+color = "#2B4C7E"
+style = "fill"
+folder = ""
+# Slideshow mode also plays the built-in wallpapers after the folder pictures.
+include_presets = false
+interval = 30
+random = false
+monitors = []
+
+# The mouse pointer set saved with this layout. An empty name means the
+# Windows default cursors. The cursor page writes this name.
+[cursors]
+scheme = ""
+
+# Keys. Ctrl+Alt+Space opens the launcher and Ctrl+Alt+S opens the settings
+# window. A tap of the Windows key opens the launcher too, as that key opens
+# the Start menu in Windows. Set windows_key = false to keep Windows' own
+# Start menu on that key; a right click on the launcher button always opens it.
+[keys]
+windows_key = true
+
+# Updates from GitHub releases. When automatic is true, Desktailor checks for
+# a newer version when it starts, downloads it, and asks whether to restart
+# now or later. The settings window writes this option.
+[update]
+automatic = false
+
+# Windows light and dark mode. The Default layout has a dark and a light look;
+# when follow_windows is true it switches between them with the Windows mode.
+# `pair` names the paired layout this layout is based on. `windows_mode` is the
+# Windows mode a layout uses: "dark" or "light" sets Windows to that mode when
+# the layout is loaded, and "follow" switches between the pair's two looks with
+# the Windows mode. The Layouts page writes pair and windows_mode, and the
+# settings window writes follow_windows.
+# The layout's accent color. It is used when Accent color is Layout.
+[theme]
+accent = "#0078D4"
+follow_windows = true
+pair = "Default"
+windows_mode = "follow"
+
+# Window title bar skins. When enabled, the bar redraws the title bar and the
+# borders of other windows in an old style. The hook DLL officiumsera_hook.dll
+# belongs beside the bar program. The on/off switch and the skin are saved with
+# each layout. Programs named in `blacklist` (their .exe names, for example
+# "game.exe") keep their own frames; that list is shared and applies on every
+# layout while a skin is on. Games with anti-cheat software, the shell, UWP apps
+# and programs that draw their own title bar are always left alone.
+[titlebar]
+enabled = true
+skin = "slate_light"      # "slate" | "slate_light" | "win9x" | "system7" | "winxp" | "win7" | "win10" | "win10_dark" | "aqua" | "elementary" | "gnome" |
+                          # "beos" | "nextstep" | "win31" | "cde" | "amiga" | "kde1" | "platinum" | "vista" |
+                          # "plate" | "dock" | "ink" | "whistler" | "longhorn" | "win8" | "breeze" | "ambiance" | "radiance" | "os2"
+blacklist = []
+double_click = "maximize" # a double click on a title bar: "maximize" (or restore) |
+                          # "rollup" | "minimize" | "nothing"
+
+# The "custom" skin: the user's own colors, caption height (18-48), border
+# thickness (1-4), title font, button glyphs (lines, bold, classic, triangles),
+# button style and glyphs, gradient, surface finish, tab shape and corner radius. The current look is saved
+# with each layout; saved looks live in the titlebars folder beside the config
+# file.
+[titlebar.custom]
+caption = "#252A30"
+caption_inactive = "#20252A"
+text = "#FFFFFF"
+text_inactive = "#8D99A6"
+border = "#3A424B"
+button = "#2E353D"
+glyph = "#DBE3EB"
+close = "#C4423A"
+close_glyph = "#FFFFFF"
+hover = "#3D4852"              # button fill while the mouse is over it
+pressed = "#1B2026"            # button fill while it is held down
+caption_end = "#3A444F"
+caption_end_inactive = "#2A3138"
+# The colors of the stop lights and the vertical bars: minimize, maximize,
+# close.
+light_min = "#FEBC2E"
+light_max = "#28C840"
+light_close = "#FF5F57"
+height = 29
+thickness = 1
+font = "Segoe UI"
+bold = true
+# true = a dark shadow behind the title text
+title_shadow = false
+glyphs = "lines"
+# The parts of the title bar in each of its three areas. The parts are
+# "title", "min", "max", "close", "pin", "rollup", "icon" (app icon),
+# "menu" (window menu), "help" and "below" (always below other windows).
+# Drag them in the preview; "close" always stays on the title bar.
+layout_left = ["title"]
+layout_center = []
+layout_right = ["min", "max", "close"]
+button_style = "box"           # "box" | "lights" | "squares" | "bars"
+button_bg = true               # false = glyphs directly on the caption
+button_width = 44              # button width in logical pixels (24 ... 80)
+button_gap = 0                 # space between buttons in logical pixels (0 ... 16)
+# true = a click on the app icon opens the window menu (Windows 11 style);
+# false = the icon does nothing. The menu button always opens it.
+icon_menu = true
+gradient = "none"              # "none" | "horizontal" | "vertical"
+# "solid" | "glass" | "frosted": glass adds a glossy sheen, frosted a soft,
+# cloudy finish.
+surface = "solid"
+tab = "none"                   # "none" | "left" | "right"
+corner_radius = 0              # round the window corners, 0 ... 24 pixels
+
+[[bar]]
+
+[bar.panel]
+name = "Bar 1"              # the name the settings window shows for this bar
+edge = "bottom"            # "top" | "bottom" | "left" | "right"
+monitor = 1                # the screen the bar sits on: 1 is the main screen,
+                           # 2 the next one, left to right
+mode = "full"              # "full" (whole edge) | "dock" (shorter, floating) |
+                           # "island" (pill in the middle of the edge)
+autohide = false           # true = the bar leaves its edge, and comes back when
+                           # the mouse touches that edge
+thickness = 48             # how thick the bar is, logical pixels (32 ... 120).
+                           # On an island this is the height of the open row;
+                           # the closed capsule stays 32 thick.
+dock_max_length = 0        # longest dock or island, logical pixels. Both are as
+                           # long as their modules need, up to this. For a dock,
+                           # 0 = one third of the edge; there the task list hides
+                           # its extra buttons. For an island, the whole edge.
+dock_margin = 8            # gap between dock or island and screen edge; a
+                           # new island uses 3
+padding = 8                # empty space at both ends of the bar
+spacing = 6                # gap between items
+background = "#EEF1F5"
+text_color = "#1B2430"     # color of the clock and the window titles
+font = "Segoe UI"          # font of the text on the bar
+radius = 0                 # round the bar's corners, 0 ... 40 pixels
+opacity = 100              # how solid the bar is, percent
+                           # "off" | "clear" | "glass" | "frosted": what the
+                           # desktop behind the bar does. "off" is solid;
+                           # "clear" shows it as it is; "glass" keeps more of
+                           # the bar's color, "frosted" keeps less.
+transparency = "off"
+
+# What to do with the native Windows taskbar:
+#   "off"      - leave it alone
+#   "autohide" - auto-hide it (it still appears when the mouse hits the edge)
+#   "full"     - auto-hide AND hide its windows so it never appears
+hide_native_taskbar = "full"
+
+# Modules are placed in three regions. size is logical pixels or "fill".
+# A "fill" item in the center region takes all space between start and end.
+# "spacer" is an empty module: it only takes its size.
+
+[[bar.layout.start]]
+module = "launcher"
+size = 48
+
+[[bar.layout.center]]
+module = "tasks"
+size = "fill"
+
+[[bar.layout.end]]
+module = "tray"
+size = 120
+
+[[bar.layout.end]]
+module = "volume"
+size = 46
+
+[[bar.layout.end]]
+module = "clock"
+size = 90
+
+[[bar.layout.end]]
+module = "system"
+size = 36
+
+# The task list. Its pinned apps and its button order are in [task_pins] at the
+# top of this file, and every bar's task list shows them.
+[bar.tasks]
+# "running" shows the title of an open window beside its icon. "never"
+# shows icons only.
+text = "running"
+# What a hover shows: "tooltip" shows the title, "live" shows a live preview
+# of the window. A pinned app that is not running always shows a tooltip.
+preview = "live"
+# Quick Launch: pins stay in their own section, and every open window shows in
+# a second section, even when its app is pinned.
+quick_launch = false
+# Width of the Quick Launch section, logical pixels, from the start of the
+# task list to its divider. 0 fits every pinned app. Drag the divider on the
+# bar to set it; the pins that do not fit move behind the chevron.
+quick_launch_width = 0
+# Space between two task buttons, in pixels.
+spacing = 4
+# true: the task buttons stay centred on the bar when windows open and close.
+centered = false
+
+# The system tray. Its `order` and `hidden` lists are in [tray] at the top of
+# this file.
+
+# The launcher shows a grid button (the app list) and then one icon per pinned
+# app. It sizes itself, so the size in the layout is only a fallback. Its pins
+# are in [launcher] at the top of this file.
+[bar.launcher]
+# How many app rows the automatic layout shows before it scrolls.
+max_rows = 14
+# Sections of the open list: true shows the section, false leaves it out.
+# The settings window sets these when you drag a section chip on or off the
+# panel there. Search needs all apps. The window resizes to fit the sections
+# that remain.
+# show_user: the account picture and display name. Click it to open your
+# folder.
+# show_shortcuts: small folder and Windows place icons (Documents, Settings,
+# Run...), with a tooltip on hover for each name.
+show_user = true
+show_search = true
+show_pinned = true
+show_shortcuts = true
+show_apps = true
+show_power = true
+# Width in pixels of a line around each section of the open list: 0 off,
+# 1 or 2.
+outline = 0
+# The shortcuts section shows these names, in this order. Leave the list out
+# for the default set: documents, downloads, pictures, music, videos, desktop,
+# settings, run. Other names: computer (This PC), control_panel.
+# shortcuts = ["documents", "downloads", "pictures", "desktop", "settings", "run"]
+# Custom placement of the sections on a 20 by 18 grid: one
+# "name x y width height" entry per section in grid cells. The sections are
+# search, user, pinned, recent, shortcuts, apps and power. Leave this out for
+# the automatic layout. The settings window saves it when you drag, resize,
+# add or remove a section chip in the panel layout editor.
+# sections = ["search 0 0 20 1", "user 0 1 9 2", "pinned 0 3 9 9", "recent 0 12 9 4", "shortcuts 9 11 11 1", "apps 9 1 11 10", "power 0 16 20 1"]
+# The Panel layout editor also offers presets that fit a desktop style:
+# Automatic, Win 11 Start, Win 7 Start, Win XP Start, Classic Start,
+# Launchpad, KDE Kickoff and Compact. A preset sets the
+# sections above and the show_* switches together. The built-in layouts
+# bring the preset that fits them.
+
+# Clock face: "12h" (with am/pm) or "24h". The date goes "below" the time,
+# "beside" it on one line, or not at all ("off").
+[bar.clock]
+format = "12h"
+date = "below"
+
+# A module that runs a command and shows the first line it prints. It has no
+# chip in the settings window: add it to a bar layout in this file first, as
+#     [[bar.layout.end]]
+#     module = "command"
+#     size = 48
+# then fill in this table. `interval` runs it again after that many seconds;
+# 0 runs it only when you click it.
+# [bar.command]
+# command = "ipconfig | findstr IPv4"
+# interval = 0
+# label = ""
+
+# The volume module: a speaker and the volume as a number. Add it to a layout
+# in the settings window. `steps` is how many percent one notch of the mouse
+# wheel changes; a wheel notch over any bar changes the volume. A left click
+# mutes the sound, a middle click opens the Windows volume mixer, and a right
+# click opens the module's menu (mute, mixer, settings).
+# `style` is "flat", "raised" or "sunken", and `background` is the color of
+# the cell.
+# [bar.volume]
+# steps = 1
+# style = "flat"
+
+# The media module: previous, play/pause, next and the current song. The source
+# is in the shared [media] table at the top of this file, so every media module
+# on every bar shows the same song. With the Desktailor player, a left click on
+# the song opens the playlist window, where you add files, a folder, or an
+# .m3u, .m3u8 or .pls playlist. A right click opens the module's menu. `style`
+# is "flat", "raised" or "sunken", and `background` is the color of the cell.
+# [bar.media]
+# style = "flat"
+
+# The weather module: the conditions and the temperature. A click opens the
+# details and the week ahead; a right click reads it again, offers your saved
+# places, or opens this page. The place, the units and the refresh rate are in
+# the shared [weather] table at the top of this file, so every weather module
+# shows the same. `style` is "flat", "raised" or "sunken", and `background`
+# is the color of the cell.
+# [bar.weather]
+# style = "flat"
+
+# The virtual pet: a small cat, dog, robot, bunny or fox drawn on the bar. A
+# click pets it, and a right click opens its menu. The kind and the name are in
+# the shared [pet] table at the top of this file, so every pet module shows the
+# same pet. `style` is "flat", "raised" or "sunken", and `background` is the
+# color of the cell.
+# [bar.pet]
+# style = "flat"
+
+# The system monitor: CPU, memory, disk, network, GPU and battery. Each part
+# shows on the bar when true. Battery shows only on a laptop. A click opens
+# the detail panel. The GPU part needs Windows' GPU performance counters; it
+# shows "GPU --" when Windows reports none.
+# [bar.monitor]
+# cpu = true
+# memory = true
+# disk = false
+# network = false
+# gpu = false
+# battery = true
+
+# Every module can have a color of its own. An empty word means the bar's
+# color: background = "#2E8BE0". The launcher, tasks, tray, clock, system
+# and title tables all take this key.
+#

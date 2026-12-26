@@ -1,5 +1,9 @@
 # A vertical dock on the left edge: launcher at the top, open windows in
 # the middle, clock and tray at the bottom.
+# The layout's accent color. It is used when Accent color is Layout.
+[theme]
+accent = "#3DAEE9"
+
 [titlebar]
 enabled = true
 skin = "slate"

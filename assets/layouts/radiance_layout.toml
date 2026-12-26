@@ -1,4 +1,8 @@
 # Ubuntu Radiance: the light Unity panel with the Radiance title bar.
+# The layout's accent color. It is used when Accent color is Layout.
+[theme]
+accent = "#C34113"
+
 [titlebar]
 enabled = true
 skin = "radiance"

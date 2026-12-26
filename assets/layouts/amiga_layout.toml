@@ -1,5 +1,9 @@
 # Amiga Workbench: a blue screen bar at the top with white text, and the
 # blue and orange Workbench gadgets on windows.
+# The layout's accent color. It is used when Accent color is Layout.
+[theme]
+accent = "#FF8800"
+
 [titlebar]
 enabled = true
 skin = "amiga"

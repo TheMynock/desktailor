@@ -17,6 +17,10 @@ export global SettingsState {
     in property <int> mode: 0;
     // true = the bar waits past its edge until the mouse touches that edge
     in property <bool> autohide: false;
+    // Accent options for the bar's own parts.
+    in property <bool> accent-tasks: false;
+    in property <bool> accent-launcher: false;
+    in property <bool> accent-hover: false;
     // The screen the bar sits on: 0 is the main screen. The config file
     // numbers the screens from 1.
     in property <int> monitor: 0;
@@ -48,13 +52,28 @@ export global SettingsState {
     in property <int> autostart: 0;
     // A tap of the Windows key opens the launcher, not the Start menu.
     in property <bool> windows-key: true;
+    // True: a paired layout (Default, Windows 10, Windows 11, Island, Gruvbox,
+    // Ubuntu), or a custom layout based on one, switches between its dark and
+    // light halves with the Windows mode.
+    in property <bool> follow-windows: false;
+    // The Windows mode that is set now: 0 dark, 1 light. Picking the other
+    // choice switches Windows to it.
+    in property <int> windows-mode: 0;
+    // The accent color source: 0 Layout, 1 Windows, 2 Wallpaper.
+    in property <int> accent-source: 0;
+    // The accent color in use, shown on the Color swatch.
+    in property <color> accent-color: #3daee9;
+    callback switch-windows-mode(int);
     // The window title bar skin: another look for the frames of other windows.
     in property <bool> titlebar-enabled: false;
     // 0 Windows 9X, 1 System 7, 2 Windows XP, 3 Windows 7,
     // 4 Windows 10 Light, 5 Windows 10 Dark, 6 Mac OS X Aqua, 7 elementary, 8 GNOME, 9 Slate Line
     in property <int> titlebar-skin: 0;
-    // The names of the skins, in skin order.
+    // The names of the skins, in skin order, the skin code of each one, and
+    // the code of the Custom skin that sits beside the saved title bars.
     in property <[string]> titlebar-skins: [];
+    in property <[int]> titlebar-skin-codes: [];
+    in property <int> titlebar-custom-code: 0;
     // The saved custom title bars, by name, the one in use, and the name typed
     // to save one.
     in property <[string]> titlebar-setups: [];
@@ -136,6 +155,11 @@ export global SettingsState {
     in property <int> titlebar-button-gap: 0;
     in property <color> titlebar-hover: #3d4852;
     in property <color> titlebar-pressed: #1b2026;
+    // Accent options for the Custom title bar skin.
+    in property <bool> titlebar-accent-border: false;
+    in property <bool> titlebar-accent-line: false;
+    in property <bool> titlebar-accent-title: false;
+    in property <bool> titlebar-accent-hover: false;
     // 0 maximize or restore, 1 roll up, 2 minimize, 3 nothing.
     in property <int> titlebar-double-click: 0;
 
@@ -151,6 +175,13 @@ export global SettingsState {
     callback load-layout(int);
     callback remove-layout(int);
     callback load-builtin(int);
+    // The Windows mode of the layout in use: 0 dark, 1 light, 2 follow.
+    in property <int> layout-mode: 0;
+    // Dark and Light, plus Follow Windows when the layout is based on a pair.
+    in property <[string]> layout-mode-options: ["Dark", "Light"];
+    // True when the layout is saved, custom, or a built-in with changes.
+    in property <bool> layout-mode-row: false;
+    callback set-layout-mode(int);
 
     // The sidebar: the bars, the chosen bar's name, then one row per module in
     // use. `bar` picks the bar that the bar page and the module pages show.
@@ -214,6 +245,15 @@ export global SettingsState {
     in property <[string]> launcher-preset-options: [];
     in property <int> launcher-preset: 0;
     in property <string> launcher-preset-name: "Automatic";
+    // Saved panel layouts of the open list: the names, the name typed to save
+    // one, and the saved panel layout in use.
+    in property <[string]> launcher-panel-names: [];
+    in-out property <string> launcher-panel-name: "";
+    in property <string> current-launcher-panel: "";
+    callback save-launcher-panel(string);
+    callback remove-launcher-panel(int);
+    callback use-launcher-panel(int);
+    callback save-launcher-panel-over(int);
     // A section chip drag in the panel layout editor: the section, whether it
     // comes from the chip list, the pointer in window pixels, and the size it
     // gets when it lands.
@@ -530,7 +570,7 @@ component Pick inherits Rectangle {
             min-width: 0px;
             height: parent.height;
             border-radius: 4px;
-            background: i == root.selected ? #3daee9 : (pick-ta.has-hover ? PopupTheme.hover : transparent);
+            background: i == root.selected ? PopupTheme.accent : (pick-ta.has-hover ? PopupTheme.hover : transparent);
             Text {
                 text: option;
                 x: 2px;
@@ -539,7 +579,7 @@ component Pick inherits Rectangle {
                 horizontal-alignment: center;
                 vertical-alignment: center;
                 overflow: elide;
-                color: i == root.selected ? #ffffff : PopupTheme.dim;
+                color: i == root.selected ? PopupTheme.accent-ink : PopupTheme.dim;
                 font-size: 12px;
             }
             pick-ta := TouchArea { clicked => { root.picked(i); } }
@@ -567,7 +607,7 @@ component PickGrid inherits Rectangle {
         width: (root.width - root.gap * (root.cols - 1)) / root.cols;
         height: root.cell;
         border-radius: 4px;
-        background: i == root.selected ? #3daee9 : (grid-ta.has-hover ? PopupTheme.hover : PopupTheme.faint);
+        background: i == root.selected ? PopupTheme.accent : (grid-ta.has-hover ? PopupTheme.hover : PopupTheme.faint);
         Text {
             x: 2px;
             width: parent.width - 4px;
@@ -576,7 +616,7 @@ component PickGrid inherits Rectangle {
             horizontal-alignment: center;
             vertical-alignment: center;
             overflow: elide;
-            color: i == root.selected ? #ffffff : PopupTheme.text;
+            color: i == root.selected ? PopupTheme.accent-ink : PopupTheme.text;
             font-size: 12px;
         }
         grid-ta := TouchArea { clicked => { root.picked(i); } }
@@ -598,8 +638,8 @@ component Check inherits Rectangle {
         height: 18px;
         border-radius: 3px;
         border-width: 1px;
-        border-color: root.checked ? #3daee9 : PopupTheme.dim;
-        background: root.checked ? #3daee9 : PopupTheme.faint;
+        border-color: root.checked ? PopupTheme.accent : PopupTheme.dim;
+        background: root.checked ? PopupTheme.accent : PopupTheme.faint;
 
         if root.checked : Text {
             text: "✓";
@@ -607,7 +647,7 @@ component Check inherits Rectangle {
             height: 100%;
             horizontal-alignment: center;
             vertical-alignment: center;
-            color: #ffffff;
+            color: PopupTheme.accent-ink;
             font-size: 12px;
         }
     }
@@ -836,15 +876,15 @@ component ChoiceButton inherits Rectangle {
     height: 28px;
     border-radius: 4px;
     border-width: 1px;
-    border-color: root.selected ? #3daee9 : transparent;
-    background: root.selected ? #3daee9 : (cb-ta.has-hover ? PopupTheme.hover : PopupTheme.faint);
+    border-color: root.selected ? PopupTheme.accent : transparent;
+    background: root.selected ? PopupTheme.accent : (cb-ta.has-hover ? PopupTheme.hover : PopupTheme.faint);
 
     Text {
         x: 4px;
         width: parent.width - 8px;
         height: 100%;
         text: root.text;
-        color: root.selected ? #ffffff : PopupTheme.text;
+        color: root.selected ? PopupTheme.accent-ink : PopupTheme.text;
         font-size: 11px;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -932,8 +972,8 @@ component WallpaperTile inherits Rectangle {
     width: 100%;
     border-radius: 4px;
     border-width: 1px;
-    border-color: root.selected ? #3daee9 : transparent;
-    background: root.selected ? #3daee9 : (tile-hit.has-hover && root.clickable ? PopupTheme.hover : PopupTheme.faint);
+    border-color: root.selected ? PopupTheme.accent : transparent;
+    background: root.selected ? PopupTheme.accent : (tile-hit.has-hover && root.clickable ? PopupTheme.hover : PopupTheme.faint);
     clip: true;
 
     Image {
@@ -951,7 +991,7 @@ component WallpaperTile inherits Rectangle {
         width: parent.width - 8px;
         height: 18px;
         text: root.label;
-        color: root.selected ? #ffffff : PopupTheme.text;
+        color: root.selected ? PopupTheme.accent-ink : PopupTheme.text;
         font-size: 10px;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -1259,8 +1299,8 @@ component MiniModule inherits Rectangle {
     width: 58px;
     border-radius: 4px;
     border-width: 1px;
-    border-color: root.picked ? #3daee9 : root.edge;
-    background: root.dragging ? root.fill : (mm-ta.has-hover ? #3daee966 : root.fill);
+    border-color: root.picked ? PopupTheme.accent : root.edge;
+    background: root.dragging ? root.fill : (mm-ta.has-hover ? PopupTheme.accent.transparentize(0.6) : root.fill);
 
     Text {
         width: 100%;
@@ -1695,7 +1735,7 @@ component TitleBarPreview inherits Rectangle {
         border-radius: root.corners * 1px;
         background: SettingsState.titlebar-caption;
         border-width: root.tabbed ? 0px : root.thick * 1px;
-        border-color: SettingsState.titlebar-border;
+        border-color: SettingsState.titlebar-accent-border ? PopupTheme.accent : SettingsState.titlebar-border;
     }
     // The window's content below the caption.
     Rectangle {
@@ -1743,7 +1783,7 @@ component TitleBarPreview inherits Rectangle {
         height: root.win-h;
         border-radius: root.corners * 1px;
         border-width: root.thick * 1px;
-        border-color: SettingsState.titlebar-border;
+        border-color: SettingsState.titlebar-accent-border ? PopupTheme.accent : SettingsState.titlebar-border;
         background: transparent;
     }
     // A tab has its own frame, open at the bottom where it joins the window:
@@ -1753,21 +1793,21 @@ component TitleBarPreview inherits Rectangle {
         y: root.body-y;
         width: root.thick * 1px;
         height: root.body-h;
-        background: SettingsState.titlebar-border;
+        background: SettingsState.titlebar-accent-border ? PopupTheme.accent : SettingsState.titlebar-border;
     }
     if root.tabbed : Rectangle {
         x: root.win-x + root.win-w - root.thick * 1px;
         y: root.body-y;
         width: root.thick * 1px;
         height: root.body-h;
-        background: SettingsState.titlebar-border;
+        background: SettingsState.titlebar-accent-border ? PopupTheme.accent : SettingsState.titlebar-border;
     }
     if root.tabbed : Rectangle {
         x: root.win-x;
         y: root.win-y + root.win-h - root.thick * 1px;
         width: root.win-w;
         height: root.thick * 1px;
-        background: SettingsState.titlebar-border;
+        background: SettingsState.titlebar-accent-border ? PopupTheme.accent : SettingsState.titlebar-border;
     }
     // The top edge of the body outside the tab.
     if root.tabbed && SettingsState.titlebar-tab == 1 : Rectangle {
@@ -1775,14 +1815,14 @@ component TitleBarPreview inherits Rectangle {
         y: root.body-y;
         width: root.win-x + root.win-w - root.cap-x - root.cap-w + root.thick * 1px;
         height: root.thick * 1px;
-        background: SettingsState.titlebar-border;
+        background: SettingsState.titlebar-accent-border ? PopupTheme.accent : SettingsState.titlebar-border;
     }
     if root.tabbed && SettingsState.titlebar-tab == 2 : Rectangle {
         x: root.win-x;
         y: root.body-y;
         width: root.cap-x - root.win-x + root.thick * 1px;
         height: root.thick * 1px;
-        background: SettingsState.titlebar-border;
+        background: SettingsState.titlebar-accent-border ? PopupTheme.accent : SettingsState.titlebar-border;
     }
     // The tab's top and sides.
     if root.tabbed : Rectangle {
@@ -1790,21 +1830,29 @@ component TitleBarPreview inherits Rectangle {
         y: root.win-y;
         width: root.cap-w;
         height: root.thick * 1px;
-        background: SettingsState.titlebar-border;
+        background: SettingsState.titlebar-accent-border ? PopupTheme.accent : SettingsState.titlebar-border;
     }
     if root.tabbed : Rectangle {
         x: root.cap-x;
         y: root.win-y;
         width: root.thick * 1px;
         height: root.bar-h;
-        background: SettingsState.titlebar-border;
+        background: SettingsState.titlebar-accent-border ? PopupTheme.accent : SettingsState.titlebar-border;
     }
     if root.tabbed : Rectangle {
         x: root.cap-x + root.cap-w - root.thick * 1px;
         y: root.win-y;
         width: root.thick * 1px;
         height: root.bar-h;
-        background: SettingsState.titlebar-border;
+        background: SettingsState.titlebar-accent-border ? PopupTheme.accent : SettingsState.titlebar-border;
+    }
+    // The optional accent line along the top of the caption or tab.
+    if SettingsState.titlebar-accent-line : Rectangle {
+        x: root.cap-x;
+        y: root.win-y;
+        width: root.cap-w;
+        height: 2px;
+        background: PopupTheme.accent;
     }
     // The area under the pointer during a drag.
     if root.over : Rectangle {
@@ -1812,7 +1860,7 @@ component TitleBarPreview inherits Rectangle {
         y: root.win-y;
         width: root.zone-w;
         height: root.bar-h;
-        background: #3daee930;
+        background: PopupTheme.accent.transparentize(0.81);
     }
 
     // The title and the buttons where the layout holds them.
@@ -1829,7 +1877,7 @@ component TitleBarPreview inherits Rectangle {
             width: parent.width - 8px;
             height: 100%;
             text: "Window title";
-            color: SettingsState.titlebar-text;
+            color: SettingsState.titlebar-accent-title ? PopupTheme.accent : SettingsState.titlebar-text;
             font-size: Math.max(8px, ((SettingsState.titlebar-height * 46) / 100) * 1px);
             font-family: SettingsState.titlebar-font == 1 ? "Arial" : (SettingsState.titlebar-font == 2 ? "Tahoma" : (SettingsState.titlebar-font == 3 ? "Verdana" : "Segoe UI"));
             font-weight: SettingsState.titlebar-bold ? 700 : 400;
@@ -1872,7 +1920,7 @@ component TitleBarPreview inherits Rectangle {
                 || (SettingsState.titlebar-glyph-mode == 1 && part-ta.has-hover);
             tone: part.kind == "close"
                 ? (part-ta.pressed ? SettingsState.titlebar-pressed.mix(SettingsState.titlebar-close, 0.4) : (part-ta.has-hover ? SettingsState.titlebar-hover.mix(SettingsState.titlebar-close, 0.45) : SettingsState.titlebar-close))
-                : (part-ta.pressed ? SettingsState.titlebar-pressed : (part-ta.has-hover ? SettingsState.titlebar-hover : SettingsState.titlebar-button));
+                : (part-ta.pressed ? SettingsState.titlebar-pressed : (part-ta.has-hover ? (SettingsState.titlebar-accent-hover ? PopupTheme.accent : SettingsState.titlebar-hover) : SettingsState.titlebar-button));
             light: part.kind == "min" ? SettingsState.titlebar-light-min : (part.kind == "max" ? SettingsState.titlebar-light-max : (part.kind == "close" ? SettingsState.titlebar-light-close : SettingsState.titlebar-button));
             ink: part.kind == "close" ? SettingsState.titlebar-close-glyph : SettingsState.titlebar-glyph;
             top-inset: root.tabbed ? root.thick * 1px : 0px;
@@ -1933,7 +1981,7 @@ component TitleBarPreview inherits Rectangle {
         width: 3px;
         height: root.bar-h;
         border-radius: 1.5px;
-        background: #3daee9;
+        background: PopupTheme.accent;
     }
 
     // The parts that are not on the title bar. Drag one onto the preview.
@@ -2150,9 +2198,9 @@ component LauncherGridBlock inherits Rectangle {
     width: root.gw * root.cell - 2px;
     height: root.gh * root.cell - 2px;
     border-radius: 4px;
-    background: root.bad ? #c4423acc : (root.dragging || body-ta.has-hover ? #3daee966 : #3daee940);
+    background: root.bad ? #c4423acc : (root.dragging || body-ta.has-hover ? PopupTheme.accent.transparentize(0.6) : PopupTheme.accent.transparentize(0.75));
     border-width: 1px;
-    border-color: root.bad ? #ff6b6b : #3daee9a0;
+    border-color: root.bad ? #ff6b6b : PopupTheme.accent.transparentize(0.37);
     opacity: root.dragging && root.mode == "move" ? 0.85 : 1.0;
 
     Text {
@@ -2409,8 +2457,8 @@ component LauncherGrid inherits Rectangle {
         height: SettingsState.launcher-drag-h * root.cell;
         border-radius: 4px;
         border-width: 1px;
-        border-color: root.drop-bad ? #ff6b6b : #3daee9;
-        background: root.drop-bad ? #c4423a66 : #3daee940;
+        border-color: root.drop-bad ? #ff6b6b : PopupTheme.accent;
+        background: root.drop-bad ? #c4423a66 : PopupTheme.accent.transparentize(0.75);
     }
 }
 
@@ -2542,7 +2590,7 @@ export component SettingsWindow inherits Window {
                 }
                 // The editor of the Custom title bar shows under Title bars
                 // while a custom title bar is in use.
-                if SettingsState.titlebar-skin == SettingsState.titlebar-skins.length : SideRow {
+                if SettingsState.titlebar-skin == SettingsState.titlebar-custom-code : SideRow {
                     label: "Custom";
                     child: true;
                     selected: SettingsState.page == 7;
@@ -2717,6 +2765,66 @@ export component SettingsWindow inherits Window {
             }
         }
 
+        SubTitle { text: "Windows light and dark mode"; }
+
+        SettingRow {
+            label: "Follow Windows mode";
+            help: "When on, a paired layout (Default, Windows 10, Windows 11, Island, Gruvbox or Ubuntu) and a custom layout based on one switch between their dark and light halves when Windows changes between dark and light mode. The bar follows the Windows mode and the title bar follows the app mode. Other layouts use their own Windows mode.";
+            help-id: 4061;
+            Check {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                text: "Match Windows mode";
+                checked: SettingsState.follow-windows;
+                toggled(v) => { SettingsState.choose("theme.follow_windows", v ? 1 : 0); }
+            }
+        }
+
+        SettingRow {
+            label: "Windows mode";
+            help: "Switch Windows between its light and dark mode. This changes the Windows settings for apps and for the Windows taskbar, the same as the Colors page of Windows Settings. A layout that follows Windows mode switches at once when Follow Windows mode is on.";
+            help-id: 4062;
+            Pick {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                options: ["Dark", "Light"];
+                selected: SettingsState.windows-mode;
+                picked(v) => { SettingsState.switch-windows-mode(v); }
+            }
+        }
+
+        SubTitle { text: "Accent color"; }
+
+        SettingRow {
+            label: "Accent color";
+            help: "Where the accent color comes from. Layout uses this layout's own accent color, which built-in layouts pick from their palette. Windows follows the Windows accent color. Wallpaper picks a prominent color from the current wallpaper and changes when the wallpaper changes, including a slideshow.";
+            help-id: 4064;
+            Pick {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                options: ["Layout", "Windows", "Wallpaper"];
+                selected: SettingsState.accent-source;
+                picked(v) => { SettingsState.choose("theme.accent_source", v); }
+            }
+        }
+
+        SettingRow {
+            label: "Color";
+            help: "The accent color in use: the task lines, the launcher and hover highlights when their options are on, the settings highlights and the title bar accent marks. Choose a color to set your own accent for this layout; Accent color switches to Layout.";
+            help-id: 4065;
+            Swatch {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                height: 26px;
+                value: SettingsState.accent-color;
+                key: "theme.accent";
+            }
+        }
+
     }
     }
 
@@ -2801,8 +2909,8 @@ export component SettingsWindow inherits Window {
                 width: (parent.width - 8px) / 3;
                 height: 28px;
                 text: name;
-                selected: SettingsState.titlebar-skin == i;
-                hit() => { SettingsState.choose("titlebar.skin", i); }
+                selected: SettingsState.titlebar-skin == SettingsState.titlebar-skin-codes[i];
+                hit() => { SettingsState.choose("titlebar.skin", SettingsState.titlebar-skin-codes[i]); }
             }
         }
 
@@ -2825,8 +2933,8 @@ export component SettingsWindow inherits Window {
                 width: (parent.width - 8px) / 3;
                 height: 28px;
                 text: "Custom";
-                selected: SettingsState.titlebar-skin == SettingsState.titlebar-skins.length;
-                hit() => { SettingsState.choose("titlebar.skin", SettingsState.titlebar-skins.length); }
+                selected: SettingsState.titlebar-skin == SettingsState.titlebar-custom-code;
+                hit() => { SettingsState.choose("titlebar.skin", SettingsState.titlebar-custom-code); }
             }
             for name[i] in SettingsState.titlebar-setups : ChoiceButton {
                 x: Math.mod(i + 1, 3) * ((parent.width - 8px) / 3 + 4px);
@@ -2973,7 +3081,7 @@ export component SettingsWindow inherits Window {
             wrap: word-wrap;
         }
 
-        if SettingsState.titlebar-skin != SettingsState.titlebar-skins.length : Text {
+        if SettingsState.titlebar-skin != SettingsState.titlebar-custom-code : Text {
             text: "Custom is not the chosen skin. Pick Custom or a saved title bar on the Title bars page to use this look.";
             color: PopupTheme.dim;
             font-size: 11px;
@@ -3343,6 +3451,64 @@ export component SettingsWindow inherits Window {
                 key: "titlebar.pressed";
             }
         }
+        SubTitle { text: "Accent color"; }
+
+        SettingRow {
+            label: "Accent border";
+            help: "Use the accent color for the frame of the active window instead of the border color.";
+            help-id: 4067;
+            Check {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                text: "Use the accent color for the frame";
+                checked: SettingsState.titlebar-accent-border;
+                toggled(v) => { SettingsState.choose("titlebar.accent_border", v ? 1 : 0); }
+            }
+        }
+
+        SettingRow {
+            label: "Accent line";
+            help: "Draw a thin accent line along the top of the caption or tab.";
+            help-id: 4068;
+            Check {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                text: "Thin accent line along the top";
+                checked: SettingsState.titlebar-accent-line;
+                toggled(v) => { SettingsState.choose("titlebar.accent_line", v ? 1 : 0); }
+            }
+        }
+
+        SettingRow {
+            label: "Accent title";
+            help: "Use the accent color for the title text of the active window.";
+            help-id: 4069;
+            Check {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                text: "Use the accent color for the title";
+                checked: SettingsState.titlebar-accent-title;
+                toggled(v) => { SettingsState.choose("titlebar.accent_title", v ? 1 : 0); }
+            }
+        }
+
+        SettingRow {
+            label: "Accent hover";
+            help: "Use the accent color for the button fill on hover.";
+            help-id: 4070;
+            Check {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                text: "Use the accent color when hovering buttons";
+                checked: SettingsState.titlebar-accent-hover;
+                toggled(v) => { SettingsState.choose("titlebar.accent_hover", v ? 1 : 0); }
+            }
+        }
+
         SettingRow {
             label: "App icon click";
             help: "When on, a click on the App icon button opens the window menu, as in Windows 11. When off, the icon does nothing. The Menu button always opens the window menu.";
@@ -3481,6 +3647,20 @@ export component SettingsWindow inherits Window {
             }
         }
 
+        if SettingsState.layout-mode-row : SettingRow {
+            label: "Windows mode";
+            help: "The Windows mode this layout uses. Dark or Light sets Windows to that mode when you load the layout. Follow switches between the dark and light halves of the paired layout this layout is based on when Follow Windows mode is on in Options. A built-in layout sets its own mode.";
+            help-id: 4063;
+            Pick {
+                x: 150px;
+                width: 250px;
+                y: 1px;
+                options: SettingsState.layout-mode-options;
+                selected: SettingsState.layout-mode;
+                picked(v) => { SettingsState.set-layout-mode(v); }
+            }
+        }
+
         if SettingsState.monitors.length > 1 : SettingRow {
             label: "All screens";
             Check {
@@ -3543,6 +3723,13 @@ export component SettingsWindow inherits Window {
 
         Text {
             text: "A layout changes the bars only: your pins, task order and tray lists stay as they are.";
+            color: PopupTheme.dim;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+
+        Text {
+            text: "* Default, Windows 10, Windows 11, Island, Gruvbox and Ubuntu have a dark and a light look. They switch with Windows when Follow Windows mode is on in Options. A saved layout keeps its own Windows mode; pick it above.";
             color: PopupTheme.dim;
             font-size: 11px;
             wrap: word-wrap;
@@ -3735,7 +3922,7 @@ export component SettingsWindow inherits Window {
                     width: strip.zone;
                     height: strip.height - 4px;
                     clip: true;
-                    background: strip.over && strip.hover-zone == 0 ? #3daee930 : transparent;
+                    background: strip.over && strip.hover-zone == 0 ? PopupTheme.accent.transparentize(0.81) : transparent;
 
                     HorizontalLayout {
                         width: parent.width;
@@ -3768,7 +3955,7 @@ export component SettingsWindow inherits Window {
                     width: strip.zone;
                     height: strip.height - 4px;
                     clip: true;
-                    background: strip.over && strip.hover-zone == 1 ? #3daee930 : transparent;
+                    background: strip.over && strip.hover-zone == 1 ? PopupTheme.accent.transparentize(0.81) : transparent;
 
                     HorizontalLayout {
                         width: parent.width;
@@ -3802,7 +3989,7 @@ export component SettingsWindow inherits Window {
                     width: strip.zone;
                     height: strip.height - 4px;
                     clip: true;
-                    background: strip.over && strip.hover-zone == 2 ? #3daee930 : transparent;
+                    background: strip.over && strip.hover-zone == 2 ? PopupTheme.accent.transparentize(0.81) : transparent;
 
                     HorizontalLayout {
                         width: parent.width;
@@ -3839,7 +4026,7 @@ export component SettingsWindow inherits Window {
                     width: 3px;
                     height: strip.height - 4px;
                     border-radius: 1.5px;
-                    background: #3daee9;
+                    background: PopupTheme.accent;
                 }
             }
         }
@@ -4094,6 +4281,50 @@ export component SettingsWindow inherits Window {
                 height: 26px;
                 value: SettingsState.text;
                 key: "text_color";
+            }
+        }
+
+        SubTitle { text: "Accent highlights"; }
+
+        SettingRow {
+            label: "Task buttons";
+            help: "Use an accent tint behind the focused task button, as well as the accent line under it.";
+            help-id: 4071;
+            Check {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                text: "Accent tint on the active task";
+                checked: SettingsState.accent-tasks;
+                toggled(v) => { SettingsState.choose("accent_tasks", v ? 1 : 0); }
+            }
+        }
+
+        SettingRow {
+            label: "Launcher";
+            help: "Use the accent color for the launcher button when the app list is open, and for the bright edges of a raised launcher button.";
+            help-id: 4072;
+            Check {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                text: "Accent on the open launcher";
+                checked: SettingsState.accent-launcher;
+                toggled(v) => { SettingsState.choose("accent_launcher", v ? 1 : 0); }
+            }
+        }
+
+        SettingRow {
+            label: "Hover highlights";
+            help: "Use a soft accent tint for hover highlights on the bar's buttons instead of white.";
+            help-id: 4073;
+            Check {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                text: "Accent hover highlights";
+                checked: SettingsState.accent-hover;
+                toggled(v) => { SettingsState.choose("accent_hover", v ? 1 : 0); }
             }
         }
 
@@ -4943,72 +5174,6 @@ export component SettingsWindow inherits Window {
                 spacing: 4px;
 
                 SubTitle { text: "Panel layout"; }
-                Text {
-                    text: "Preset picks a built-in panel style for the bar layout. Drag a section chip onto the panel to show it there, or drag it off the panel to hide it. Drag a block on the panel to move it, and drag its lower right corner to change its size. Sections cannot overlap. A move, resize, add or remove saves a custom layout. Reset puts the automatic layout back. App rows sets the height of the automatic layout only.";
-                    color: PopupTheme.dim;
-                    font-size: 11px;
-                    wrap: word-wrap;
-                }
-                HorizontalLayout {
-                    height: 22px;
-                    spacing: 4px;
-
-                    Text {
-                        width: 112px;
-                        height: 100%;
-                        text: "Preset";
-                        color: PopupTheme.dim;
-                        font-size: 13px;
-                        vertical-alignment: center;
-                    }
-                    Rectangle {
-                        width: 16px;
-                        height: 22px;
-                        background: transparent;
-
-                        Rectangle {
-                            y: 3px;
-                            width: 16px;
-                            height: 16px;
-                            border-radius: 8px;
-                            border-width: 1px;
-                            border-color: lp-tip-ta.has-hover ? PopupTheme.text : PopupTheme.dim;
-                            background: lp-tip-ta.has-hover ? PopupTheme.hover : transparent;
-
-                            Text {
-                                width: 100%;
-                                height: 100%;
-                                text: "?";
-                                color: lp-tip-ta.has-hover ? PopupTheme.text : PopupTheme.dim;
-                                font-size: 10px;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-                            lp-tip-ta := TouchArea {
-                                changed has-hover => {
-                                    if (self.has-hover) {
-                                        SettingsState.hover-module("A preset shows a set of sections in a layout that fits a desktop style: the Windows Start menus, the macOS Launchpad or the KDE Kickoff menu. Picking a preset also sets which sections are on. Drag a section or a chip to make your own layout.", 4042, self.absolute-position.x, self.absolute-position.y, self.width, self.height);
-                                    } else {
-                                        SettingsState.unhover-module(4042);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Text {
-                        height: 100%;
-                        text: SettingsState.launcher-preset-name;
-                        color: PopupTheme.text;
-                        font-size: 13px;
-                        vertical-alignment: center;
-                    }
-                }
-                PickGrid {
-                    cols: 3;
-                    options: SettingsState.launcher-preset-options;
-                    selected: SettingsState.launcher-preset;
-                    picked(i) => { SettingsState.choose("launcher.preset", i); }
-                }
                 launcher-grid := LauncherGrid { }
                 if SettingsState.launcher-palette.length == 0 : Text {
                     height: 22px;
@@ -5052,6 +5217,110 @@ export component SettingsWindow inherits Window {
                             vertical-alignment: center;
                         }
                         lg-reset := TouchArea { clicked => { SettingsState.launcher-grid-reset(); } }
+                    }
+                }
+                HorizontalLayout {
+                    height: 22px;
+                    spacing: 4px;
+
+                    Text {
+                        width: 112px;
+                        height: 100%;
+                        text: "Preset";
+                        color: PopupTheme.dim;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        width: 16px;
+                        height: 22px;
+                        background: transparent;
+
+                        Rectangle {
+                            y: 3px;
+                            width: 16px;
+                            height: 16px;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: lp-tip-ta.has-hover ? PopupTheme.text : PopupTheme.dim;
+                            background: lp-tip-ta.has-hover ? PopupTheme.hover : transparent;
+
+                            Text {
+                                width: 100%;
+                                height: 100%;
+                                text: "?";
+                                color: lp-tip-ta.has-hover ? PopupTheme.text : PopupTheme.dim;
+                                font-size: 10px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            lp-tip-ta := TouchArea {
+                                changed has-hover => {
+                                    if (self.has-hover) {
+                                        SettingsState.hover-module("A preset shows a set of sections in a layout that fits a desktop style: the Windows Start menus, the macOS Launchpad or the KDE Kickoff menu. Picking a preset also sets which sections are on. Drag a section chip onto the panel to show it there, or drag it off the panel to hide it. Drag a block on the panel to move it, and drag its lower right corner to change its size. Sections cannot overlap. A move, resize, add or remove saves a custom layout. Reset puts the automatic layout back. App rows sets the height of the automatic layout only.", 4042, self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+                                    } else {
+                                        SettingsState.unhover-module(4042);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Text {
+                        height: 100%;
+                        text: SettingsState.launcher-preset-name;
+                        color: PopupTheme.text;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                    }
+                }
+                PickGrid {
+                    cols: 3;
+                    options: SettingsState.launcher-preset-options;
+                    selected: SettingsState.launcher-preset;
+                    picked(i) => { SettingsState.choose("launcher.preset", i); }
+                }
+
+                SubTitle { text: "Saved panel layouts"; }
+                SettingRow {
+                    label: "Save as";
+                    help: "Press Enter to save the panel layout of this bar under this name. A saved panel layout with the same name is replaced. Use loads a saved panel layout; Save writes the changes back into the saved panel layout it came from.";
+                    help-id: 4060;
+                    Rectangle {
+                        x: 150px;
+                        y: 1px;
+                        width: 250px;
+                        height: 26px;
+                        border-radius: 4px;
+                        background: PopupTheme.faint;
+
+                        TextInput {
+                            x: 8px;
+                            y: 4px;
+                            width: parent.width - 16px;
+                            height: 18px;
+                            text <=> SettingsState.launcher-panel-name;
+                            color: PopupTheme.text;
+                            font-size: 13px;
+                            single-line: true;
+                            accepted() => { SettingsState.save-launcher-panel(self.text); }
+                        }
+                    }
+                }
+                if SettingsState.launcher-panel-names.length > 0 : VerticalLayout {
+                    height: SettingsState.launcher-panel-names.length * 24px + 2px;
+                    alignment: start;
+                    spacing: 0px;
+
+                    for name[i] in SettingsState.launcher-panel-names : ListRow {
+                        label: name;
+                        action: "Use";
+                        action2: "Remove";
+                        // Only the saved panel layout in use has a Save button: a
+                        // change goes back into the saved panel layout it came from.
+                        action3: SettingsState.current-launcher-panel == name ? "Save" : "";
+                        hit() => { SettingsState.use-launcher-panel(i); }
+                        hit2() => { SettingsState.remove-launcher-panel(i); }
+                        hit3() => { SettingsState.save-launcher-panel-over(i); }
                     }
                 }
             }
@@ -5919,14 +6188,14 @@ export component SettingsWindow inherits Window {
         height: 24px;
         border-radius: 4px;
         border-width: 1px;
-        border-color: #ffffff;
-        background: #3daee9;
+        border-color: PopupTheme.accent-ink;
+        background: PopupTheme.accent;
 
         Text {
             width: 100%;
             height: 100%;
             text: SettingsState.drag-kind != "" ? SettingsState.drag-label : SettingsState.tb-drag-label;
-            color: #ffffff;
+            color: PopupTheme.accent-ink;
             font-size: 10px;
             horizontal-alignment: center;
             vertical-alignment: center;

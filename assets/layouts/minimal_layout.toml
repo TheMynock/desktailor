@@ -1,5 +1,9 @@
 # Only the essentials: weather, tray, volume, clock and the gear, in a
 # short dark dock at the bottom.
+# The layout's accent color. It is used when Accent color is Layout.
+[theme]
+accent = "#4CC2FF"
+
 [titlebar]
 enabled = true
 skin = "slate"
