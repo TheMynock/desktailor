@@ -38,10 +38,25 @@ pub struct Report {
     pub clouds: Option<i32>,
     pub metric: bool,
     pub days: Vec<Day>,
+    /// The next hours: the sky, the temperature and the chance of rain.
+    pub hours: Vec<Hour>,
+    /// A short line about rain in the next hour or hours, when there is one.
+    pub rain_note: Option<String>,
     /// The service that gave this report, for the credit line.
     pub source: &'static str,
     /// Active severe weather alerts, from NWS in the United States only.
     pub alerts: Vec<Alert>,
+}
+
+/// One hour ahead: its label, the sky, the temperature and the chance of rain.
+#[derive(Clone, Debug)]
+pub struct Hour {
+    /// "Now", "3 PM", ...
+    pub label: String,
+    pub code: u32,
+    pub temp: i32,
+    /// Chance of precipitation, percent, when the service gives it.
+    pub rain: Option<i32>,
 }
 
 /// One active severe weather alert from the National Weather Service.
@@ -78,6 +93,10 @@ pub struct View {
     /// The details under the temperature: a name and its value.
     pub stats: Vec<Stat>,
     pub days: Vec<DayView>,
+    /// The next hours, as the panel's strip shows them.
+    pub hours: Vec<HourView>,
+    /// The rain line under the conditions, or empty.
+    pub rain_note: String,
     /// "Weather info provided by ...".
     pub credit: String,
     /// The active alerts, with their text ready for the dialog.
@@ -104,6 +123,16 @@ pub struct DayView {
     pub code: i32,
     pub hi: String,
     pub lo: String,
+}
+
+/// One hour column in the panel: the label, the sky, the temperature and the
+/// chance of rain, or empty.
+#[derive(Clone, Debug)]
+pub struct HourView {
+    pub label: String,
+    pub code: i32,
+    pub temp: String,
+    pub rain: String,
 }
 
 impl Report {
@@ -164,6 +193,17 @@ impl Report {
                     lo: format!("{}°", d.lo),
                 })
                 .collect(),
+            hours: self
+                .hours
+                .iter()
+                .map(|h| HourView {
+                    label: h.label.clone(),
+                    code: h.code as i32,
+                    temp: format!("{}°", h.temp),
+                    rain: h.rain.map(|p| format!("{p}%")).unwrap_or_default(),
+                })
+                .collect(),
+            rain_note: self.rain_note.clone().unwrap_or_default(),
             credit: format!("Weather info provided by {}", self.source),
             alerts: self
                 .alerts
@@ -279,11 +319,16 @@ fn nws_country(country: &str) -> bool {
 /// elsewhere. Alerts come from NWS and cover the United States only.
 pub fn fetch(
     city: &str,
+    auto_location: bool,
     metric: bool,
     provider: WeatherProvider,
     alerts: bool,
 ) -> Result<Report, String> {
-    let location = locate(city)?;
+    let location = if auto_location {
+        locate_auto()?
+    } else {
+        locate(city)?
+    };
     let use_nws = match provider {
         WeatherProvider::Nws => true,
         WeatherProvider::OpenMeteo => false,
@@ -392,10 +437,43 @@ fn fetch_open_meteo(location: &Location, metric: bool) -> Result<Report, String>
         "https://api.open-meteo.com/v1/forecast?latitude={lat:.4}&longitude={lon:.4}\
          &current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m,wind_direction_10m\
          ,apparent_temperature,dew_point_2m,pressure_msl,cloud_cover\
+         &hourly=temperature_2m,weather_code,precipitation_probability\
+         &minutely_15=precipitation\
          &daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days=7&timezone=auto"
     );
     let text = get(&url)?;
     parse_forecast(&text, metric, &location.place)
+}
+
+/// Latitude, longitude and the name of the place from the network connection,
+/// through ipinfo.io, which needs no key.
+fn locate_auto() -> Result<Location, String> {
+    let text = get("https://ipinfo.io/json")?;
+    let json: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let loc = json["loc"].as_str().unwrap_or("");
+    let (lat_text, lon_text) = loc
+        .split_once(',')
+        .ok_or("the location lookup gave no place")?;
+    let lat: f64 = lat_text.trim().parse().map_err(|_| "bad latitude")?;
+    let lon: f64 = lon_text.trim().parse().map_err(|_| "bad longitude")?;
+    let city = json["city"].as_str().unwrap_or("").trim();
+    let region = json["region"].as_str().unwrap_or("").trim();
+    let country = json["country"].as_str().unwrap_or("").trim();
+    let place = if city.is_empty() {
+        country.to_string()
+    } else if nws_country(country) && !region.is_empty() {
+        format!("{city}, {region}")
+    } else if !country.is_empty() {
+        format!("{city}, {country}")
+    } else {
+        city.to_string()
+    };
+    Ok(Location {
+        lat,
+        lon,
+        place,
+        country: country.to_string(),
+    })
 }
 
 /// Latitude, longitude and the name of the place. A zip code uses a lookup
@@ -503,6 +581,8 @@ fn parse_forecast(text: &str, metric: bool, place: &str) -> Result<Report, Strin
         });
     }
 
+    let hours = open_meteo_hours(&json, metric);
+    let rain_note = open_meteo_rain(&json);
     Ok(Report {
         place: place.to_string(),
         temp: temperature(temp, metric),
@@ -517,9 +597,124 @@ fn parse_forecast(text: &str, metric: bool, place: &str) -> Result<Report, Strin
         clouds,
         metric,
         days,
+        hours,
+        rain_note,
         source: "Open-Meteo",
         alerts: Vec::new(),
     })
+}
+
+/// An ISO local time's hour as a short clock label: "3 PM", "12 AM".
+fn hour_label(time: &str) -> String {
+    let hour = time.get(11..13).and_then(|h| h.parse::<u32>().ok());
+    match hour {
+        Some(h) => {
+            let h12 = match h % 12 {
+                0 => 12,
+                x => x,
+            };
+            format!("{h12} {}", if h < 12 { "AM" } else { "PM" })
+        }
+        None => String::new(),
+    }
+}
+
+/// The next six hours from an Open-Meteo answer, starting at the current hour
+/// when the answer names it. Missing hourly data gives an empty list.
+fn open_meteo_hours(json: &Value, metric: bool) -> Vec<Hour> {
+    let hourly = &json["hourly"];
+    let times = hourly["time"]
+        .as_array()
+        .map(|a| a.as_slice())
+        .unwrap_or(&[]);
+    let codes = hourly["weather_code"]
+        .as_array()
+        .map(|a| a.as_slice())
+        .unwrap_or(&[]);
+    let temps = hourly["temperature_2m"]
+        .as_array()
+        .map(|a| a.as_slice())
+        .unwrap_or(&[]);
+    let probs = hourly["precipitation_probability"]
+        .as_array()
+        .map(|a| a.as_slice())
+        .unwrap_or(&[]);
+    let now = json["current"]["time"]
+        .as_str()
+        .and_then(|t| t.get(..13))
+        .unwrap_or("");
+    let start = if now.is_empty() {
+        0
+    } else {
+        times
+            .iter()
+            .position(|t| t.as_str().is_some_and(|s| s.starts_with(now)))
+            .unwrap_or(0)
+    };
+    let mut hours = Vec::new();
+    for i in start..times.len().min(start + 6) {
+        let Some(time) = times[i].as_str() else {
+            continue;
+        };
+        let temp = number(&temps[i]).unwrap_or(0.0);
+        let code = number(&codes[i]).unwrap_or(0.0) as u32;
+        let rain = number(&probs[i]).map(|p| p.round() as i32);
+        hours.push(Hour {
+            label: if hours.is_empty() {
+                "Now".to_string()
+            } else {
+                hour_label(time)
+            },
+            code,
+            temp: temperature(temp, metric),
+            rain,
+        });
+    }
+    hours
+}
+
+/// The rain line for an Open-Meteo answer: the first 15-minute step with rain
+/// in the next hour, or the first of the next hours with a high chance.
+fn open_meteo_rain(json: &Value) -> Option<String> {
+    let Some(minutely) = json["minutely_15"]["precipitation"].as_array() else {
+        return hourly_rain_note(json);
+    };
+    let now = number(&minutely[0]).unwrap_or(0.0);
+    if now >= 0.1 {
+        return None;
+    }
+    for (i, value) in minutely.iter().enumerate().skip(1).take(4) {
+        if number(value).unwrap_or(0.0) >= 0.1 {
+            return Some(format!("Rain in {} min", i * 15));
+        }
+    }
+    hourly_rain_note(json)
+}
+
+/// The rain line from the hourly chance: the first hour in the next six with
+/// at least a 40 percent chance, when it is not already raining likely.
+fn hourly_rain_note(json: &Value) -> Option<String> {
+    let probs = json["hourly"]["precipitation_probability"].as_array()?;
+    let times = json["hourly"]["time"].as_array()?;
+    let now = number(probs.first()?).unwrap_or(0.0);
+    if now >= 40.0 {
+        return None;
+    }
+    for (i, prob) in probs.iter().enumerate().skip(1).take(6) {
+        if number(prob).unwrap_or(0.0) >= 40.0 {
+            let label = times
+                .get(i)
+                .and_then(|t| t.as_str())
+                .map(hour_label)
+                .unwrap_or_default();
+            return Some(if label.is_empty() {
+                "Rain likely later".to_string()
+            } else {
+                format!("Rain likely around {label}")
+            });
+        }
+    }
+    None
 }
 
 /// A Celsius number as the user's unit, rounded.
@@ -800,6 +995,7 @@ fn parse_nws(
     if days.is_empty() {
         return Err("NWS gave no daily forecast".into());
     }
+    let (hours, rain_note) = nws_hours(hourly, metric);
     Ok(Report {
         place: place.to_string(),
         temp: temperature(temp_c, metric),
@@ -814,9 +1010,52 @@ fn parse_nws(
         clouds,
         metric,
         days,
+        hours,
+        rain_note,
         source: "the National Weather Service",
         alerts: Vec::new(),
     })
+}
+
+/// The next six hours and the rain line from an NWS hourly forecast. The
+/// chance of precipitation is a percent or missing.
+fn nws_hours(hourly: &Value, metric: bool) -> (Vec<Hour>, Option<String>) {
+    let periods = hourly["properties"]["periods"]
+        .as_array()
+        .map(|p| p.as_slice())
+        .unwrap_or(&[]);
+    let mut hours = Vec::new();
+    let mut rain_note = None;
+    for (i, period) in periods.iter().take(12).enumerate() {
+        let raw = number(&period["temperature"]).unwrap_or(0.0);
+        let temp = temperature(
+            nws_celsius(raw, period["temperatureUnit"].as_str().unwrap_or("F")),
+            metric,
+        );
+        let code = nws_code(period["shortForecast"].as_str().unwrap_or(""));
+        let rain = number(&period["probabilityOfPrecipitation"]["value"]).map(|p| p.round() as i32);
+        let label = if i == 0 {
+            "Now".to_string()
+        } else {
+            hour_label(period["startTime"].as_str().unwrap_or(""))
+        };
+        if (1..=6).contains(&i) && rain_note.is_none() && rain.unwrap_or(0) >= 40 {
+            rain_note = Some(if label.is_empty() {
+                "Rain likely later".to_string()
+            } else {
+                format!("Rain likely around {label}")
+            });
+        }
+        if i < 6 {
+            hours.push(Hour {
+                label,
+                code,
+                temp,
+                rain,
+            });
+        }
+    }
+    (hours, rain_note)
 }
 
 fn nws_celsius(value: f64, unit: &str) -> f64 {

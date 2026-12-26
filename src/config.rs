@@ -384,6 +384,9 @@ pub struct TasksCfg {
     /// Keep the task buttons centred on the bar: the module takes only the
     /// room its buttons need, so the layout can centre it.
     pub centered: bool,
+    /// One button per program: the other windows of the program are listed
+    /// in the button's menu.
+    pub group: bool,
     /// Color behind the buttons, empty for the bar's own color.
     pub background: String,
 }
@@ -400,6 +403,7 @@ impl Default for TasksCfg {
             style: TaskStyle::Flat,
             spacing: 4,
             centered: false,
+            group: false,
             background: String::new(),
         }
     }
@@ -1506,6 +1510,8 @@ pub struct WeatherCfg {
     pub provider: WeatherProvider,
     /// Show severe weather alerts from NWS. Copied from `[weather]`.
     pub alerts: bool,
+    /// Find the place from the network connection. Copied from `[weather]`.
+    pub auto_location: bool,
     /// Saved places. Copied from `[weather]`.
     pub locations: Vec<String>,
     /// The frame under the module.
@@ -1522,6 +1528,7 @@ impl Default for WeatherCfg {
             refresh: 30,
             provider: WeatherProvider::Auto,
             alerts: true,
+            auto_location: false,
             locations: Vec::new(),
             style: FrameStyle::Flat,
             background: String::new(),
@@ -1530,7 +1537,7 @@ impl Default for WeatherCfg {
 }
 
 /// The kind of virtual pet the bar shows. The numbers match ui/panel.slint:
-/// 0 cat, 1 dog, 2 robot, 3 bunny, 4 fox.
+/// 0 cat, 1 dog, 2 robot, 3 bunny, 4 fox, 5 panda, 6 penguin.
 #[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum PetKind {
@@ -1540,16 +1547,20 @@ pub enum PetKind {
     Robot,
     Bunny,
     Fox,
+    Panda,
+    Penguin,
 }
 
 impl PetKind {
     /// Every kind, in the order the settings page lists them.
-    pub const ALL: [PetKind; 5] = [
+    pub const ALL: [PetKind; 7] = [
         PetKind::Cat,
         PetKind::Dog,
         PetKind::Robot,
         PetKind::Bunny,
         PetKind::Fox,
+        PetKind::Panda,
+        PetKind::Penguin,
     ];
 
     /// The word the config file uses.
@@ -1560,6 +1571,8 @@ impl PetKind {
             PetKind::Robot => "robot",
             PetKind::Bunny => "bunny",
             PetKind::Fox => "fox",
+            PetKind::Panda => "panda",
+            PetKind::Penguin => "penguin",
         }
     }
 
@@ -1571,6 +1584,8 @@ impl PetKind {
             PetKind::Robot => "Robot",
             PetKind::Bunny => "Bunny",
             PetKind::Fox => "Fox",
+            PetKind::Panda => "Panda",
+            PetKind::Penguin => "Penguin",
         }
     }
 
@@ -1582,6 +1597,8 @@ impl PetKind {
             PetKind::Robot => 2,
             PetKind::Bunny => 3,
             PetKind::Fox => 4,
+            PetKind::Panda => 5,
+            PetKind::Penguin => 6,
         }
     }
 
@@ -1601,6 +1618,45 @@ impl PetKind {
             PetKind::Robot => "Bolt",
             PetKind::Bunny => "Clover",
             PetKind::Fox => "Maple",
+            PetKind::Panda => "Bao",
+            PetKind::Penguin => "Pip",
+        }
+    }
+}
+
+/// How big the pet draws on the bar. 0 small, 1 normal, 2 large; the
+/// numbers match ui/panel.slint.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum PetSize {
+    Small,
+    #[default]
+    Normal,
+    Large,
+}
+
+impl PetSize {
+    pub fn word(self) -> &'static str {
+        match self {
+            PetSize::Small => "small",
+            PetSize::Normal => "normal",
+            PetSize::Large => "large",
+        }
+    }
+
+    pub fn code(self) -> i32 {
+        match self {
+            PetSize::Small => 0,
+            PetSize::Normal => 1,
+            PetSize::Large => 2,
+        }
+    }
+
+    pub fn from_choice(value: i32) -> PetSize {
+        match value {
+            0 => PetSize::Small,
+            2 => PetSize::Large,
+            _ => PetSize::Normal,
         }
     }
 }
@@ -1615,6 +1671,11 @@ pub struct PetCfg {
     pub kind: PetKind,
     /// The pet's name. Copied from `[pet]`.
     pub name: String,
+    /// How big the pet draws on the bar. Copied from `[pet]`.
+    pub size: PetSize,
+    /// The virtual pet game: fullness, joy, energy and levels. Copied from
+    /// `[pet]`.
+    pub needs: bool,
     /// The frame under the module.
     pub style: FrameStyle,
     /// Color of the cell, empty for the bar's own color.
@@ -1626,6 +1687,8 @@ impl Default for PetCfg {
         PetCfg {
             kind: PetKind::Cat,
             name: PetKind::Cat.default_name().to_string(),
+            size: PetSize::Normal,
+            needs: false,
             style: FrameStyle::Flat,
             background: String::new(),
         }
@@ -1642,6 +1705,10 @@ pub struct PetSharedCfg {
     pub kind: PetKind,
     /// The pet's name.
     pub name: String,
+    /// How big the pet draws on the bar.
+    pub size: PetSize,
+    /// The virtual pet game: fullness, joy, energy and levels.
+    pub needs: bool,
 }
 
 /// How the wallpaper fills each screen.
@@ -1827,6 +1894,8 @@ pub struct WeatherSharedCfg {
     pub provider: WeatherProvider,
     /// Show severe weather alerts from NWS (United States only).
     pub alerts: bool,
+    /// Find the place from the network connection instead of the city.
+    pub auto_location: bool,
     /// Saved places, offered on the settings page and in the module's menu.
     pub locations: Vec<String>,
 }
@@ -1839,14 +1908,15 @@ impl Default for WeatherSharedCfg {
             refresh: 30,
             provider: WeatherProvider::Auto,
             alerts: true,
+            auto_location: false,
             locations: Vec::new(),
         }
     }
 }
 
 /// The clipboard manager belongs to the whole program: every clipboard module
-/// shows the same list. This is the top-level `[clipboard]` table. The pinned
-/// items are kept in `clipboard_pins.json` beside the config file.
+/// shows the same list. This is the top-level `[clipboard]` table. Pinned and
+/// recent items are kept in `clipboard.json` beside the config file.
 #[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(default)]
 pub struct ClipboardCfg {
@@ -1854,11 +1924,40 @@ pub struct ClipboardCfg {
     pub items: i32,
     /// How many items can be pinned.
     pub pins: i32,
+    /// Save the recent items between restarts.
+    pub save_recent: bool,
 }
 
 impl Default for ClipboardCfg {
     fn default() -> Self {
-        ClipboardCfg { items: 8, pins: 5 }
+        ClipboardCfg {
+            items: 8,
+            pins: 5,
+            save_recent: false,
+        }
+    }
+}
+
+/// How a finished timer or alarm tells the user, from the top-level `[alerts]`
+/// table. The timer and the clock alarms on every bar share it.
+#[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub struct AlertsCfg {
+    /// Play the Windows notification sound.
+    pub sound: bool,
+    /// Show a small toast in the corner of the screen instead of a message box.
+    pub toast: bool,
+    /// Minutes a snoozed alarm waits before it rings again.
+    pub snooze: i32,
+}
+
+impl Default for AlertsCfg {
+    fn default() -> Self {
+        AlertsCfg {
+            sound: true,
+            toast: false,
+            snooze: 5,
+        }
     }
 }
 
@@ -3143,6 +3242,8 @@ pub struct Config {
     /// Automatic updates from GitHub releases, from the top-level `[update]`
     /// table.
     pub update: UpdateCfg,
+    /// Timer and alarm notices, from the top-level `[alerts]` table.
+    pub alerts: AlertsCfg,
     /// Windows light and dark mode, from the top-level `[theme]` table.
     pub theme: ThemeCfg,
     /// The mouse pointer set, from the top-level `[cursors]` table. It is
@@ -3197,6 +3298,7 @@ impl Config {
                     refresh: bar.weather.refresh,
                     provider: bar.weather.provider,
                     alerts: bar.weather.alerts,
+                    auto_location: bar.weather.auto_location,
                     locations: bar.weather.locations.clone(),
                 };
             }
@@ -3209,6 +3311,8 @@ impl Config {
                 cfg.pet = PetSharedCfg {
                     kind: bar.pet.kind,
                     name: bar.pet.name.clone(),
+                    size: bar.pet.size,
+                    needs: bar.pet.needs,
                 };
             }
         }
@@ -3479,6 +3583,8 @@ impl Config {
             .clipboard
             .pins
             .clamp(CLIPBOARD_PINS_MIN, CLIPBOARD_PINS_MAX);
+        // The snooze time: a few minutes, and no more than an hour.
+        self.alerts.snooze = self.alerts.snooze.clamp(1, 60);
         // The paired layout must be one of the built-in pairs, and the layout's
         // Windows mode must be one the program knows.
         self.theme.pair = self.theme.pair.trim().to_string();
@@ -3556,9 +3662,12 @@ impl Config {
             bar.weather.refresh = self.weather.refresh;
             bar.weather.provider = self.weather.provider;
             bar.weather.alerts = self.weather.alerts;
+            bar.weather.auto_location = self.weather.auto_location;
             bar.weather.locations = self.weather.locations.clone();
             bar.pet.kind = self.pet.kind;
             bar.pet.name = self.pet.name.clone();
+            bar.pet.size = self.pet.size;
+            bar.pet.needs = self.pet.needs;
             bar.media.source = self.media.source;
         }
     }
@@ -3751,10 +3860,38 @@ fn set_bar_key_in(
 /// Write the config file only when the new text still parses. If it does not,
 /// put the old text back and report the error: the bar must never read a file
 /// that its own settings window broke.
+/// How many earlier config files are kept beside the current one. A bad save
+/// or an unwanted layout change is undone by copying a backup over the file.
+const CONFIG_BACKUPS: u8 = 3;
+
+/// Keep the file as it was before a write: the newest backup is `.bak1`, the
+/// oldest `.bak3`. An unchanged file is not backed up again.
+fn backup_config(path: &Path, old: &str) {
+    if old.trim().is_empty() {
+        return;
+    }
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return;
+    };
+    let backup = |i: u8| path.with_file_name(format!("{name}.bak{i}"));
+    for i in (1..CONFIG_BACKUPS).rev() {
+        let _ = std::fs::remove_file(backup(i + 1));
+        let _ = std::fs::rename(backup(i), backup(i + 1));
+    }
+    if let Err(e) = std::fs::write(backup(1), old) {
+        crate::warn!("config: could not keep a backup: {e}");
+    }
+}
+
 fn write_config(path: &Path, old: &str, new: String) -> Result<(), String> {
     invalidate_config_cache();
     match Config::parse(&new) {
-        Ok(_) => std::fs::write(path, new).map_err(|e| e.to_string()),
+        Ok(_) => {
+            if old != new {
+                backup_config(path, old);
+            }
+            std::fs::write(path, new).map_err(|e| e.to_string())
+        }
         Err(e) => {
             let _ = std::fs::write(path, old);
             Err(format!("the new config does not parse: {e}"))
@@ -4087,6 +4224,14 @@ pub fn set_clipboard_value(path: &Path, key: &str, value: &str) -> Result<(), St
     write_config(path, &old, new)
 }
 
+/// Set one key in the shared top-level `[alerts]` table, keeping the rest of
+/// the file. The timer and the alarms read it.
+pub fn set_alerts_value(path: &Path, key: &str, value: &str) -> Result<(), String> {
+    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let new = set_table_key(&old, "alerts", key, value)?;
+    write_config(path, &old, new)
+}
+
 /// Replace a list in one bar's `[bar.<section>]` table, keeping the rest of
 /// the file. The desktops names are saved this way.
 pub fn set_bar_list(
@@ -4181,6 +4326,7 @@ fn keep_weather(path: &Path, old: &WeatherSharedCfg) -> Result<(), String> {
         ("refresh", old.refresh.to_string()),
         ("provider", toml_string(old.provider.word())),
         ("alerts", old.alerts.to_string()),
+        ("auto_location", old.auto_location.to_string()),
         ("locations", list_literal(&old.locations)),
     ];
     for (key, value) in pairs {
@@ -4205,6 +4351,8 @@ fn keep_pet(path: &Path, old: &PetSharedCfg) -> Result<(), String> {
     let pairs = [
         ("kind", toml_string(old.kind.word())),
         ("name", toml_string(&old.name)),
+        ("size", toml_string(old.size.word())),
+        ("needs", old.needs.to_string()),
     ];
     for (key, value) in pairs {
         new = set_table_key(&new, "pet", key, &value)?;
@@ -4220,6 +4368,7 @@ fn keep_clipboard(path: &Path, old: &ClipboardCfg) -> Result<(), String> {
     let pairs = [
         ("items", old.items.to_string()),
         ("pins", old.pins.to_string()),
+        ("save_recent", old.save_recent.to_string()),
     ];
     for (key, value) in pairs {
         new = set_table_key(&new, "clipboard", key, &value)?;
@@ -4249,6 +4398,22 @@ pub fn set_update_value(path: &Path, key: &str, value: &str) -> Result<(), Strin
 fn keep_keys(path: &Path, old: &KeysCfg) -> Result<(), String> {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let new = set_table_key(&text, "keys", "windows_key", &old.windows_key.to_string())?;
+    write_config(path, &text, new)
+}
+
+/// Keep the timer and alarm notice settings when another layout becomes the
+/// config. They belong to the whole program, like the weather.
+fn keep_alerts(path: &Path, old: &AlertsCfg) -> Result<(), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let mut new = text.clone();
+    let pairs = [
+        ("sound", old.sound.to_string()),
+        ("toast", old.toast.to_string()),
+        ("snooze", old.snooze.to_string()),
+    ];
+    for (key, value) in pairs {
+        new = set_table_key(&new, "alerts", key, &value)?;
+    }
     write_config(path, &text, new)
 }
 
@@ -4969,6 +5134,7 @@ fn write_bar_look(
         ("tasks", "style", toml_string(src.tasks.style.word())),
         ("tasks", "spacing", src.tasks.spacing.to_string()),
         ("tasks", "centered", src.tasks.centered.to_string()),
+        ("tasks", "group", src.tasks.group.to_string()),
         ("tasks", "background", toml_string(&src.tasks.background)),
         ("launcher", "label", toml_string(&src.launcher.label)),
         ("launcher", "icon", toml_string(src.launcher.icon.word())),
@@ -5732,6 +5898,9 @@ pub fn load_layout(name: &str) -> Result<String, String> {
         if let Err(e) = keep_update(&config_path(), &old.update) {
             crate::warn!("could not keep the update option: {e}");
         }
+        if let Err(e) = keep_alerts(&config_path(), &old.alerts) {
+            crate::warn!("could not keep the alert settings: {e}");
+        }
         if let Err(e) = keep_theme_follow(&config_path(), &old.theme) {
             crate::warn!("could not keep the Windows mode option: {e}");
         }
@@ -5882,6 +6051,14 @@ pub fn current_layout_label() -> String {
     layout_label(saved.as_deref(), builtin.as_deref(), layout_changed())
 }
 
+/// The name the layout in use takes in a layout pack: the saved layout's
+/// name, the built-in layout's name, or "Custom".
+pub fn layout_in_use_name() -> String {
+    current_layout()
+        .or_else(current_builtin)
+        .unwrap_or_else(|| "Custom".to_string())
+}
+
 fn layout_label(saved: Option<&str>, builtin: Option<&str>, changed: bool) -> String {
     let base = saved.or(builtin).unwrap_or("Custom");
     if changed {
@@ -5934,6 +6111,7 @@ pub fn load_builtin(index: usize) -> Result<String, String> {
         let _ = keep_clipboard(&path, &old.clipboard);
         let _ = keep_keys(&path, &old.keys);
         let _ = keep_update(&path, &old.update);
+        let _ = keep_alerts(&path, &old.alerts);
         let _ = keep_titlebar_blacklist(&path, &old.titlebar.blacklist);
     }
     let path = config_path();
@@ -8413,6 +8591,7 @@ mod tests {
             refresh: 60,
             provider: WeatherProvider::Nws,
             alerts: false,
+            auto_location: true,
             locations: vec!["Paris".into(), "Rome".into()],
         };
         keep_weather(&path, &old).unwrap();
@@ -8422,6 +8601,7 @@ mod tests {
         assert_eq!(c.weather.refresh, 60);
         assert_eq!(c.weather.provider, WeatherProvider::Nws);
         assert!(!c.weather.alerts);
+        assert!(c.weather.auto_location);
         assert_eq!(c.weather.locations, vec!["Paris", "Rome"]);
         // A layout without the table gains one.
         std::fs::write(&path, "[[bar]]\n").unwrap();
@@ -8703,11 +8883,15 @@ mod tests {
         let old = PetSharedCfg {
             kind: PetKind::Robot,
             name: "Bolt".into(),
+            size: PetSize::Large,
+            needs: true,
         };
         keep_pet(&path, &old).unwrap();
         let c = Config::load(&path).unwrap();
         assert_eq!(c.pet.kind, PetKind::Robot);
         assert_eq!(c.pet.name, "Bolt");
+        assert_eq!(c.pet.size, PetSize::Large);
+        assert!(c.pet.needs);
         let _ = std::fs::remove_file(&path);
     }
 
@@ -8863,6 +9047,32 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn config_writes_keep_three_backups() {
+        let path = std::env::temp_dir().join(format!(
+            "officiumsera-backup-{}-{:?}.toml",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let one = "[[bar]]\n\n[weather]\ncity = \"One\"\n".to_string();
+        let two = "[[bar]]\n\n[weather]\ncity = \"Two\"\n".to_string();
+        let three = "[[bar]]\n\n[weather]\ncity = \"Three\"\n".to_string();
+        let four = "[[bar]]\n\n[weather]\ncity = \"Four\"\n".to_string();
+        std::fs::write(&path, &one).unwrap();
+        write_config(&path, &one, two.clone()).unwrap();
+        write_config(&path, &two, three.clone()).unwrap();
+        write_config(&path, &three, four.clone()).unwrap();
+        let name = path.file_name().unwrap().to_str().unwrap().to_string();
+        let bak = |i: u8| path.with_file_name(format!("{name}.bak{i}"));
+        assert_eq!(std::fs::read_to_string(bak(1)).unwrap(), three);
+        assert_eq!(std::fs::read_to_string(bak(2)).unwrap(), two);
+        assert_eq!(std::fs::read_to_string(bak(3)).unwrap(), one);
+        let _ = std::fs::remove_file(&path);
+        for i in 1..=3 {
+            let _ = std::fs::remove_file(bak(i));
         }
     }
 }

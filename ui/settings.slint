@@ -175,6 +175,10 @@ export global SettingsState {
     callback load-layout(int);
     callback remove-layout(int);
     callback load-builtin(int);
+    // One file with the saved layouts, panel layouts, title bars, custom
+    // wallpapers and pointer sets.
+    callback export-pack();
+    callback import-pack();
     // The Windows mode of the layout in use: 0 dark, 1 light, 2 follow.
     in property <int> layout-mode: 0;
     // Dark and Light, plus Follow Windows when the layout is based on a pair.
@@ -207,8 +211,12 @@ export global SettingsState {
     in property <bool> update-ready: false;
     // Check for updates at startup and download them for the restart dialog.
     in property <bool> update-auto: false;
+    // A line under "Copy system info", e.g. that it reached the clipboard.
+    in-out property <string> about-note: "";
     callback check-updates();
     callback install-update();
+    callback open-log();
+    callback copy-system-info();
     // The scroll place of the open settings page, from 0 at the top to a
     // negative value at the bottom.
     in-out property <length> page-scroll-y: 0px;
@@ -298,6 +306,8 @@ export global SettingsState {
     in property <int> tasks-spacing: 4;
     // 1 = the task icons sit centred on the bar.
     in property <int> tasks-centered: 0;
+    // 1 = one task button per program.
+    in property <int> tasks-group: 0;
     // The Show Desktop module: 0 none, 1 window, 2 monitor, 3 overlap,
     // 4 desktop, 5 classic, and its own colour.
     in property <int> showdesktop-icon: 1;
@@ -321,13 +331,24 @@ export global SettingsState {
     in property <int> media-source: 0;
     in property <int> media-style: 0;
     in property <color> media-background: transparent;
-    // The clipboard module: how many recent and pinned items the menu keeps.
+    // The clipboard module: how many recent and pinned items the menu keeps,
+    // and whether the recent items are saved between restarts.
     in property <int> clipboard-items: 8;
     in property <int> clipboard-pins: 5;
+    in property <bool> clipboard-save-recent: false;
+    // Timer and alarm notices: a sound, a toast instead of a message box, and
+    // how long a snoozed alarm waits.
+    in property <bool> alerts-sound: true;
+    in property <bool> alerts-toast: false;
+    in property <int> alerts-snooze: 5;
     // The virtual pet: its kind, its shared name, its frame and its colour.
     in property <int> pet-kind: 0;
     in property <[string]> pet-kinds: [];
     in-out property <string> pet-name: "";
+    // 0 small, 1 normal, 2 large.
+    in property <int> pet-size: 1;
+    // 1 = the virtual pet game (needs and levels) is on.
+    in property <int> pet-needs: 0;
     in property <int> pet-style: 0;
     in property <color> pet-background: transparent;
     // The virtual desktops module: names for the desktops, comma separated.
@@ -340,6 +361,7 @@ export global SettingsState {
     // 0 = Auto, 1 = Open-Meteo, 2 = NWS.
     in property <int> weather-provider: 0;
     in property <bool> weather-alerts: true;
+    in property <bool> weather-auto-location: false;
     // 0 = 15, 1 = 30, 2 = 60, 3 = 120 minutes.
     in property <int> weather-refresh: 1;
     in property <int> weather-style: 0;
@@ -3719,6 +3741,32 @@ export component SettingsWindow inherits Window {
             }
         }
 
+        // Share or back up the saved items in one file.
+        SettingRow {
+            label: "Layout pack";
+            help: "Export writes your saved layouts, the layout in use as it is now (also changes you have not saved), launcher panel layouts, saved title bars, custom wallpapers and saved pointer sets into one file. Import adds the items from such a file. The bars, pins and current look stay as they are, and items with the same name are replaced.";
+            help-id: 4066;
+            HorizontalLayout {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                height: 28px;
+                spacing: 4px;
+                ChoiceButton {
+                    width: 123px;
+                    height: 28px;
+                    text: "Export pack...";
+                    hit() => { SettingsState.export-pack(); }
+                }
+                ChoiceButton {
+                    width: 123px;
+                    height: 28px;
+                    text: "Import pack...";
+                    hit() => { SettingsState.import-pack(); }
+                }
+            }
+        }
+
         SubTitle { text: "Built-in layouts"; }
 
         Text {
@@ -5015,6 +5063,28 @@ export component SettingsWindow inherits Window {
             hit() => { SettingsState.install-update(); }
         }
 
+        SubTitle { text: "Troubleshooting"; }
+        ChoiceButton {
+            text: "Copy system info";
+            hit() => { SettingsState.copy-system-info(); }
+        }
+        if SettingsState.about-note != "" : Text {
+            text: SettingsState.about-note;
+            color: PopupTheme.dim;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+        ChoiceButton {
+            text: "Open log file";
+            hit() => { SettingsState.open-log(); }
+        }
+        Text {
+            text: "System info is the program version, the processor, the memory and the paths of the config and the log. It does not include your name, your files or your network. The log lists warnings and errors only.";
+            color: PopupTheme.dim;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+
         SubTitle { text: "License"; }
         Text {
             text: "\{SettingsState.app-name} is free software under the MIT License. You may use, copy, change and share it. Keep this notice and the license text in copies.";
@@ -5624,6 +5694,19 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("tasks.centered", v); }
                 }
             }
+            if SettingsState.module-kinds[SettingsState.page - 8] == "tasks" : SettingRow {
+                label: "Group by app";
+                help: "One button per program. The other windows of the program are listed at the top of the button's right-click menu. Shift-click a button to open a new window of its program.";
+                help-id: 4068;
+                Pick {
+                    x: 150px;
+                    width: 250px;
+                    y: 1px;
+                    options: ["Off", "On"];
+                    selected: SettingsState.tasks-group;
+                    picked(v) => { SettingsState.choose("tasks.group", v); }
+                }
+            }
 
             // The task buttons pinned to the front of the list.
             if SettingsState.module-kinds[SettingsState.page - 8] == "tasks" : VerticalLayout {
@@ -5828,6 +5911,19 @@ export component SettingsWindow inherits Window {
             // The places the user saved: one click uses one, and the module's
             // right-click menu lists them too.
             if SettingsState.module-kinds[SettingsState.page - 8] == "weather" : SettingRow {
+                label: "Location";
+                help: "Use my location finds the place from the network connection through ipinfo.io, which needs no key. It replaces the city above, and the tooltip and panel show the place it found.";
+                help-id: 4067;
+                Check {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    text: "Use my location";
+                    checked: SettingsState.weather-auto-location;
+                    toggled(v) => { SettingsState.choose("weather.auto_location", v ? 1 : 0); }
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 8] == "weather" : SettingRow {
                 label: "Saved places";
                 help: "Save this place to keep it for later. Saved places show in the module's right-click menu. Changing the place changes it on every weather module.";
                 help-id: 4036;
@@ -5950,7 +6046,7 @@ export component SettingsWindow inherits Window {
             // System monitor: which parts show on the bar and in the panel.
             if SettingsState.module-kinds[SettingsState.page - 8] == "monitor" : SettingRow {
                 label: "CPU";
-                help: "Choose the parts to show on the bar. A click on the module opens the detail panel. Battery shows only on a laptop. GPU needs Windows' GPU performance counters; it shows -- when Windows reports none.";
+                help: "Choose the parts to show on the bar. A click on the module opens the detail panel. Battery shows only on a laptop. GPU needs Windows' GPU performance counters; it shows -- when Windows reports none. Temperature shows only when your PC's firmware reports a thermal zone; many desktop PCs do not.";
                 help-id: 4039;
                 Check {
                     x: 150px;
@@ -6062,11 +6158,53 @@ export component SettingsWindow inherits Window {
             // Virtual pet: its name, its frame and its colour.
             // Virtual pet: what kind of pet it is. The shared `[pet]` table
             // keeps it, so every bar shows the same pet.
-            if SettingsState.module-kinds[SettingsState.page - 8] == "pet" : SettingRow {
-                label: "Kind";
-                help: "Cat, dog, robot, bunny or fox. A new kind takes its own name, unless you gave the old pet a name of your own.";
-                help-id: 4052;
-                Pick {
+            if SettingsState.module-kinds[SettingsState.page - 8] == "pet" : Rectangle {
+                height: 86px;
+                width: 100%;
+
+                Text {
+                    x: 0px;
+                    y: 0px;
+                    width: 118px;
+                    height: 28px;
+                    text: "Kind";
+                    color: PopupTheme.dim;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                Rectangle {
+                    x: 122px;
+                    y: 6px;
+                    width: 16px;
+                    height: 16px;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: pet-kind-ta.has-hover ? PopupTheme.text : PopupTheme.dim;
+                    background: pet-kind-ta.has-hover ? PopupTheme.hover : transparent;
+
+                    Text {
+                        width: 100%;
+                        height: 100%;
+                        text: "?";
+                        color: pet-kind-ta.has-hover ? PopupTheme.text : PopupTheme.dim;
+                        font-size: 10px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    pet-kind-ta := TouchArea {
+                        changed has-hover => {
+                            if (self.has-hover) {
+                                SettingsState.hover-module("Cat, dog, robot, bunny, fox, panda or penguin. Each kind sits in its own button, in rows of three so every name reads in full. A new kind takes its own name, unless you gave the old pet a name of your own.", 4052, self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+                            } else {
+                                SettingsState.unhover-module(4052);
+                            }
+                        }
+                    }
+                }
+                // Rows of three so the seven names stay readable.
+                PickGrid {
                     x: 150px;
                     y: 1px;
                     width: 250px;
@@ -6102,6 +6240,32 @@ export component SettingsWindow inherits Window {
                 }
             }
             if SettingsState.module-kinds[SettingsState.page - 8] == "pet" : SettingRow {
+                label: "Size";
+                help: "How big the pet draws on the bar: small, normal or large. The bar's own height still sets the most room it has.";
+                help-id: 4069;
+                Pick {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    options: ["Small", "Normal", "Large"];
+                    selected: SettingsState.pet-size;
+                    picked(v) => { SettingsState.choose("pet.size", v); }
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 8] == "pet" : SettingRow {
+                label: "Needs";
+                help: "Turn the pet into a small game: fullness and joy fall over time. Play and tricks spend energy; Nap (or trying an action without enough energy) makes the pet sleep, and its energy comes back while it sleeps until it wakes at full energy. Feeding, petting, play and tricks earn XP, and XP raises its level; a level-up shows a message on the screen. When the pet is too tired for an action, it falls asleep instead and the action adds no XP. While it sleeps the other buttons are greyed out; press Wake to wake it early. In game mode a click on the pet opens a panel with its meters and buttons. Saved in pet_state.json beside the config file.";
+                help-id: 4070;
+                Check {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    text: "Virtual pet needs and levels";
+                    checked: SettingsState.pet-needs == 1;
+                    toggled(v) => { SettingsState.choose("pet.needs", v ? 1 : 0); }
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 8] == "pet" : SettingRow {
                 label: "Style";
                 Pick {
                     x: 150px;
@@ -6124,18 +6288,31 @@ export component SettingsWindow inherits Window {
                 }
             }
 
-            // Clipboard: how many recent items it keeps, and how many can be
-            // pinned.
+            // Clipboard: how many recent items it keeps, how many can be
+            // pinned, and whether recent items are saved.
             if SettingsState.module-kinds[SettingsState.page - 8] == "clipboard" : Text {
-                height: 44px;
-                text: "Keeps the last text items you copy or cut. Click the bar button to open the list, then click an item to copy it back. Pinned items stay until you unpin them. Text that a program marks as private, as password managers do, is left out.";
+                height: 56px;
+                text: "Keeps the last items you copy or cut: text, copied files and pictures. Click the bar button to open the list, then click an item to copy it back. Pinned items stay until you unpin them. Text that a program marks as private, as password managers do, is left out.";
                 color: PopupTheme.dim;
                 font-size: 11px;
                 wrap: word-wrap;
             }
             if SettingsState.module-kinds[SettingsState.page - 8] == "clipboard" : SettingRow {
+                label: "Save recent items";
+                help: "When on, recent items are saved between restarts. Pinned items are always saved. Pictures are saved as files in the clipboard_images folder in the config folder.";
+                help-id: 4054;
+                Check {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    text: "Keep recent items after a restart";
+                    checked: SettingsState.clipboard-save-recent;
+                    toggled(v) => { SettingsState.choose("clipboard.save_recent", v ? 1 : 0); }
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 8] == "clipboard" : SettingRow {
                 label: "Recent items";
-                help: "The menu keeps this many recent text items. The oldest drops off the list.";
+                help: "The menu keeps this many recent items. The oldest drops off the list.";
                 help-id: 4049;
                 Stepper {
                     x: 150px;
@@ -6157,6 +6334,55 @@ export component SettingsWindow inherits Window {
                     value: SettingsState.clipboard-pins;
                     minus => { SettingsState.step("clipboard.pins", -1); }
                     plus => { SettingsState.step("clipboard.pins", 1); }
+                }
+            }
+
+            // Stopwatch and timer: how a finished timer or alarm tells you,
+            // and how long a snoozed alarm waits.
+            if SettingsState.module-kinds[SettingsState.page - 8] == "stopwatch" : Text {
+                height: 44px;
+                text: "Times a countdown or a stopwatch. A click on the bar button opens the timer window with lap times and quick timer buttons. When a timer or a clock alarm is done, it tells you in a message box or in a small toast.";
+                color: PopupTheme.dim;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+            if SettingsState.module-kinds[SettingsState.page - 8] == "stopwatch" : SettingRow {
+                label: "Sound";
+                help: "When on, the Windows notification sound plays when a timer or an alarm is done.";
+                help-id: 4055;
+                Check {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    text: "Play a sound";
+                    checked: SettingsState.alerts-sound;
+                    toggled(v) => { SettingsState.choose("alerts.sound", v ? 1 : 0); }
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 8] == "stopwatch" : SettingRow {
+                label: "Toast";
+                help: "When on, a finished timer or alarm shows a small toast in the corner of the screen. The toast does not take focus and closes by itself after 12 seconds. When off, a message box shows instead.";
+                help-id: 4056;
+                Check {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    text: "Show a small toast instead of a message box";
+                    checked: SettingsState.alerts-toast;
+                    toggled(v) => { SettingsState.choose("alerts.toast", v ? 1 : 0); }
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 8] == "stopwatch" : SettingRow {
+                label: "Snooze";
+                help: "The Snooze button on an alarm toast rings the alarm again after this many minutes (1 to 60).";
+                help-id: 4057;
+                Stepper {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    value: SettingsState.alerts-snooze;
+                    minus => { SettingsState.step("alerts.snooze", -1); }
+                    plus => { SettingsState.step("alerts.snooze", 1); }
                 }
             }
         }

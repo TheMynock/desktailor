@@ -29,6 +29,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::{icons, Module};
@@ -145,6 +146,8 @@ struct State {
     icon_version: u64,
     /// Length the centred task list asked for last, logical pixels.
     centered_need: i32,
+    /// With `group` on: the other windows behind each grouped button.
+    groups: HashMap<isize, Vec<isize>>,
 }
 
 #[derive(Clone, Copy)]
@@ -466,7 +469,8 @@ impl Module for TasksModule {
         // The row titles as last drawn, which match the buttons' widths.
         let mut title = String::new();
         let mut item = crate::tooltip::Item::default();
-        let mut live = None;
+        let mut live: Option<(isize, String)> = None;
+        let mut group: Option<Vec<(isize, String)>> = None;
         if let Some(pos) = under {
             let row = st.shown[pos];
             title = st
@@ -475,7 +479,29 @@ impl Module for TasksModule {
                 .map(|r| r.1.clone())
                 .unwrap_or_default();
             if st.cfg.tasks.preview == TaskPreview::Live {
-                live = st.rows.get(row).and_then(|r| r.hwnd);
+                if let Some(hwnd) = st.rows.get(row).and_then(|r| r.hwnd) {
+                    let list = group_list(&st, hwnd);
+                    if list.len() > 1 {
+                        // A grouped button previews every window in its group,
+                        // like the Windows taskbar, and each thumbnail is a
+                        // button for its window.
+                        group = Some(
+                            list.iter()
+                                .map(|&h| {
+                                    let t = st
+                                        .entries
+                                        .iter()
+                                        .find(|e| e.hwnd == h)
+                                        .map(|e| e.title.clone())
+                                        .unwrap_or_default();
+                                    (h, t)
+                                })
+                                .collect(),
+                        );
+                    } else {
+                        live = Some((hwnd, title.clone()));
+                    }
+                }
             }
             let offset = st.offsets[pos];
             let along = st.slot_offset + (offset * scale) as i32;
@@ -494,11 +520,13 @@ impl Module for TasksModule {
             };
         }
         drop(st);
-        // A running window can show its live preview; a pin that is not
-        // running has no window, so it keeps the tooltip.
-        match live {
-            Some(hwnd) => crate::tooltip::show_preview(hwnd, &title, item),
-            None => crate::tooltip::show(&title, item),
+        // A grouped button shows a thumbnail of each window; a single running
+        // window shows its live preview; a pin that is not running has no
+        // window, so it keeps the tooltip.
+        match (group, live) {
+            (Some(thumbs), _) => crate::tooltip::show_group(&thumbs, item),
+            (None, Some((hwnd, shown))) => crate::tooltip::show_preview(hwnd, &shown, item),
+            (None, None) => crate::tooltip::show(&title, item),
         }
     }
 
@@ -871,6 +899,52 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
         }
     }
 
+    // With grouping on, the windows of one program share a button: the first
+    // window keeps the row and the others are listed in its menu.
+    let mut groups: HashMap<isize, Vec<isize>> = HashMap::new();
+    if cfg.tasks.group && !quick {
+        let mut keep = vec![true; rows.len()];
+        for a in 0..rows.len() {
+            let Some(ha) = rows[a].hwnd else {
+                continue;
+            };
+            let Some(pa) = entries
+                .iter()
+                .find(|e| e.hwnd == ha)
+                .and_then(|e| e.path.clone())
+            else {
+                continue;
+            };
+            let mut others = Vec::new();
+            for (b, row) in rows.iter().enumerate().skip(a + 1) {
+                if row.pinned.is_some() || !keep[b] {
+                    continue;
+                }
+                let Some(hb) = row.hwnd else {
+                    continue;
+                };
+                let same = entries
+                    .iter()
+                    .find(|e| e.hwnd == hb)
+                    .and_then(|e| e.path.as_ref())
+                    .is_some_and(|p| apps::same(p, &pa));
+                if same {
+                    keep[b] = false;
+                    others.push(hb);
+                }
+            }
+            if !others.is_empty() {
+                groups.insert(ha, others);
+            }
+        }
+        let mut index = 0;
+        rows.retain(|_| {
+            let k = keep[index];
+            index += 1;
+            k
+        });
+    }
+
     // Apply the saved order. Rows that are not in it keep their place after the
     // listed ones. With Quick Launch the two sections sort apart, so a window
     // never moves above a Quick Launch pin.
@@ -903,7 +977,23 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
                     r.hwnd.is_some(),
                 ),
                 None => match entry {
-                    Some(e) => (e.hwnd, e.title.clone(), e.active, e.minimized, true),
+                    Some(e) => {
+                        // A grouped button shows as active when any window of
+                        // its group is active, and as minimized only when all
+                        // of them are.
+                        let others = groups.get(&e.hwnd);
+                        let active = e.active
+                            || others.is_some_and(|list| {
+                                list.iter()
+                                    .any(|&h| entries.iter().any(|x| x.hwnd == h && x.active))
+                            });
+                        let minimized = e.minimized
+                            && others.is_none_or(|list| {
+                                list.iter()
+                                    .all(|&h| entries.iter().any(|x| x.hwnd == h && x.minimized))
+                            });
+                        (e.hwnd, e.title.clone(), active, minimized, true)
+                    }
                     None => (0, String::new(), false, false, false),
                 },
             }
@@ -1019,6 +1109,7 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
         st.quick = quick;
         st.split = split;
         st.rows = rows;
+        st.groups = groups;
         st.last_snapshot = snapshot;
     }
     if let Some(items) = items {
@@ -1185,6 +1276,30 @@ fn drag_end(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
     crate::request_reload();
 }
 
+/// The windows behind one button: its own window first, then the other
+/// windows of its group.
+fn group_list(st: &State, hwnd: isize) -> Vec<isize> {
+    let mut list = vec![hwnd];
+    if let Some(others) = st.groups.get(&hwnd) {
+        list.extend(others.iter().copied());
+    }
+    list
+}
+
+/// The window a click on this button brings to the front now. A grouped
+/// button goes round its windows; a plain button brings its own window.
+fn next_window(st: &State, hwnd: isize) -> isize {
+    let list = group_list(st, hwnd);
+    if list.len() <= 1 {
+        return hwnd;
+    }
+    let foreground = unsafe { GetForegroundWindow().0 as isize };
+    match list.iter().position(|&h| h == foreground) {
+        Some(i) => list[(i + 1) % list.len()],
+        None => list[0],
+    }
+}
+
 /// Use one button: focus its window, or start a pinned app that has none.
 fn activate_row(state: &Rc<RefCell<State>>, index: usize) {
     let (hwnd, path) = {
@@ -1198,8 +1313,21 @@ fn activate_row(state: &Rc<RefCell<State>>, index: usize) {
             .map(|a| a.path.clone());
         (row.hwnd, path)
     };
+    // Shift-click opens a new window of the same program.
+    let shift = unsafe { (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0 };
     match hwnd {
-        Some(h) => activate_window(HWND(h as *mut c_void)),
+        Some(h) if shift => match path {
+            Some(p) => apps::launch(&p),
+            None => activate_window(HWND(h as *mut c_void)),
+        },
+        Some(h) => {
+            // A grouped button goes round its windows, one per click.
+            let target = {
+                let st = state.borrow();
+                next_window(&st, h)
+            };
+            activate_window(HWND(target as *mut c_void));
+        }
         None => {
             if let Some(p) = path {
                 apps::launch(&p);
@@ -1222,13 +1350,32 @@ fn close_row(state: &Rc<RefCell<State>>, index: usize) {
 fn show_menu(state: &Rc<RefCell<State>>, index: usize) {
     let data = {
         let st = state.borrow();
-        menu_path(&st, index).map(|(t, p, h)| (t, p, h, st.cfg.clone()))
+        menu_path(&st, index).map(|(t, p, h)| {
+            let others = h
+                .and_then(|h| st.groups.get(&h))
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|&other| {
+                            st.entries
+                                .iter()
+                                .find(|e| e.hwnd == other)
+                                .map(|e| (e.title.clone(), other))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            (t, p, h, st.cfg.clone(), others)
+        })
     };
-    let Some((title, path, hwnd, cfg)) = data else {
+    let Some((title, path, hwnd, cfg, others)) = data else {
         return;
     };
     let target = match hwnd {
-        Some(h) => crate::menu::Target::window(title, path, h),
+        Some(h) => {
+            let mut target = crate::menu::Target::window(title, path, h);
+            target.windows = others;
+            target
+        }
         None => match path {
             Some(p) => crate::menu::Target::app(title, p),
             None => return,

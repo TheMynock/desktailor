@@ -46,10 +46,11 @@ use crate::config::{
 use crate::player::FailAction;
 use crate::ui::{
     AlertWindow, AppItem, CalendarDay, CalendarWindow, CursorRow, LauncherPopup, LauncherSection,
-    MenuEntry, MiniItem, MonitorPopup, MonitorRow, NotesWindow, NoticeItem, NotificationsPopup,
-    PanelMenu, PlayErrorWindow, PlaylistWindow, PopupTheme, PreviewPart, SearchHit, SettingsState,
-    SettingsWindow, StopwatchWindow, SystemPopup, TaskEntry, TasksPopup, TitlebarItem, TrackItem,
-    TrayItem, TrayPopup, UpdateWindow, WallpaperChoice, WeatherDayItem, WeatherPopup, WeatherStat,
+    MenuEntry, MiniItem, MonitorPopup, MonitorRow, NoteItem, NotesWindow, NoticeItem,
+    NotificationsPopup, PanelMenu, PetWindow, PlayErrorWindow, PlaylistWindow, PopupTheme,
+    PreviewPart, SearchHit, SettingsState, SettingsWindow, StopwatchWindow, SystemPopup, TaskEntry,
+    TasksPopup, TitlebarItem, ToastWindow, TrackItem, TrayItem, TrayPopup, UpdateWindow,
+    WallpaperChoice, WeatherDayItem, WeatherHourItem, WeatherPopup, WeatherStat,
 };
 
 /// Not exported by the windows-crate modules we import.
@@ -83,8 +84,15 @@ const TIMER_QUEUE_DRAW: usize = 47;
 const TIMER_CALENDAR: usize = 35;
 const TIMER_NOTES: usize = 40;
 const TIMER_STOPWATCH: usize = 41;
+const TIMER_PET: usize = 50;
+/// Refreshes the pet panel's meters while it is open, so a nap shows its
+/// energy coming back.
+const TIMER_PET_TICK: usize = 51;
 /// Updates the stopwatch window while it runs.
 const TIMER_STOPWATCH_TICK: usize = 42;
+const TIMER_TOAST: usize = 48;
+/// Closes a toast that nobody answered.
+const TIMER_TOAST_HIDE: usize = 49;
 const TIMER_NOTIF: usize = 36;
 /// Checks where the pointer is while the notification panel is open.
 const TIMER_NOTIF_POLL: usize = 37;
@@ -125,6 +133,15 @@ const CALENDAR_H: i32 = 610;
 /// The notes window, logical pixels. Must match NotesWindow in panel.slint.
 const NOTES_W: i32 = 380;
 const NOTES_H: i32 = 300;
+/// The pet panel, logical pixels. Must match PetWindow in panel.slint.
+const PET_W: i32 = 296;
+const PET_H: i32 = 252;
+/// The toast for a finished timer or alarm, logical pixels. Must match
+/// ToastWindow in panel.slint.
+const TOAST_W: i32 = 330;
+const TOAST_H: i32 = 104;
+/// How long a toast stays when nobody clicks it, milliseconds.
+const TOAST_SHOW_MS: u32 = 12_000;
 // Window sizes and layout steps, generated from ui/window_sizes.slint.
 include!(concat!(env!("OUT_DIR"), "/window_sizes.rs"));
 /// Size of the cover pictures in the playlist window, device pixels.
@@ -327,10 +344,21 @@ struct CalendarPanel {
     alarms: RefCell<Vec<crate::calendar::Alarm>>,
 }
 
-/// The notes window: one text box, saved to notes.txt.
+/// The notes window: the note list and the text box of the current note.
 struct NotesPanel {
     surface: Surface,
     ui: NotesWindow,
+}
+
+/// The pet panel, in game mode: the pet, its meters and the buttons.
+struct PetPanel {
+    surface: Surface,
+    ui: PetWindow,
+    /// When the panel pet blinks next, and until when its eyes stay shut.
+    blink_at: Cell<std::time::Instant>,
+    blink_until: Cell<Option<std::time::Instant>>,
+    /// How many blinks have run; spreads the gaps out, as on the bar.
+    blinks: Cell<u32>,
 }
 
 /// The stopwatch and timer window.
@@ -345,6 +373,19 @@ struct StopwatchPanel {
     timer_left: Cell<u64>,
     timer_end: Cell<Option<std::time::Instant>>,
     timer_running: Cell<bool>,
+    /// The stopwatch laps: the time on the clock at each lap.
+    sw_laps: RefCell<Vec<u64>>,
+    /// The lap rows the window shows now.
+    laps_shown: RefCell<Vec<String>>,
+}
+
+/// The toast for a finished timer or alarm: a small window in the corner that
+/// takes no focus and closes by itself.
+struct ToastPanel {
+    surface: Surface,
+    ui: ToastWindow,
+    /// The alarm label the Snooze button snoozes, when the toast is for an alarm.
+    snooze_label: RefCell<Option<String>>,
 }
 
 /// The weather panel under the weather module.
@@ -419,7 +460,9 @@ thread_local! {
     static ALERT: RefCell<Option<Rc<AlertPanel>>> = const { RefCell::new(None) };
     static CALENDAR: RefCell<Option<Rc<CalendarPanel>>> = const { RefCell::new(None) };
     static NOTES: RefCell<Option<Rc<NotesPanel>>> = const { RefCell::new(None) };
+    static PETPANEL: RefCell<Option<Rc<PetPanel>>> = const { RefCell::new(None) };
     static STOPWATCH: RefCell<Option<Rc<StopwatchPanel>>> = const { RefCell::new(None) };
+    static TOAST: RefCell<Option<Rc<ToastPanel>>> = const { RefCell::new(None) };
     static NOTIFICATIONS: RefCell<Option<Rc<NotificationsPanel>>> = const { RefCell::new(None) };
     static MONITOR: RefCell<Option<Rc<MonitorPanel>>> = const { RefCell::new(None) };
     static SETTINGS: RefCell<Option<Rc<Settings>>> = const { RefCell::new(None) };
@@ -501,8 +544,16 @@ fn current_notes() -> Option<Rc<NotesPanel>> {
     NOTES.with(|n| n.borrow().clone())
 }
 
+fn current_pet_panel() -> Option<Rc<PetPanel>> {
+    PETPANEL.with(|p| p.borrow().clone())
+}
+
 fn current_stopwatch() -> Option<Rc<StopwatchPanel>> {
     STOPWATCH.with(|s| s.borrow().clone())
+}
+
+fn current_toast() -> Option<Rc<ToastPanel>> {
+    TOAST.with(|t| t.borrow().clone())
 }
 
 /// A panel or window that shares the screen with the others. The launcher and
@@ -521,6 +572,7 @@ enum Panel {
     Notifications,
     Monitor,
     Notes,
+    Pet,
     Stopwatch,
 }
 
@@ -559,6 +611,9 @@ fn close_panels(keep: &[Panel]) {
     }
     if !has(Panel::Notes) {
         hide_notes();
+    }
+    if !has(Panel::Pet) {
+        hide_pet_panel();
     }
     if !has(Panel::Stopwatch) {
         hide_stopwatch();
@@ -947,6 +1002,8 @@ pub fn init() {
     values.on_remove_layout(layout_file_remove);
     values.on_load_builtin(layout_builtin);
     values.on_set_layout_mode(layout_mode);
+    values.on_export_pack(export_pack);
+    values.on_import_pack(import_pack);
     values.on_set_weather_city(|text| weather_city(&text));
     values.on_set_pet_name(|text| pet_name(&text));
     values.on_set_desktops_names(|text| desktops_names(&text));
@@ -965,6 +1022,8 @@ pub fn init() {
     values.on_refresh_cursors(refresh_cursors);
     values.on_check_updates(check_updates);
     values.on_install_update(install_update);
+    values.on_open_log(open_log);
+    values.on_copy_system_info(copy_system_info);
     let _ = ui.show();
     let Some(surface) = Surface::new(hwnd, TIMER_SETTINGS) else {
         crate::warn!("settings: Slint did not create a window");
@@ -1455,9 +1514,15 @@ pub fn init() {
             return;
         }
     };
-    ui.on_changed(|text| {
-        save_notes(text.as_str());
+    ui.on_changed(|index, text| {
+        crate::modules::notes::set_text(index.max(0) as usize, text.as_str());
+        if let Some(n) = current_notes() {
+            refresh_notes(&n);
+        }
     });
+    ui.on_select(select_note);
+    ui.on_add(add_note);
+    ui.on_remove(|index| remove_note(index.max(0) as usize));
     let _ = ui.show();
     let Some(surface) = Surface::new(hwnd, TIMER_NOTES) else {
         crate::warn!("notes: Slint did not create a window");
@@ -1465,6 +1530,53 @@ pub fn init() {
     };
     NOTES.with(|slot| {
         *slot.borrow_mut() = Some(Rc::new(NotesPanel { surface, ui }));
+    });
+
+    // The pet panel, in game mode: the pet, its meters and its buttons.
+    let hwnd = match create_tool_window(
+        w!("OfficiumseraPetWindow"),
+        w!("Desktailor Pet"),
+        pet_wnd_proc,
+        PET_W,
+        PET_H,
+    ) {
+        Ok(h) => h,
+        Err(e) => {
+            crate::warn!("pet: could not create the window: {e}");
+            return;
+        }
+    };
+    let ui = match PetWindow::new() {
+        Ok(u) => u,
+        Err(e) => {
+            crate::warn!("pet: could not create the UI: {e}");
+            return;
+        }
+    };
+    ui.on_act(|id| {
+        let action = match id {
+            0 => crate::modules::pet::PetAction::Pet,
+            1 => crate::modules::pet::PetAction::Feed,
+            2 => crate::modules::pet::PetAction::Play,
+            3 => crate::modules::pet::PetAction::Trick,
+            _ => crate::modules::pet::PetAction::Nap,
+        };
+        crate::modules::pet::interact(action);
+    });
+    ui.on_dismiss(hide_pet_panel);
+    let _ = ui.show();
+    let Some(surface) = Surface::new(hwnd, TIMER_PET) else {
+        crate::warn!("pet: Slint did not create a window");
+        return;
+    };
+    PETPANEL.with(|slot| {
+        *slot.borrow_mut() = Some(Rc::new(PetPanel {
+            surface,
+            ui,
+            blink_at: Cell::new(std::time::Instant::now() + std::time::Duration::from_millis(1600)),
+            blink_until: Cell::new(None),
+            blinks: Cell::new(0),
+        }));
     });
 
     // The stopwatch and timer window is a normal window too.
@@ -1489,6 +1601,7 @@ pub fn init() {
         }
     };
     ui.on_sw_toggle(toggle_stopwatch);
+    ui.on_sw_lap(lap_stopwatch);
     ui.on_sw_reset(reset_stopwatch);
     ui.on_timer_start(start_timer);
     ui.on_timer_stop(stop_timer);
@@ -1508,6 +1621,44 @@ pub fn init() {
             timer_left: Cell::new(0),
             timer_end: Cell::new(None),
             timer_running: Cell::new(false),
+            sw_laps: RefCell::new(Vec::new()),
+            laps_shown: RefCell::new(Vec::new()),
+        }));
+    });
+
+    // The toast for a finished timer or alarm: a topmost popup that takes no
+    // focus, made after the other windows so it gets the next adapter.
+    let hwnd = match create_window(
+        w!("OfficiumseraToastWindow"),
+        w!("Desktailor"),
+        Some(toast_wnd_proc),
+        true,
+    ) {
+        Ok(h) => h,
+        Err(e) => {
+            crate::warn!("toast: could not create the window: {e}");
+            return;
+        }
+    };
+    let ui = match ToastWindow::new() {
+        Ok(u) => u,
+        Err(e) => {
+            crate::warn!("toast: could not create the UI: {e}");
+            return;
+        }
+    };
+    ui.on_snooze(toast_snooze);
+    ui.on_dismiss(hide_toast);
+    let _ = ui.show();
+    let Some(surface) = Surface::new(hwnd, TIMER_TOAST) else {
+        crate::warn!("toast: Slint did not create a window");
+        return;
+    };
+    TOAST.with(|slot| {
+        *slot.borrow_mut() = Some(Rc::new(ToastPanel {
+            surface,
+            ui,
+            snooze_label: RefCell::new(None),
         }));
     });
 
@@ -2380,6 +2531,10 @@ fn push_values() {
     g.set_media_background(tint(&cfg.media.background));
     g.set_clipboard_items(all.clipboard.items);
     g.set_clipboard_pins(all.clipboard.pins);
+    g.set_clipboard_save_recent(all.clipboard.save_recent);
+    g.set_alerts_sound(all.alerts.sound);
+    g.set_alerts_toast(all.alerts.toast);
+    g.set_alerts_snooze(all.alerts.snooze);
     g.set_pet_kind(cfg.pet.kind.code());
     g.set_pet_kinds(strings(
         crate::config::PetKind::ALL
@@ -2387,6 +2542,8 @@ fn push_values() {
             .map(|kind| kind.label().to_string()),
     ));
     g.set_pet_name(cfg.pet.name.clone().into());
+    g.set_pet_size(cfg.pet.size.code());
+    g.set_pet_needs(if cfg.pet.needs { 1 } else { 0 });
     g.set_pet_style(cfg.pet.style.code());
     g.set_pet_background(tint(&cfg.pet.background));
     g.set_showdesktop_background(tint(&cfg.showdesktop.background));
@@ -2396,6 +2553,7 @@ fn push_values() {
     g.set_weather_units(if cfg.weather.units.is_metric() { 1 } else { 0 });
     g.set_weather_provider(cfg.weather.provider.choice());
     g.set_weather_alerts(cfg.weather.alerts);
+    g.set_weather_auto_location(cfg.weather.auto_location);
     g.set_weather_refresh(match cfg.weather.refresh {
         ..=15 => 0,
         16..=30 => 1,
@@ -2450,6 +2608,7 @@ fn push_values() {
     });
     g.set_tasks_spacing(cfg.tasks.spacing);
     g.set_tasks_centered(if cfg.tasks.centered { 1 } else { 0 });
+    g.set_tasks_group(if cfg.tasks.group { 1 } else { 0 });
 
     // Long lists belong to their pages. Build them only while one is open.
     let page = g.get_page();
@@ -3816,6 +3975,25 @@ fn refresh_cursors() {
     }
 }
 
+/// Open the log file from the About page.
+fn open_log() {
+    if let Err(e) = crate::log::open_log() {
+        crate::warn!("could not open the log: {e}");
+    }
+}
+
+/// Copy the short system info block for a bug report, and say so on the
+/// About page.
+fn copy_system_info() {
+    let info = crate::log::system_info();
+    crate::modules::clipboard::copy_text(&info);
+    if let Some(s) = current_settings() {
+        s.ui.global::<SettingsState>()
+            .set_about_note("System info copied to the clipboard.".into());
+        s.surface.pump();
+    }
+}
+
 /// Put the About page's version and update state into the window.
 fn push_about() {
     let Some(s) = current_settings() else {
@@ -3939,6 +4117,49 @@ fn layout_save(name: &str) {
             note(&format!("Saved the layout \"{clean}\"."));
         }
         Err(e) => note(&format!("Could not save the layout: {e}")),
+    }
+}
+
+/// Export the layout in use, the saved layouts, panel layouts, title bars,
+/// wallpapers and pointer sets into one pack file the user picks.
+fn export_pack() {
+    let Some(s) = current_settings() else {
+        return;
+    };
+    let Some(path) = pick_pack_save(s.surface.hwnd) else {
+        return;
+    };
+    // The layout in use goes in as it is now, also when it has changes that
+    // were never saved into a layout file.
+    let name = crate::config::layout_in_use_name();
+    let current = std::fs::read(crate::config::config_path()).ok();
+    let active = current.as_deref().map(|text| (name.as_str(), text));
+    match crate::pack::export_file(&crate::config::config_dir(), &path, active) {
+        Ok(count) => note(&format!("Exported {count} file(s) into the layout pack.")),
+        Err(e) => note(&format!("Could not export the layout pack: {e}")),
+    }
+}
+
+/// Add the items of a layout pack file the user picks to the saved items,
+/// then show the new lists.
+fn import_pack() {
+    let Some(s) = current_settings() else {
+        return;
+    };
+    let Some(path) = pick_pack_open(s.surface.hwnd) else {
+        return;
+    };
+    match crate::pack::import_file(&crate::config::config_dir(), &path) {
+        Ok(summary) => {
+            push_values();
+            refresh_cursors();
+            let mut text = format!("Imported {} file(s) from the layout pack.", summary.files);
+            if summary.skipped > 0 {
+                text.push_str(&format!(" {} file(s) were skipped.", summary.skipped));
+            }
+            note(&text);
+        }
+        Err(e) => note(&format!("Could not import the layout pack: {e}")),
     }
 }
 
@@ -4753,6 +4974,17 @@ fn write_media(key: &str, value: &str) {
     push_values();
 }
 
+/// Save one value of the shared timer and alarm notice settings, then show the
+/// values the file now holds.
+fn write_alerts(key: &str, value: &str) {
+    let path = config_path();
+    if let Err(e) = crate::config::set_alerts_value(&path, key, value) {
+        crate::warn!("settings: could not save the alert {key}: {e}");
+        return;
+    }
+    push_values();
+}
+
 /// Save one value of the shared pet settings, then show the values the file
 /// now holds. Every pet module follows.
 fn write_pet(key: &str, value: &str) {
@@ -4880,6 +5112,14 @@ fn step_option(key: &str, delta: i32) {
         let next = (value + delta).clamp(min, max);
         if next != value {
             write_clipboard(field, &next.to_string());
+        }
+        return;
+    }
+    if key == "alerts.snooze" {
+        let now = file_config().alerts.snooze;
+        let next = (now + delta).clamp(1, 60);
+        if next != now {
+            write_alerts("snooze", &next.to_string());
         }
         return;
     }
@@ -5301,6 +5541,10 @@ fn choose_option(key: &str, value: i32) {
         );
         return;
     }
+    if key == "tasks.group" {
+        write_option("tasks", "group", if value == 0 { "false" } else { "true" });
+        return;
+    }
     if key == "launcher.icon" {
         let word = match value {
             1 => "\"flag\"",
@@ -5411,6 +5655,15 @@ fn choose_option(key: &str, value: i32) {
         push_values();
         return;
     }
+    if key == "pet.size" {
+        let word = crate::config::PetSize::from_choice(value).word();
+        write_pet("size", &format!("\"{word}\""));
+        return;
+    }
+    if key == "pet.needs" {
+        write_pet("needs", if value == 0 { "false" } else { "true" });
+        return;
+    }
     if key == "media.source" {
         let word = crate::config::MediaSource::from_choice(value).word();
         write_media("source", &format!("\"{word}\""));
@@ -5453,6 +5706,24 @@ fn choose_option(key: &str, value: i32) {
     if key == "weather.alerts" {
         // The alert option is shared by every weather module.
         write_weather("alerts", if value == 0 { "false" } else { "true" });
+        return;
+    }
+    if key == "weather.auto_location" {
+        write_weather("auto_location", if value == 0 { "false" } else { "true" });
+        return;
+    }
+    if key == "clipboard.save_recent" {
+        // The save option is shared by every clipboard module.
+        write_clipboard("save_recent", if value == 0 { "false" } else { "true" });
+        return;
+    }
+    if key == "alerts.sound" || key == "alerts.toast" {
+        let field = if key == "alerts.sound" {
+            "sound"
+        } else {
+            "toast"
+        };
+        write_alerts(field, if value == 0 { "false" } else { "true" });
         return;
     }
     if key == "clock.sunken" {
@@ -6008,8 +6279,9 @@ fn opt(title: &str, page: &str, target: i32, words: &'static str) -> SearchOptio
 fn module_options(kind: &str) -> &'static [&'static str] {
     match kind {
         "clock" => &["Face", "Box", "Date", "Background"],
-        "clipboard" => &["Recent items", "Pinned items"],
-        "pet" => &["Kind", "Name", "Style", "Background"],
+        "clipboard" => &["Save recent items", "Recent items", "Pinned items"],
+        "stopwatch" => &["Sound", "Toast", "Snooze"],
+        "pet" => &["Kind", "Name", "Size", "Needs", "Style", "Background"],
         "launcher" => &[
             "App rows",
             "Panel layout",
@@ -6081,9 +6353,9 @@ fn module_words(kind: &str) -> &'static str {
         "calendar" => "date day calendar",
         "recycle" => "trash bin",
         "notes" => "notepad memo text",
-        "stopwatch" => "timer countdown alarm",
+        "stopwatch" => "timer countdown alarm sound toast snooze",
         "clipboard" => "copy paste cut text history pin pinned",
-        "pet" => "virtual pet cat dog robot bunny fox companion mood feed play",
+        "pet" => "virtual pet cat dog robot bunny fox panda penguin companion mood feed play trick needs size level game",
         "command" => "command script",
         "showdesktop" => "desktop minimize windows show corner",
         _ => "",
@@ -7067,6 +7339,72 @@ fn pick_paths(owner: HWND, folder: bool) -> Vec<PathBuf> {
     }
 }
 
+/// Ask Windows where to save a layout pack. None when the user cancels.
+fn pick_pack_save(owner: HWND) -> Option<PathBuf> {
+    unsafe {
+        let dialog: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_ALL).ok()?;
+        if let Ok(options) = dialog.GetOptions() {
+            let _ = dialog.SetOptions(options | FOS_OVERWRITEPROMPT | FOS_FORCEFILESYSTEM);
+        }
+        let filters = [
+            COMDLG_FILTERSPEC {
+                pszName: w!("Desktailor layout pack"),
+                pszSpec: w!("*.json"),
+            },
+            COMDLG_FILTERSPEC {
+                pszName: w!("All files"),
+                pszSpec: w!("*.*"),
+            },
+        ];
+        let _ = dialog.SetFileTypes(&filters);
+        let _ = dialog.SetDefaultExtension(w!("json"));
+        let _ = dialog.SetFileName(w!("desktailor-pack.json"));
+        if dialog.Show(owner).is_err() {
+            return None;
+        }
+        let item = dialog.GetResult().ok()?;
+        path_from_item(&item)
+    }
+}
+
+/// Ask Windows for the layout pack to import. None when the user cancels.
+fn pick_pack_open(owner: HWND) -> Option<PathBuf> {
+    unsafe {
+        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).ok()?;
+        if let Ok(options) = dialog.GetOptions() {
+            let _ = dialog.SetOptions(options | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST);
+        }
+        let filters = [
+            COMDLG_FILTERSPEC {
+                pszName: w!("Desktailor layout pack"),
+                pszSpec: w!("*.json"),
+            },
+            COMDLG_FILTERSPEC {
+                pszName: w!("All files"),
+                pszSpec: w!("*.*"),
+            },
+        ];
+        let _ = dialog.SetFileTypes(&filters);
+        if dialog.Show(owner).is_err() {
+            return None;
+        }
+        let item = dialog.GetResult().ok()?;
+        path_from_item(&item)
+    }
+}
+
+/// The file system path of a dialog result, when it has one.
+unsafe fn path_from_item(item: &windows::Win32::UI::Shell::IShellItem) -> Option<PathBuf> {
+    let name = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+    if name.0.is_null() {
+        return None;
+    }
+    let text = name.to_string();
+    CoTaskMemFree(Some(name.0 as *const c_void));
+    let text = text.ok()?;
+    (!text.is_empty()).then(|| PathBuf::from(text))
+}
+
 /// Ask Windows where to save the playlist. None when the user cancels.
 fn pick_save_path(owner: HWND) -> Option<PathBuf> {
     unsafe {
@@ -7665,33 +8003,74 @@ fn create_tool_window(
     }
 }
 
-fn notes_path() -> std::path::PathBuf {
-    crate::config::config_dir().join("notes.txt")
+/// The note list model the window shows, from the notes store.
+fn notes_model() -> ModelRc<NoteItem> {
+    let (list, current) = crate::modules::notes::snapshot();
+    let items: Vec<NoteItem> = list
+        .iter()
+        .enumerate()
+        .map(|(i, note)| NoteItem {
+            title: crate::modules::notes::title_of(note).into(),
+            current: i == current,
+        })
+        .collect();
+    ModelRc::new(slint::VecModel::from(items))
 }
 
-thread_local! {
-    /// The note text this program read or saved last. The bar button asks for
-    /// it on every wake-up, so it must not read the file each time.
-    static NOTE_TEXT: RefCell<Option<String>> = const { RefCell::new(None) };
+/// Put the note list and the current index in the window. The text box is
+/// left alone while the user types in it.
+fn refresh_notes(n: &NotesPanel) {
+    let (list, current) = crate::modules::notes::snapshot();
+    n.ui.set_full(list.len() >= crate::modules::notes::NOTES_MAX);
+    n.ui.set_notes(notes_model());
+    n.ui.set_current(current as i32);
 }
 
-/// The saved note text.
-pub fn notes_text() -> String {
-    NOTE_TEXT.with(|slot| {
-        slot.borrow_mut()
-            .get_or_insert_with(|| std::fs::read_to_string(notes_path()).unwrap_or_default())
-            .clone()
-    })
+/// Open another note in the notes window: the list, the text and the caret.
+fn select_note(index: i32) {
+    let Some(n) = current_notes() else {
+        return;
+    };
+    let index = index.max(0) as usize;
+    crate::modules::notes::set_current(index);
+    let note = crate::modules::notes::current_note();
+    n.ui.set_text(note.text.into());
+    refresh_notes(&n);
+    n.ui.invoke_focus_note();
+    n.surface.pump();
 }
 
-fn save_notes(text: &str) {
-    NOTE_TEXT.with(|slot| *slot.borrow_mut() = Some(text.to_string()));
-    let dir = crate::config::config_dir();
-    let _ = std::fs::create_dir_all(&dir);
-    if let Err(e) = std::fs::write(notes_path(), text) {
-        crate::warn!("notes: could not save the note: {e}");
+/// Add a note and open it. Nothing happens when the list is full.
+fn add_note() {
+    // The New button is greyed out at the limit; nothing to do if asked.
+    if crate::modules::notes::new_note().is_none() {
+        return;
     }
-    crate::host::request_pump();
+    let Some(n) = current_notes() else {
+        return;
+    };
+    let note = crate::modules::notes::current_note();
+    n.ui.set_text(note.text.into());
+    refresh_notes(&n);
+    n.ui.invoke_focus_note();
+    n.surface.pump();
+}
+
+/// Delete the note at `index` and show the one that takes its place.
+fn remove_note(index: usize) {
+    crate::modules::notes::delete_note(index);
+    let Some(n) = current_notes() else {
+        return;
+    };
+    let note = crate::modules::notes::current_note();
+    n.ui.set_text(note.text.into());
+    refresh_notes(&n);
+    n.surface.pump();
+}
+
+/// The saved text of the current note, for other modules that ask.
+pub fn notes_text() -> String {
+    crate::modules::notes::current_note().text
 }
 
 /// True while the notes window is on screen.
@@ -7740,6 +8119,7 @@ pub fn open_notes(offset: i32, length: i32) {
     let (x, y) = place(anchor, outer_w, outer_h);
     n.surface.resize(w, h, dpi);
     n.ui.set_text(notes_text().into());
+    refresh_notes(&n);
     n.surface.pump();
     unsafe {
         let _ = SetWindowPos(
@@ -7850,6 +8230,230 @@ unsafe extern "system" fn notes_wnd_proc(
     }
 }
 
+// ------------------------------------------------------------ pet panel ---
+
+/// Put the pet's name, face, meters and level into the panel. A panel that is
+/// on screen while the needs game is turned off hides itself.
+pub fn refresh_pet_panel() {
+    let Some(p) = current_pet_panel() else {
+        return;
+    };
+    let Some(stats) = crate::modules::pet::stats() else {
+        if p.surface.visible() {
+            unsafe {
+                let _ = KillTimer(p.surface.hwnd, TIMER_PET_TICK);
+            }
+            p.surface.hide();
+            crate::host::request_pump();
+        }
+        return;
+    };
+    p.ui.set_pet_name(stats.name.into());
+    p.ui.set_kind(stats.kind.code());
+    p.ui.set_mood(stats.mood.into());
+    p.ui.set_message(stats.message.into());
+    p.ui.set_fullness(stats.fullness);
+    p.ui.set_joy(stats.joy);
+    p.ui.set_energy(stats.energy);
+    p.ui.set_level(stats.level as i32);
+    p.ui.set_to_next(stats.to_next as i32);
+    p.ui.set_asleep(stats.asleep);
+    // The panel pet blinks now and then while awake, and hops and shows its
+    // badge when an action runs, like the pet on the bar. A sleeping pet keeps
+    // its eyes shut.
+    let now = std::time::Instant::now();
+    if stats.asleep {
+        p.blink_until.set(None);
+    } else if now >= p.blink_at.get() {
+        p.blink_until
+            .set(Some(now + std::time::Duration::from_millis(130)));
+        let n = p.blinks.get().wrapping_add(1);
+        p.blinks.set(n);
+        p.blink_at
+            .set(now + std::time::Duration::from_millis(2200 + (n as u64 * 1370) % 2600));
+    }
+    let blink = !stats.asleep && p.blink_until.get().is_some_and(|until| now < until);
+    let (trick, hop) = if stats.asleep {
+        (0, 0)
+    } else {
+        crate::modules::pet::reaction_now()
+    };
+    p.ui.set_blink(blink);
+    p.ui.set_trick(trick);
+    p.ui.set_hop(hop as f32);
+    if p.surface.visible() {
+        p.surface.pump();
+        arm_pet_tick(&p);
+    }
+}
+
+/// Set the pet panel's next tick: often while the pet hops, otherwise for the
+/// end of a blink, the start of the next blink or the next point of a nap.
+fn arm_pet_tick(p: &PetPanel) {
+    let now = std::time::Instant::now();
+    let mut delay = std::time::Duration::from_millis(1000);
+    if crate::modules::pet::reaction_now().0 > 0 {
+        delay = std::time::Duration::from_millis(60);
+    } else if let Some(until) = p.blink_until.get() {
+        let left = until.saturating_duration_since(now);
+        if !left.is_zero() {
+            delay = delay.min(left);
+        }
+    } else if let Some(left) = p.blink_at.get().checked_duration_since(now) {
+        delay = delay.min(left);
+    }
+    unsafe {
+        let _ = KillTimer(p.surface.hwnd, TIMER_PET_TICK);
+        SetTimer(
+            p.surface.hwnd,
+            TIMER_PET_TICK,
+            delay.as_millis().max(10) as u32,
+            None,
+        );
+    }
+}
+
+/// True while the pet panel is on screen.
+pub fn pet_panel_open() -> bool {
+    match current_pet_panel() {
+        Some(p) => p.surface.visible(),
+        None => false,
+    }
+}
+
+/// Show the pet panel beside the pet module, which starts at `offset` device
+/// pixels along the bar and is `length` pixels long.
+pub fn open_pet_panel(offset: i32, length: i32) {
+    let Some(p) = current_pet_panel() else {
+        return;
+    };
+    if p.surface.visible() {
+        unsafe {
+            let _ = SetForegroundWindow(p.surface.hwnd);
+        }
+        return;
+    }
+    if crate::modules::pet::stats().is_none() {
+        return;
+    }
+    close_panels(&[Panel::Pet]);
+    let dpi = p.surface.dpi();
+    let scale = dpi as f32 / 96.0;
+    let w = (PET_W as f32 * scale).round() as i32;
+    let h = (PET_H as f32 * scale).round() as i32;
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: w,
+        bottom: h,
+    };
+    unsafe {
+        let _ = AdjustWindowRectExForDpi(
+            &mut rc,
+            CALENDAR_STYLE,
+            BOOL(0),
+            CALENDAR_EX_STYLE,
+            dpi as u32,
+        );
+    }
+    let outer_w = rc.right - rc.left;
+    let outer_h = rc.bottom - rc.top;
+    let anchor = offset + length / 2 - outer_w / 2;
+    let (x, y) = place(anchor, outer_w, outer_h);
+    p.surface.resize(w, h, dpi);
+    refresh_pet_panel();
+    p.surface.pump();
+    unsafe {
+        let _ = SetWindowPos(
+            p.surface.hwnd,
+            HWND_TOP,
+            x,
+            y,
+            outer_w,
+            outer_h,
+            SWP_SHOWWINDOW,
+        );
+    }
+    activate(p.surface.hwnd);
+    p.surface.pump();
+    p.surface.paint_now();
+    arm_pet_tick(&p);
+}
+
+/// Close the pet panel.
+pub fn hide_pet_panel() {
+    if let Some(p) = current_pet_panel() {
+        unsafe {
+            let _ = KillTimer(p.surface.hwnd, TIMER_PET_TICK);
+        }
+        p.surface.hide();
+    }
+    crate::host::request_pump();
+}
+
+unsafe extern "system" fn pet_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let Some(p) = current_pet_panel() else {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    };
+    let surface = &p.surface;
+    match msg {
+        WM_PAINT => {
+            surface.blit();
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_SIZE => {
+            let w = (lparam.0 & 0xFFFF) as i32;
+            let h = ((lparam.0 >> 16) & 0xFFFF) as i32;
+            surface.resize(w, h, surface.dpi());
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            hide_pet_panel();
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            if wparam.0 == TIMER_PET_TICK {
+                refresh_pet_panel();
+                return LRESULT(0);
+            }
+            surface.pump();
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let (x, y) = mouse_pos(lparam);
+            surface.pointer_moved(x, y);
+            LRESULT(0)
+        }
+        WM_SETFOCUS => {
+            surface.active(true);
+            LRESULT(0)
+        }
+        WM_KILLFOCUS => {
+            surface.active(false);
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let (x, y) = mouse_pos(lparam);
+            SetCapture(hwnd);
+            surface.pointer_button(x, y, PointerEventButton::Left, true);
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = mouse_pos(lparam);
+            surface.pointer_button(x, y, PointerEventButton::Left, false);
+            surface.release_capture();
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
 // ----------------------------------------------------------- stopwatch ---
 
 fn fmt_sw(ms: u64) -> String {
@@ -7918,9 +8522,32 @@ fn sync_stopwatch_tick(s: &StopwatchPanel) {
     }
 }
 
+/// The lap rows the stopwatch window shows: the newest four, each with its
+/// time on the clock and the time since the lap before.
+fn lap_rows(s: &StopwatchPanel) -> Vec<String> {
+    let laps = s.sw_laps.borrow();
+    let mut rows = Vec::new();
+    for (i, &total) in laps.iter().enumerate().rev().take(4) {
+        let before = if i == 0 { 0 } else { laps[i - 1] };
+        rows.push(format!(
+            "Lap {}   {}   +{}",
+            i + 1,
+            fmt_sw(total),
+            fmt_sw(total - before)
+        ));
+    }
+    rows
+}
+
 fn refresh_stopwatch(s: &StopwatchPanel) {
     s.ui.set_sw_time(fmt_sw(sw_ms(s)).into());
     s.ui.set_sw_running(s.sw_running.get());
+    let rows = lap_rows(s);
+    if *s.laps_shown.borrow() != rows {
+        *s.laps_shown.borrow_mut() = rows.clone();
+        let model: Vec<slint::SharedString> = rows.iter().map(|row| row.as_str().into()).collect();
+        s.ui.set_laps(ModelRc::new(slint::VecModel::from(model)));
+    }
     s.ui.set_timer_time(fmt_timer(timer_left_now(s)).into());
     s.ui.set_timer_running(s.timer_running.get());
     if s.surface.visible() {
@@ -7944,10 +8571,152 @@ fn tick_stopwatch() {
     crate::host::request_pump();
 }
 
-/// Tell the user that the countdown timer is done, in a message box like
-/// the alarm notice of the clock module.
+/// Tell the user that the countdown timer is done, in the way the alert
+/// settings say.
 fn timer_finished() {
-    notice("Desktailor timer", "The timer has finished.");
+    alert_ring("Desktailor timer", "The timer has finished.", None);
+}
+
+/// Tell the user that a timer or alarm is done. The alert settings choose a
+/// message box or a toast that takes no focus; the sound plays when it is on.
+/// `snooze_label` is the alarm's label when the notice is for an alarm, so
+/// the toast can offer a Snooze button.
+pub fn alert_ring(title: &str, text: &str, snooze_label: Option<String>) {
+    let cfg = crate::config::file_config().alerts;
+    if cfg.sound {
+        play_alert_sound();
+    }
+    if cfg.toast && current_toast().is_some() {
+        show_toast(title, text, snooze_label);
+    } else {
+        notice(title, text);
+    }
+}
+
+/// Play the Windows exclamation sound, without waiting for it to end.
+fn play_alert_sound() {
+    use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT};
+    unsafe {
+        let _ = PlaySoundW(
+            w!("SystemExclamation"),
+            None,
+            SND_ALIAS | SND_ASYNC | SND_NODEFAULT,
+        );
+    }
+}
+
+/// Show a toast in the corner of the screen for a finished timer or alarm.
+/// The window takes no focus; it closes after a few seconds or on OK.
+fn show_toast(title: &str, text: &str, snooze_label: Option<String>) {
+    let Some(t) = current_toast() else {
+        notice(title, text);
+        return;
+    };
+    let minutes = crate::config::file_config().alerts.snooze.clamp(1, 60);
+    t.ui.set_heading(title.into());
+    t.ui.set_message(text.into());
+    t.ui.set_can_snooze(snooze_label.is_some());
+    t.ui.set_snooze_text(format!("Snooze {minutes} min").into());
+    *t.snooze_label.borrow_mut() = snooze_label;
+    let dpi = t.surface.dpi().max(96);
+    let scale = dpi as f32 / 96.0;
+    let w = (TOAST_W as f32 * scale).round() as i32;
+    let h = (TOAST_H as f32 * scale).round() as i32;
+    let mon = crate::monitor_rect();
+    let margin = (24.0 * scale).round() as i32;
+    let bottom = (72.0 * scale).round() as i32;
+    let x = (mon.right - w - margin).max(mon.left);
+    let y = (mon.bottom - h - bottom).max(mon.top);
+    t.surface.resize(w, h, dpi);
+    t.surface.pump();
+    t.surface.show_at(x, y, w, h);
+    t.surface.pump();
+    t.surface.paint_now();
+    unsafe {
+        SetTimer(t.surface.hwnd, TIMER_TOAST_HIDE, TOAST_SHOW_MS, None);
+    }
+    crate::host::request_pump();
+}
+
+/// Show a desktop toast for a pet level-up, when the toast window exists.
+pub fn show_pet_toast(title: &str, text: &str) {
+    if current_toast().is_some() {
+        show_toast(title, text, None);
+    }
+}
+
+/// Close the toast.
+pub fn hide_toast() {
+    if let Some(t) = current_toast() {
+        unsafe {
+            let _ = KillTimer(t.surface.hwnd, TIMER_TOAST_HIDE);
+        }
+        t.surface.hide();
+    }
+    crate::host::request_pump();
+}
+
+/// The Snooze button: add a one-time alarm for the snooze time and close the
+/// toast.
+fn toast_snooze() {
+    let label = current_toast().and_then(|t| t.snooze_label.borrow().clone());
+    if let Some(label) = label {
+        let minutes = crate::config::file_config().alerts.snooze.clamp(1, 60);
+        crate::calendar::snooze_alarm(&label, minutes);
+        refresh_calendar_alarms();
+    }
+    hide_toast();
+}
+
+unsafe extern "system" fn toast_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let Some(t) = current_toast() else {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    };
+    let surface = &t.surface;
+    match msg {
+        WM_PAINT => {
+            surface.blit();
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_SIZE => {
+            let w = (lparam.0 & 0xFFFF) as i32;
+            let h = ((lparam.0 >> 16) & 0xFFFF) as i32;
+            surface.resize(w, h, surface.dpi());
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            if wparam.0 == TIMER_TOAST_HIDE {
+                hide_toast();
+            } else {
+                surface.pump();
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let (x, y) = mouse_pos(lparam);
+            surface.pointer_moved(x, y);
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let (x, y) = mouse_pos(lparam);
+            SetCapture(hwnd);
+            surface.pointer_button(x, y, PointerEventButton::Left, true);
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = mouse_pos(lparam);
+            surface.pointer_button(x, y, PointerEventButton::Left, false);
+            surface.release_capture();
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
 }
 
 /// Show a message box on its own thread, then force that box to the front and
@@ -8012,6 +8781,28 @@ fn toggle_stopwatch() {
     crate::host::request_pump();
 }
 
+/// Add a lap: the stopwatch time now, and the time since the lap before.
+fn lap_stopwatch() {
+    let Some(s) = current_stopwatch() else {
+        return;
+    };
+    if !s.sw_running.get() {
+        return;
+    }
+    let ms = sw_ms(&s);
+    if ms == 0 {
+        return;
+    }
+    let mut laps = s.sw_laps.borrow_mut();
+    if laps.last().copied() == Some(ms) {
+        return;
+    }
+    laps.push(ms);
+    drop(laps);
+    refresh_stopwatch(&s);
+    crate::host::request_pump();
+}
+
 fn reset_stopwatch() {
     let Some(s) = current_stopwatch() else {
         return;
@@ -8019,6 +8810,7 @@ fn reset_stopwatch() {
     s.sw_base.set(0);
     s.sw_started.set(None);
     s.sw_running.set(false);
+    s.sw_laps.borrow_mut().clear();
     sync_stopwatch_tick(&s);
     refresh_stopwatch(&s);
     crate::host::request_pump();
@@ -8522,8 +9314,9 @@ pub fn show_weather(view: crate::weather::View, anchor: i32, length: i32) {
     let scale = dpi as f32 / 96.0;
     let rows = view.days.len().clamp(1, 7) as i32;
     let banner = if view.alerts.is_empty() { 0 } else { 30 };
+    let rain = if view.rain_note.is_empty() { 0 } else { 18 };
     let width = (WX_W as f32 * scale).round() as i32;
-    let height = ((WX_TOP + banner + rows * WX_ROW + WX_PAD) as f32 * scale).round() as i32;
+    let height = ((WX_TOP + banner + rain + rows * WX_ROW + WX_PAD) as f32 * scale).round() as i32;
     set_weather(view);
     w.surface.resize(width, height, w.surface.dpi());
     w.outside.set(0);
@@ -8553,6 +9346,7 @@ pub fn set_weather(view: crate::weather::View) {
         n => format!("{n} weather alerts"),
     };
     w.ui.set_alert_text(banner.into());
+    w.ui.set_rain_note(view.rain_note.clone().into());
     *w.alerts.borrow_mut() = view.alerts.clone();
     let stats: Vec<WeatherStat> = view
         .stats
@@ -8563,6 +9357,17 @@ pub fn set_weather(view: crate::weather::View) {
         })
         .collect();
     w.ui.set_stats(ModelRc::new(slint::VecModel::from(stats)));
+    let hours: Vec<WeatherHourItem> = view
+        .hours
+        .iter()
+        .map(|h| WeatherHourItem {
+            label: h.label.clone().into(),
+            code: h.code,
+            temp: h.temp.clone().into(),
+            rain: h.rain.clone().into(),
+        })
+        .collect();
+    w.ui.set_hours(ModelRc::new(slint::VecModel::from(hours)));
     let days: Vec<WeatherDayItem> = view
         .days
         .iter()
@@ -8854,10 +9659,10 @@ fn percent_fraction(value: &str) -> f32 {
 /// The heading a monitor reading belongs under.
 fn monitor_group(label: &str) -> &'static str {
     match label {
-        "CPU use" => "CPU",
+        "CPU use" | "Temperature" => "CPU",
         "Memory use" | "Memory" | "Available" | "Page file" => "Memory",
         "Disk use" | "Disk free" | "Disk" => "Disk",
-        "Download" | "Upload" | "Downloaded" | "Uploaded" => "Network",
+        "Connection" | "Signal" | "Download" | "Upload" | "Downloaded" | "Uploaded" => "Network",
         "GPU use" | "GPU memory" => "GPU",
         "Battery" | "Power" => "Battery",
         _ => "",
@@ -8926,6 +9731,39 @@ fn monitor_layout(
         y -= MONITOR_GAP;
     } else {
         y += MONITOR_ROW;
+    }
+    // The busiest processes, when the CPU or memory reading is on. Each row
+    // shows the process name, its CPU share and its memory.
+    let procs: &[crate::monitor::ProcessUse] = if parts.cpu || parts.memory {
+        &snapshot.top_processes
+    } else {
+        &[]
+    };
+    if !procs.is_empty() {
+        if !rows.is_empty() || !cpus.is_empty() {
+            y += 2;
+        }
+        for (i, proc_use) in procs.iter().enumerate() {
+            let heading = if i == 0 {
+                y += MONITOR_HEADING;
+                "Top processes"
+            } else {
+                ""
+            };
+            rows.push(MonitorRow {
+                label: proc_use.name.clone().into(),
+                value: format!(
+                    "{:.0}% · {}",
+                    proc_use.cpu.clamp(0.0, 999.0),
+                    crate::monitor::format_size(proc_use.memory)
+                )
+                .into(),
+                heading: heading.into(),
+                fraction: (proc_use.cpu / 100.0).clamp(0.0, 1.0),
+                y: y as f32,
+            });
+            y += MONITOR_ROW + MONITOR_GAP;
+        }
     }
     MonitorLayout {
         rows,
@@ -9624,6 +10462,8 @@ fn show_menu_at(entries: Vec<MenuEntry>, width: i32, height: i32, x: i32, y: i32
     let Some(m) = current_menu() else {
         return;
     };
+    // A task thumbnail must not sit over the menu.
+    crate::tooltip::hide();
     // The app list behind a right-click menu stays open.
     close_panels(&[Panel::Launcher, Panel::Menu]);
     m.bar.set(crate::active_bar());

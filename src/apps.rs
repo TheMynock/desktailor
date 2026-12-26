@@ -19,7 +19,7 @@ use windows::Win32::UI::Shell::{
     IShellItem, IShellItem2, IShellLinkW, SHCreateItemFromParsingName, ShellExecuteW, ShellLink,
     SIGDN_NORMALDISPLAY,
 };
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNORMAL};
 
 use crate::jumplist;
 
@@ -402,6 +402,35 @@ pub fn target(link: &Path) -> Option<PathBuf> {
     }
 }
 
+/// Open a web address in the browser Windows uses for it.
+pub fn open_url(url: &str) {
+    let target = HSTRING::from(url);
+    unsafe {
+        let rc = ShellExecuteW(None, w!("open"), &target, None, None, SW_SHOWNORMAL);
+        if rc.0 as isize <= 32 {
+            crate::warn!("launcher: could not open the address {url}");
+        }
+    }
+}
+
+/// Run a command line the way the Windows Run dialog does: the command goes
+/// through `cmd.exe /C start`, which reads paths with spaces, arguments and
+/// the built-in commands of the command prompt. The command prompt window
+/// itself stays hidden.
+pub fn run_command(command: &str) {
+    let command = command.trim();
+    if command.is_empty() {
+        return;
+    }
+    let params = HSTRING::from(format!("/C start \"\" {command}"));
+    unsafe {
+        let rc = ShellExecuteW(None, w!("open"), w!("cmd.exe"), &params, None, SW_HIDE);
+        if rc.0 as isize <= 32 {
+            crate::warn!("launcher: could not run the command {command}");
+        }
+    }
+}
+
 /// Start an app with the shell, which also handles `.lnk` files.
 pub fn launch(path: &Path) {
     let text = path.to_string_lossy();
@@ -437,6 +466,21 @@ pub fn launch(path: &Path) {
                 &name,
                 None,
                 SW_SHOWNORMAL,
+            );
+        }
+    }
+}
+
+/// Start a program with administrator rights. Windows shows its consent
+/// prompt first. A program that refuses loses nothing.
+pub fn launch_admin(path: &Path) {
+    let file = HSTRING::from(path.as_os_str());
+    unsafe {
+        let rc = ShellExecuteW(None, w!("runas"), &file, None, None, SW_SHOWNORMAL);
+        if rc.0 as isize <= 32 {
+            crate::warn!(
+                "could not start {} as administrator (the prompt was closed or refused)",
+                path.display()
             );
         }
     }

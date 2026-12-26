@@ -7,6 +7,7 @@
 
 mod apps;
 mod autostart;
+mod calc;
 mod calendar;
 mod config;
 mod cursor;
@@ -21,6 +22,7 @@ mod modules;
 mod monitor;
 mod notices;
 mod opus;
+mod pack;
 mod player;
 mod popup;
 mod power;

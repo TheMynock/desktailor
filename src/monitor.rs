@@ -12,18 +12,35 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
-use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::FILETIME;
+use windows::core::{w, BSTR, GUID, PCWSTR, PWSTR, VARIANT};
+use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
 use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2};
+use windows::Win32::NetworkManagement::WiFi::{
+    wlan_interface_state_connected, wlan_intf_opcode_current_connection, WlanCloseHandle,
+    WlanEnumInterfaces, WlanFreeMemory, WlanOpenHandle, WlanQueryInterface,
+    WLAN_CONNECTION_ATTRIBUTES, WLAN_INTERFACE_INFO_LIST, WLAN_OPCODE_VALUE_TYPE,
+};
 use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+};
 use windows::Win32::System::Performance::{
     PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
     PdhOpenQueryW, PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA, PDH_FMT_COUNTERVALUE_ITEM_W,
     PDH_FMT_DOUBLE, PDH_MORE_DATA,
 };
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows::Win32::System::ProcessStatus::{
+    EnumProcesses, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-use windows::Win32::System::Threading::GetSystemTimes;
+use windows::Win32::System::Threading::{
+    GetProcessTimes, GetSystemTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
+};
+use windows::Win32::System::Wmi::{
+    IWbemContext, IWbemLocator, WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_INFINITE,
+};
 
 /// Which parts of the monitor are turned on for a bar.
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +78,16 @@ pub struct Battery {
     pub seconds_left: Option<u32>,
 }
 
+/// One process in the busiest list: its name, its CPU share and its memory.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProcessUse {
+    pub name: String,
+    /// Percent of all cores, as Task Manager shows it.
+    pub cpu: f32,
+    /// Working set in bytes.
+    pub memory: u64,
+}
+
 /// One set of readings from the machine.
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
@@ -86,6 +113,14 @@ pub struct Snapshot {
     pub gpu: Option<f32>,
     pub gpu_memory: Option<u64>,
     pub battery: Option<Battery>,
+    /// The busiest processes now, by CPU share then memory.
+    pub top_processes: Vec<ProcessUse>,
+    /// The network connection in use: the Wi-Fi name or the adapter name.
+    pub net_name: Option<String>,
+    /// The Wi-Fi signal quality, 0 to 100, for a Wi-Fi connection.
+    pub net_signal: Option<u32>,
+    /// The hottest thermal zone Windows reports, in degrees Celsius.
+    pub temp: Option<f32>,
 }
 
 /// The last snapshot and the counters its rates came from.
@@ -97,6 +132,12 @@ struct Collector {
     prev_net: Option<(u64, u64, Instant)>,
     gpu: Option<GpuCounters>,
     gpu_checked: bool,
+    /// The CPU time of each process at the last process read.
+    prev_procs: HashMap<u32, u64>,
+    /// When the processes were last read.
+    proc_at: Option<Instant>,
+    /// The busiest processes at the last process read.
+    top: Vec<ProcessUse>,
 }
 
 static COLLECTOR: Mutex<Option<Collector>> = Mutex::new(None);
@@ -118,6 +159,9 @@ fn collect() -> Snapshot {
         prev_net: None,
         gpu: None,
         gpu_checked: false,
+        prev_procs: HashMap::new(),
+        proc_at: None,
+        top: Vec::new(),
     });
     if let Some(last) = collector.last {
         if last.elapsed() < Duration::from_millis(750) {
@@ -214,6 +258,9 @@ impl Collector {
             None => (None, None),
         };
         let (net_rx_total, net_tx_total) = net.unwrap_or((0, 0));
+        let top_processes = self.read_processes(cores.len().max(1));
+        let (net_name, net_signal) = net_connection();
+        let temp = temperature();
         Snapshot {
             cpu,
             cores,
@@ -232,7 +279,120 @@ impl Collector {
             gpu,
             gpu_memory,
             battery: read_battery(),
+            top_processes,
+            net_name,
+            net_signal,
+            temp,
         }
+    }
+
+    /// The busiest processes, read at most every 1.4 seconds so the shared
+    /// sampler stays light. The CPU share is the time the process used since
+    /// the last read, over the time that passed and the number of cores.
+    fn read_processes(&mut self, cores: usize) -> Vec<ProcessUse> {
+        const TICKS_PER_SEC: f64 = 10_000_000.0;
+        let now = Instant::now();
+        if let Some(at) = self.proc_at {
+            if now.duration_since(at) < Duration::from_millis(1400) {
+                return self.top.clone();
+            }
+        }
+        let elapsed = self.proc_at.map(|at| now.duration_since(at).as_secs_f64());
+        let mut pids = vec![0u32; 2048];
+        let mut needed = 0u32;
+        if unsafe { EnumProcesses(pids.as_mut_ptr(), (pids.len() * 4) as u32, &mut needed) }
+            .is_err()
+        {
+            return self.top.clone();
+        }
+        let count = ((needed as usize) / 4).min(pids.len());
+        pids.truncate(count);
+        let mut next: HashMap<u32, u64> = HashMap::new();
+        let mut list: Vec<ProcessUse> = Vec::new();
+        for pid in pids {
+            if pid == 0 || pid == 4 {
+                continue;
+            }
+            let Ok(handle) = (unsafe {
+                OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ,
+                    false,
+                    pid,
+                )
+            }) else {
+                continue;
+            };
+            let mut creation = FILETIME::default();
+            let mut exit = FILETIME::default();
+            let mut kernel = FILETIME::default();
+            let mut user = FILETIME::default();
+            let cpu_ticks = unsafe {
+                GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user)
+            }
+            .ok()
+            .map(|_| filetime_ticks(kernel) + filetime_ticks(user));
+            let mut name = String::new();
+            let mut buf = [0u16; 520];
+            let mut len = buf.len() as u32;
+            if unsafe {
+                QueryFullProcessImageNameW(
+                    handle,
+                    PROCESS_NAME_FORMAT(0),
+                    PWSTR(buf.as_mut_ptr()),
+                    &mut len,
+                )
+            }
+            .is_ok()
+                && len > 0
+            {
+                let path = String::from_utf16_lossy(&buf[..len as usize]);
+                name = path
+                    .rsplit(['\\', '/'])
+                    .next()
+                    .unwrap_or(path.as_str())
+                    .to_string();
+            }
+            let mut counters = PROCESS_MEMORY_COUNTERS {
+                cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+                ..Default::default()
+            };
+            let mut memory = 0u64;
+            if unsafe { K32GetProcessMemoryInfo(handle, &mut counters, counters.cb) }.as_bool() {
+                memory = counters.WorkingSetSize as u64;
+            }
+            let _ = unsafe { CloseHandle(handle) };
+            if name.is_empty() {
+                continue;
+            }
+            let mut cpu = 0.0f32;
+            if let (Some(ticks), Some(elapsed)) = (cpu_ticks, elapsed) {
+                if elapsed > 0.05 {
+                    if let Some(prev) = self.prev_procs.get(&pid) {
+                        let delta = ticks.saturating_sub(*prev) as f64 / TICKS_PER_SEC;
+                        cpu = (delta / (elapsed * cores as f64) * 100.0) as f32;
+                    }
+                }
+            }
+            if let Some(ticks) = cpu_ticks {
+                next.insert(pid, ticks);
+            }
+            // Idle processes with almost no memory are not worth a row.
+            if memory < 512 * 1024 && cpu < 0.5 {
+                continue;
+            }
+            list.push(ProcessUse { name, cpu, memory });
+        }
+        self.prev_procs = next;
+        self.proc_at = Some(now);
+        list.sort_by(|a, b| {
+            b.cpu
+                .partial_cmp(&a.cpu)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| b.memory.cmp(&a.memory))
+        });
+        list.truncate(3);
+        self.top = list;
+        self.top.clone()
     }
 
     /// The use of each CPU core, from the change in its times since the last
@@ -309,6 +469,235 @@ impl Collector {
             self.prev_cpu = Some((idle, kernel, user));
             Some(value)
         }
+    }
+}
+
+/// A file time as 100-nanosecond ticks.
+fn filetime_ticks(time: FILETIME) -> u64 {
+    ((time.dwHighDateTime as u64) << 32) | time.dwLowDateTime as u64
+}
+
+/// Text from a fixed-size UTF-16 buffer that ends at a zero.
+fn wide_text(units: &[u16]) -> String {
+    let end = units.iter().position(|&c| c == 0).unwrap_or(units.len());
+    String::from_utf16_lossy(&units[..end]).trim().to_string()
+}
+
+/// The name and signal of the Wi-Fi connection in use, when there is one.
+fn wifi_connection() -> Option<(String, u32)> {
+    unsafe {
+        let mut negotiated = 0u32;
+        let mut handle = HANDLE::default();
+        if WlanOpenHandle(2, None, &mut negotiated, &mut handle) != 0 {
+            return None;
+        }
+        let mut list: *mut WLAN_INTERFACE_INFO_LIST = std::ptr::null_mut();
+        if WlanEnumInterfaces(handle, None, &mut list) != 0 || list.is_null() {
+            WlanCloseHandle(handle, None);
+            return None;
+        }
+        let count = (*list).dwNumberOfItems as usize;
+        let infos = std::slice::from_raw_parts((*list).InterfaceInfo.as_ptr(), count);
+        let mut out = None;
+        for info in infos {
+            if info.isState != wlan_interface_state_connected {
+                continue;
+            }
+            let mut size = 0u32;
+            let mut data: *mut std::ffi::c_void = std::ptr::null_mut();
+            let mut opcode_type = WLAN_OPCODE_VALUE_TYPE::default();
+            if WlanQueryInterface(
+                handle,
+                &info.InterfaceGuid,
+                wlan_intf_opcode_current_connection,
+                None,
+                &mut size,
+                &mut data,
+                Some(&mut opcode_type),
+            ) != 0
+                || data.is_null()
+            {
+                continue;
+            }
+            if (size as usize) >= std::mem::size_of::<WLAN_CONNECTION_ATTRIBUTES>() {
+                let attrs = &*(data as *const WLAN_CONNECTION_ATTRIBUTES);
+                let assoc = &attrs.wlanAssociationAttributes;
+                let len = (assoc.dot11Ssid.uSSIDLength as usize).min(32);
+                let ssid = String::from_utf8_lossy(&assoc.dot11Ssid.ucSSID[..len]).to_string();
+                if !ssid.is_empty() {
+                    out = Some((ssid, assoc.wlanSignalQuality.min(100)));
+                }
+            }
+            WlanFreeMemory(data);
+            if out.is_some() {
+                break;
+            }
+        }
+        WlanFreeMemory(list as *const std::ffi::c_void);
+        WlanCloseHandle(handle, None);
+        out
+    }
+}
+
+/// The name of the wired connection in use, when there is one.
+fn wired_connection() -> Option<String> {
+    unsafe {
+        let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+        if GetIfTable2(&mut table).0 != 0 || table.is_null() {
+            return None;
+        }
+        let count = (*table).NumEntries as usize;
+        let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), count);
+        let mut out = None;
+        for row in rows {
+            // IfOperStatusUp is 1; type 24 is loopback, type 71 is Wi-Fi.
+            if row.OperStatus.0 != 1 || row.Type == 24 || row.Type == 71 {
+                continue;
+            }
+            let alias = wide_text(&row.Alias);
+            let name = if alias.is_empty() {
+                wide_text(&row.Description)
+            } else {
+                alias
+            };
+            if !name.is_empty() {
+                out = Some(name);
+                break;
+            }
+        }
+        FreeMibTable(table as *const std::ffi::c_void);
+        out
+    }
+}
+
+/// The connection name and the Wi-Fi signal, when there is one.
+type NetInfo = (Option<String>, Option<u32>);
+
+/// The connection name and Wi-Fi signal, looked up again every few seconds.
+fn net_connection() -> NetInfo {
+    static CACHE: Mutex<Option<(NetInfo, Instant)>> = Mutex::new(None);
+    let Ok(mut slot) = CACHE.lock() else {
+        return (None, None);
+    };
+    if let Some(((name, signal), at)) = slot.as_ref() {
+        if at.elapsed() < Duration::from_secs(5) {
+            return (name.clone(), *signal);
+        }
+    }
+    let result = match wifi_connection() {
+        Some((name, signal)) => (Some(name), Some(signal)),
+        None => (wired_connection(), None),
+    };
+    *slot = Some((result.clone(), Instant::now()));
+    result
+}
+
+/// The thermal zone temperature in degrees Celsius, looked up again every few
+/// seconds. Windows reports it only on some machines.
+fn temperature() -> Option<f32> {
+    static CACHE: Mutex<Option<(Option<f32>, Instant)>> = Mutex::new(None);
+    let Ok(mut slot) = CACHE.lock() else {
+        return None;
+    };
+    if let Some((value, at)) = slot.as_ref() {
+        if at.elapsed() < Duration::from_secs(8) {
+            return *value;
+        }
+    }
+    let value = read_temperature();
+    *slot = Some((value, Instant::now()));
+    value
+}
+
+/// The hottest thermal zone through WMI. The ACPI class is in tenths of a
+/// Kelvin; when the machine has no ACPI zone, the thermal zone performance
+/// counter is in whole Kelvin. None when the machine reports neither.
+fn read_temperature() -> Option<f32> {
+    wmi_temperature(
+        "ROOT\\WMI",
+        "SELECT CurrentTemperature FROM MSAcpi_ThermalZoneTemperature",
+        "CurrentTemperature",
+        |raw| raw as f32 / 10.0 - 273.15,
+    )
+    .or_else(|| {
+        wmi_temperature(
+            "ROOT\\CIMV2",
+            "SELECT Temperature FROM Win32_PerfFormattedData_Counters_ThermalZoneInformation",
+            "Temperature",
+            // Some Windows builds give whole Kelvin, others tenths of Kelvin.
+            |raw| {
+                if raw > 1000 {
+                    raw as f32 / 10.0 - 273.15
+                } else {
+                    raw as f32 - 273.15
+                }
+            },
+        )
+    })
+}
+
+/// The hottest value of one WMI temperature class, in degrees Celsius.
+fn wmi_temperature(
+    namespace: &str,
+    wql: &str,
+    field: &str,
+    to_celsius: fn(i32) -> f32,
+) -> Option<f32> {
+    const CLSID_WBEM_LOCATOR: GUID = GUID::from_u128(0x4590f811_1d3a_11d0_891f_00aa004b2e24);
+    let name = windows::core::HSTRING::from(field);
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let locator: IWbemLocator =
+            CoCreateInstance(&CLSID_WBEM_LOCATOR, None, CLSCTX_INPROC_SERVER).ok()?;
+        let services = locator
+            .ConnectServer(
+                &BSTR::from(namespace),
+                &BSTR::new(),
+                &BSTR::new(),
+                &BSTR::new(),
+                0,
+                &BSTR::new(),
+                None::<&IWbemContext>,
+            )
+            .ok()?;
+        let query = services
+            .ExecQuery(
+                &BSTR::from("WQL"),
+                &BSTR::from(wql),
+                WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
+                None::<&IWbemContext>,
+            )
+            .ok()?;
+        let mut hottest: Option<f32> = None;
+        for _ in 0..8 {
+            let mut objects = [None];
+            let mut returned = 0u32;
+            if query
+                .Next(WBEM_INFINITE, &mut objects, &mut returned)
+                .is_err()
+                || returned == 0
+            {
+                break;
+            }
+            let Some(object) = objects[0].take() else {
+                break;
+            };
+            let mut value = VARIANT::default();
+            if object
+                .Get(PCWSTR(name.as_ptr()), 0, &mut value, None, None)
+                .is_err()
+            {
+                continue;
+            }
+            let Ok(raw) = i32::try_from(&value) else {
+                continue;
+            };
+            let celsius = to_celsius(raw);
+            if (-40.0..=150.0).contains(&celsius) {
+                hottest = Some(hottest.map_or(celsius, |h: f32| h.max(celsius)));
+            }
+        }
+        hottest
     }
 }
 
@@ -829,6 +1218,9 @@ pub fn detail_rows(parts: Parts, snapshot: &Snapshot) -> Vec<(String, String)> {
                 .map(|v| format!("{}%", v.round().clamp(0.0, 100.0) as i32))
                 .unwrap_or_else(|| "Not available".to_string()),
         );
+        if let Some(temp) = snapshot.temp {
+            push("Temperature", format!("{:.0} °C", temp));
+        }
     }
     if parts.memory {
         if snapshot.mem_total > 0 {
@@ -878,6 +1270,12 @@ pub fn detail_rows(parts: Parts, snapshot: &Snapshot) -> Vec<(String, String)> {
         }
     }
     if parts.network {
+        if let Some(name) = &snapshot.net_name {
+            push("Connection", name.clone());
+        }
+        if let Some(signal) = snapshot.net_signal {
+            push("Signal", format!("{signal}%"));
+        }
         push("Download", format_speed(snapshot.net_down));
         push("Upload", format_speed(snapshot.net_up));
         push("Downloaded", format_size(snapshot.net_rx_total));
@@ -1043,6 +1441,7 @@ mod tests {
                 on_ac: true,
                 seconds_left: None,
             }),
+            ..Default::default()
         }
     }
 

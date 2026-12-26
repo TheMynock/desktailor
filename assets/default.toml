@@ -32,15 +32,24 @@ order = []
 hidden = []
 
 # The clipboard manager belongs to the whole program: every clipboard module,
-# on every bar, shows the same list of copied text. Pinned items are saved in
-# clipboard_pins.json beside this file; recent items last until the program
-# closes. Text that a program marks as private, as password managers do, is
-# left out.
+# on every bar, shows the same list of copied text, files and pictures. Pinned
+# items are saved in clipboard.json beside this file; recent items are saved
+# there too when save_recent is on. Text that a program marks as private, as
+# password managers do, is left out.
 [clipboard]
 # How many recent items the menu keeps (3 ... 10).
 items = 8
 # How many items can be pinned (1 ... 5).
 pins = 5
+# Save recent items between restarts.
+save_recent = false
+
+# Timer and alarm notices: a sound, a toast instead of a message box,
+# and how long a snoozed alarm waits (1 ... 60 minutes).
+[alerts]
+sound = true
+toast = false
+snooze = 5
 
 # The media modules all belong to one source: the Desktailor player with its
 # own playlist, or the Windows media session (a radio page in a browser, or
@@ -54,12 +63,18 @@ source = "local"           # "local" | "session"
 # same pet. A bar's own `[bar.pet]` table sets only its frame and color.
 # Loading another layout keeps this table, so the pet keeps its kind and name.
 [pet]
-# The kind of pet: "cat", "dog", "robot", "bunny" or "fox". Each kind starts
-# with its own name: Mochi, Biscuit, Bolt, Clover or Maple.
+# The kind of pet: "cat", "dog", "robot", "bunny", "fox", "panda" or
+# "penguin". Each kind starts with its own name: Mochi, Biscuit, Bolt, Clover,
+# Maple, Bao or Pip.
 kind = "cat"
 # The pet's name, shown in its menu and on its settings page (24 letters at
 # most).
 name = "Mochi"
+# How big the pet draws: "small", "normal" or "large".
+size = "normal"
+# The virtual pet game: fullness, joy, energy and levels that grow as you care
+# for the pet. Off by default: a pet with needs off only reacts to clicks.
+needs = false
 
 # The weather belongs to the whole program: every weather module, on every bar,
 # shows the same place with the same units, and they read the weather together.
@@ -76,6 +91,9 @@ refresh = 30
 # places in the United States and Open-Meteo elsewhere; "open-meteo" and "nws"
 # force one service. NWS covers the United States only. Both need no key.
 provider = "auto"
+# Find the place from the network connection instead of the city below.
+# The lookup uses ipinfo.io, which needs no key.
+auto_location = false
 # Show severe weather alerts from the National Weather Service. NWS alerts
 # cover the United States only. When an alert is active, a red mark with !
 # shows on the weather module, and a click on it reads the alert.
@@ -309,6 +327,9 @@ quick_launch_width = 0
 spacing = 4
 # true: the task buttons stay centred on the bar when windows open and close.
 centered = false
+# true: one button per program. The other windows of the program are listed
+# at the top of the button's right-click menu.
+group = false
 
 # The system tray. Its `order` and `hidden` lists are in [tray] at the top of
 # this file.

@@ -2896,6 +2896,14 @@ export struct WeatherStat {
     value: string,
 }
 
+// One hour in the strip: "3 PM", the sky, "45°" and "30%" (or empty).
+export struct WeatherHourItem {
+    label: string,
+    code: int,
+    temp: string,
+    rain: string,
+}
+
 export component WeatherPopup inherits Window {
     in property <string> city;
     in property <int> code: 0;
@@ -2903,6 +2911,10 @@ export component WeatherPopup inherits Window {
     in property <string> summary;
     // Feels like, dew point, humidity, wind, pressure and cloud cover.
     in property <[WeatherStat]> stats;
+    // The next hours, left to right.
+    in property <[WeatherHourItem]> hours;
+    // "Rain in 25 min", or empty.
+    in property <string> rain-note;
     in property <[WeatherDayItem]> days;
     // "Weather info provided by ...".
     in property <string> credit;
@@ -2913,7 +2925,9 @@ export component WeatherPopup inherits Window {
     background: PopupTheme.background;
     default-font-family: PopupTheme.font;
 
-    property <length> shift: root.alert-text != "" ? 30px : 0px;
+    property <length> banner: root.alert-text != "" ? 30px : 0px;
+    property <length> rain-line: root.rain-note != "" ? 18px : 0px;
+    property <length> shift: root.banner + root.rain-line;
 
     if root.alert-text != "" : Rectangle {
         x: 12px;
@@ -2982,6 +2996,20 @@ export component WeatherPopup inherits Window {
         overflow: elide;
     }
 
+    // The rain line, when rain is on the way: a small blue note.
+    if root.rain-note != "" : Text {
+        x: 12px;
+        y: 42px + root.banner;
+        width: root.width - 24px;
+        height: 18px;
+        text: root.rain-note;
+        color: PopupTheme.accent;
+        font-size: 11px;
+        font-weight: 600;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
     // The details, two to a row, each in a small cell: a name over a value.
     for stat[i] in root.stats : Rectangle {
         x: 12px + Math.mod(i, 2) * 110px;
@@ -3016,10 +3044,75 @@ export component WeatherPopup inherits Window {
         }
     }
 
-    // The line between the weather now and the days ahead.
+    // The line between the weather now and the hours ahead.
     Rectangle {
         x: 12px;
         y: 172px + root.shift;
+        width: root.width - 24px;
+        height: 1px;
+        background: PopupTheme.faint;
+    }
+
+    // The hours ahead: six small cells, each with the hour, the sky, the
+    // temperature and the chance of rain.
+    for hour[i] in root.hours : Rectangle {
+        x: 12px + i * 36px;
+        y: 178px + root.shift;
+        width: 34px;
+        height: 62px;
+        border-radius: 5px;
+        background: PopupTheme.faint;
+
+        Text {
+            x: 0px;
+            y: 2px;
+            width: 100%;
+            height: 12px;
+            text: hour.label;
+            color: PopupTheme.dim;
+            font-size: 9px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        WeatherIcon {
+            x: 8px;
+            y: 15px;
+            width: 18px;
+            height: 18px;
+            code: hour.code;
+        }
+        Text {
+            x: 0px;
+            y: 34px;
+            width: 100%;
+            height: 13px;
+            text: hour.temp;
+            color: PopupTheme.text;
+            font-size: 11px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            x: 0px;
+            y: 47px;
+            width: 100%;
+            height: 12px;
+            text: hour.rain;
+            color: PopupTheme.accent;
+            font-size: 9px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    // The line between the hours ahead and the days ahead.
+    Rectangle {
+        x: 12px;
+        y: WindowSizes.wx-top - 6px + root.shift;
         width: root.width - 24px;
         height: 1px;
         background: PopupTheme.faint;
@@ -3245,10 +3338,12 @@ export component AlertWindow inherits Window {
 // A small text button in a window: the background lights up under the pointer.
 component PopupButton inherits Rectangle {
     in property <string> label;
+    in property <bool> enabled: true;
     in property <length> label-size: 11px;
     callback clicked();
     border-radius: 4px;
-    background: button-ta.has-hover ? PopupTheme.hover : PopupTheme.faint;
+    background: (root.enabled && button-ta.has-hover) ? PopupTheme.hover : PopupTheme.faint;
+    opacity: root.enabled ? 1 : 0.45;
     Text {
         width: 100%;
         height: 100%;
@@ -3258,7 +3353,7 @@ component PopupButton inherits Rectangle {
         horizontal-alignment: center;
         vertical-alignment: center;
     }
-    button-ta := TouchArea { clicked => { root.clicked(); } }
+    button-ta := TouchArea { clicked => { if (root.enabled) { root.clicked(); } } }
 }
 
 // One control button of the playlist window: an icon on a square that lights
@@ -4549,10 +4644,24 @@ export component CalendarWindow inherits Window {
     }
 }
 
-// The notes window (see src/modules/notes.rs).
+// One note in the notes window's list: its title and whether it is open.
+export struct NoteItem {
+    title: string,
+    current: bool,
+}
+
+// The notes window (see src/modules/notes.rs). A list of notes on the left,
+// the current note on the right.
 export component NotesWindow inherits Window {
+    in property <[NoteItem]> notes;
+    in property <int> current: 0;
     in-out property <string> text: "";
-    callback changed(string);
+    callback changed(int, string);
+    // True when the list has the most notes it can keep: New is greyed out.
+    in property <bool> full: false;
+    callback select(int);
+    callback add();
+    callback remove(int);
     public function focus-note() {
         note-input.focus();
     }
@@ -4560,10 +4669,56 @@ export component NotesWindow inherits Window {
     background: PopupTheme.background;
     default-font-family: PopupTheme.font;
 
-    Rectangle {
+    // The notes, top to bottom. A click opens one.
+    for item[i] in root.notes : Rectangle {
         x: 8px;
+        y: 8px + i * 26px;
+        width: 112px;
+        height: 24px;
+        border-radius: 4px;
+        background: item.current ? PopupTheme.hover : transparent;
+
+        Text {
+            x: 8px;
+            y: 0px;
+            width: parent.width - 12px;
+            height: 24px;
+            text: item.title;
+            color: item.current ? PopupTheme.text : PopupTheme.dim;
+            font-size: 11px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        TouchArea {
+            clicked => { root.select(i); }
+        }
+    }
+    // New note and delete, at the foot of the list.
+    PopupButton {
+        x: 8px;
+        y: root.height - 36px;
+        width: 54px;
+        height: 28px;
+        label: "+ New";
+        enabled: !root.full;
+        label-size: 10px;
+        clicked => { root.add(); }
+    }
+    PopupButton {
+        x: 66px;
+        y: root.height - 36px;
+        width: 54px;
+        height: 28px;
+        label: "Delete";
+        label-size: 10px;
+        clicked => { root.remove(root.current); }
+    }
+
+    // The note itself, on the right.
+    Rectangle {
+        x: 128px;
         y: 8px;
-        width: root.width - 16px;
+        width: root.width - 136px;
         height: root.height - 16px;
         border-radius: 5px;
         background: PopupTheme.faint;
@@ -4578,7 +4733,7 @@ export component NotesWindow inherits Window {
             font-size: 13px;
             single-line: false;
             wrap: word-wrap;
-            edited() => { root.changed(self.text); }
+            edited() => { root.changed(root.current, self.text); }
         }
     }
 }
@@ -4587,10 +4742,13 @@ export component NotesWindow inherits Window {
 export component StopwatchWindow inherits Window {
     in property <string> sw-time: "00:00.0";
     in property <bool> sw-running: false;
+    // The lap rows, newest first, at most four.
+    in property <[string]> laps;
     in property <string> timer-time: "00:00";
     in property <bool> timer-running: false;
     in-out property <string> timer-minutes: "5";
     callback sw-toggle();
+    callback sw-lap();
     callback sw-reset();
     callback timer-start(string);
     callback timer-stop();
@@ -4610,28 +4768,60 @@ export component StopwatchWindow inherits Window {
         horizontal-alignment: center; vertical-alignment: center;
     }
     PopupButton {
-        x: 50px; y: 64px; width: 96px; height: 26px;
+        x: 16px; y: 64px; width: 84px; height: 26px;
+        label: "Lap"; label-size: 11px;
+        clicked => { root.sw-lap(); }
+    }
+    PopupButton {
+        x: 108px; y: 64px; width: 84px; height: 26px;
         label: root.sw-running ? "Stop" : "Start"; label-size: 11px;
         clicked => { root.sw-toggle(); }
     }
     PopupButton {
-        x: 154px; y: 64px; width: 96px; height: 26px;
+        x: 200px; y: 64px; width: 84px; height: 26px;
         label: "Reset"; label-size: 11px;
         clicked => { root.sw-reset(); }
     }
-    Rectangle { x: 12px; y: 100px; width: root.width - 24px; height: 1px; background: PopupTheme.hover; }
+    // The latest laps, newest first.
+    for lap[i] in root.laps : Text {
+        x: 20px; y: 98px + i * 16px; width: root.width - 40px; height: 16px;
+        text: lap; color: PopupTheme.dim; font-size: 11px;
+        horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+    }
+    Rectangle { x: 12px; y: 166px; width: root.width - 24px; height: 1px; background: PopupTheme.hover; }
     Text {
-        x: 12px; y: 108px; width: root.width - 24px; height: 18px;
+        x: 12px; y: 174px; width: root.width - 24px; height: 18px;
         text: "Timer"; color: PopupTheme.dim; font-size: 11px; font-weight: 600;
         vertical-alignment: center;
     }
     Text {
-        x: 12px; y: 128px; width: root.width - 24px; height: 30px;
+        x: 12px; y: 194px; width: root.width - 24px; height: 30px;
         text: root.timer-time; color: PopupTheme.text; font-size: 22px; font-weight: 600;
         horizontal-alignment: center; vertical-alignment: center;
     }
+    // Presets: start a common length at once.
+    PopupButton {
+        x: 16px; y: 232px; width: 62px; height: 24px;
+        label: "5 min"; label-size: 11px;
+        clicked => { root.timer-minutes = "5"; root.timer-start("5"); }
+    }
+    PopupButton {
+        x: 84px; y: 232px; width: 62px; height: 24px;
+        label: "15 min"; label-size: 11px;
+        clicked => { root.timer-minutes = "15"; root.timer-start("15"); }
+    }
+    PopupButton {
+        x: 152px; y: 232px; width: 62px; height: 24px;
+        label: "30 min"; label-size: 11px;
+        clicked => { root.timer-minutes = "30"; root.timer-start("30"); }
+    }
+    PopupButton {
+        x: 220px; y: 232px; width: 62px; height: 24px;
+        label: "60 min"; label-size: 11px;
+        clicked => { root.timer-minutes = "60"; root.timer-start("60"); }
+    }
     Text {
-        x: 12px; y: 166px; width: 70px; height: 26px;
+        x: 12px; y: 268px; width: 70px; height: 26px;
         text: "Minutes"; color: PopupTheme.dim; font-size: 11px; vertical-alignment: center;
     }
     public function focus-timer-input() {
@@ -4644,7 +4834,7 @@ export component StopwatchWindow inherits Window {
         timer-input-field.select-all();
     }
     Rectangle {
-        x: 84px; y: 166px; width: 64px; height: 26px; border-radius: 4px; background: PopupTheme.faint;
+        x: 84px; y: 268px; width: 64px; height: 26px; border-radius: 4px; background: PopupTheme.faint;
         timer-input-field := TextInput {
             x: 6px; y: 4px; width: parent.width - 12px; height: 18px;
             text <=> root.timer-minutes; color: PopupTheme.text; font-size: 12px;
@@ -4653,16 +4843,53 @@ export component StopwatchWindow inherits Window {
         }
     }
     PopupButton {
-        x: 156px; y: 166px; width: 56px; height: 26px;
+        x: 156px; y: 268px; width: 56px; height: 26px;
         label: root.timer-running ? "Stop" : "Start"; label-size: 11px;
         clicked => {
             if (root.timer-running) { root.timer-stop(); } else { root.timer-start(root.timer-minutes); }
         }
     }
     PopupButton {
-        x: 218px; y: 166px; width: 56px; height: 26px;
+        x: 218px; y: 268px; width: 56px; height: 26px;
         label: "Reset"; label-size: 11px;
         clicked => { root.timer-reset(); }
+    }
+}
+
+// A small notice for a finished timer or alarm (see src/popup.rs). It does
+// not take focus and closes by itself after a few seconds.
+export component ToastWindow inherits Window {
+    in property <string> heading;
+    in property <string> message;
+    in property <bool> can-snooze: false;
+    in property <string> snooze-text: "Snooze 5 min";
+    callback snooze();
+    callback dismiss();
+
+    background: PopupTheme.background;
+    default-font-family: PopupTheme.font;
+
+    Rectangle { x: 16px; y: 14px; width: 4px; height: 20px; border-radius: 2px; background: PopupTheme.accent; }
+    Text {
+        x: 28px; y: 12px; width: root.width - 44px; height: 24px;
+        text: root.heading; color: PopupTheme.text; font-size: 13px; font-weight: 600;
+        vertical-alignment: center; overflow: elide;
+    }
+    Text {
+        x: 16px; y: 40px; width: root.width - 32px; height: 20px;
+        text: root.message; color: PopupTheme.text; font-size: 12px;
+        vertical-alignment: center; overflow: elide;
+    }
+    PopupButton {
+        x: root.width - 196px; y: 68px; width: 96px; height: 24px;
+        visible: root.can-snooze;
+        label: root.snooze-text; label-size: 11px;
+        clicked => { root.snooze(); }
+    }
+    PopupButton {
+        x: root.width - 92px; y: 68px; width: 76px; height: 24px;
+        label: "OK"; label-size: 11px;
+        clicked => { root.dismiss(); }
     }
 }
 
@@ -4732,10 +4959,15 @@ export global ClipboardState {
 // The virtual pet (see src/modules/pet.rs). A click pets it, and a right click
 // opens its menu.
 export global PetState {
-    // The kind of pet: 0 cat, 1 dog, 2 robot, 3 bunny, 4 fox.
+    // The kind of pet: 0 cat, 1 dog, 2 robot, 3 bunny, 4 fox, 5 panda,
+    // 6 penguin.
     in property <int> kind: 0;
+    // How big it draws: 0 small, 1 normal, 2 large.
+    in property <int> size: 1;
     // True while the eyes are shut in a blink.
     in property <bool> blink: false;
+    // True while the pet sleeps: its eyes stay shut and it does not blink.
+    in property <bool> asleep: false;
     // How high the pet hops right now, logical pixels.
     in property <length> hop: 0px;
     // The reaction on show: 0 none, 1 pet, 2 a treat, 3 a ball.
@@ -5212,18 +5444,68 @@ component FoxFace inherits Rectangle {
     if !root.happy : Rectangle { x: root.width * 0.44; y: root.height * 0.73; width: root.width * 0.12; height: Math.max(1.5px, root.height * 0.025); border-radius: 1px; background: root.ink; opacity: 0.7; }
 }
 
+// The panda: white face, dark round ears and eye patches.
+component PandaFace inherits Rectangle {
+    in property <bool> happy;
+    in property <bool> shut;
+    property <color> fur: #f4f1ea;
+    property <color> ink: #26221e;
+    Rectangle { x: root.width * 0.05; y: root.height * 0.02; width: root.width * 0.30; height: root.width * 0.30; border-radius: root.width * 0.15; background: root.ink; }
+    Rectangle { x: root.width * 0.65; y: root.height * 0.02; width: root.width * 0.30; height: root.width * 0.30; border-radius: root.width * 0.15; background: root.ink; }
+    Rectangle { x: root.width * 0.08; y: root.height * 0.18; width: root.width * 0.84; height: root.height * 0.74; border-radius: root.width * 0.34; background: root.fur; }
+    Rectangle { x: root.width * 0.22; y: root.height * 0.36; width: root.width * 0.20; height: root.height * 0.22; border-radius: root.width * 0.10; background: root.ink; }
+    Rectangle { x: root.width * 0.58; y: root.height * 0.36; width: root.width * 0.20; height: root.height * 0.22; border-radius: root.width * 0.10; background: root.ink; }
+    if !root.shut : Rectangle { x: root.width * 0.29; y: root.height * 0.42; width: root.width * 0.07; height: root.height * 0.09; border-radius: root.width * 0.035; background: #ffffff; }
+    if !root.shut : Rectangle { x: root.width * 0.64; y: root.height * 0.42; width: root.width * 0.07; height: root.height * 0.09; border-radius: root.width * 0.035; background: #ffffff; }
+    if root.shut : Rectangle { x: root.width * 0.26; y: root.height * 0.47; width: root.width * 0.12; height: Math.max(1.5px, root.height * 0.03); border-radius: 1px; background: #ffffff; }
+    if root.shut : Rectangle { x: root.width * 0.62; y: root.height * 0.47; width: root.width * 0.12; height: Math.max(1.5px, root.height * 0.03); border-radius: 1px; background: #ffffff; }
+    Rectangle { x: root.width * 0.44; y: root.height * 0.60; width: root.width * 0.12; height: root.height * 0.08; border-radius: root.width * 0.04; background: root.ink; }
+    if root.happy : Rectangle { x: root.width * 0.42; y: root.height * 0.71; width: root.width * 0.16; height: root.height * 0.10; border-radius: root.width * 0.05; background: #a84a3a; }
+    if !root.happy : Rectangle { x: root.width * 0.44; y: root.height * 0.73; width: root.width * 0.12; height: Math.max(1.5px, root.height * 0.025); border-radius: 1px; background: root.ink; opacity: 0.7; }
+}
+
+// The penguin: dark coat, white face and belly, orange beak.
+component PenguinFace inherits Rectangle {
+    in property <bool> happy;
+    in property <bool> shut;
+    property <color> coat: #2b3a4a;
+    property <color> ink: #12161c;
+    Rectangle { x: root.width * 0.08; y: root.height * 0.08; width: root.width * 0.84; height: root.height * 0.88; border-radius: root.width * 0.38; background: root.coat; }
+    Rectangle { x: root.width * 0.24; y: root.height * 0.28; width: root.width * 0.52; height: root.height * 0.62; border-radius: root.width * 0.26; background: #f4f6f8; }
+    if !root.shut : Rectangle { x: root.width * 0.33; y: root.height * 0.40; width: root.width * 0.09; height: root.height * 0.11; border-radius: root.width * 0.045; background: root.ink; }
+    if !root.shut : Rectangle { x: root.width * 0.58; y: root.height * 0.40; width: root.width * 0.09; height: root.height * 0.11; border-radius: root.width * 0.045; background: root.ink; }
+    if root.shut : Rectangle { x: root.width * 0.30; y: root.height * 0.45; width: root.width * 0.14; height: Math.max(1.5px, root.height * 0.03); border-radius: 1px; background: root.ink; }
+    if root.shut : Rectangle { x: root.width * 0.56; y: root.height * 0.45; width: root.width * 0.14; height: Math.max(1.5px, root.height * 0.03); border-radius: 1px; background: root.ink; }
+    Path { x: root.width * 0.42; y: root.height * 0.54; width: root.width * 0.16; height: root.height * 0.12; viewbox-width: 10; viewbox-height: 8; commands: "M 0 0 L 10 0 L 5 8 Z"; fill: #f2a33a; }
+    if root.happy : Rectangle { x: root.width * 0.42; y: root.height * 0.72; width: root.width * 0.16; height: root.height * 0.09; border-radius: root.width * 0.05; background: #e07a3a; }
+}
+
 // The virtual pet (see src/modules/pet.rs): the face of the chosen kind. It
 // blinks now and then, hops when it reacts and shows a small badge for the
 // action.
+// The chosen face, in a square of the given size. PetState.kind picks it.
+component PetFace inherits Rectangle {
+    in property <int> kind: 0;
+    in property <bool> happy: false;
+    in property <bool> shut: false;
+    if root.kind == 0 : CatFace { width: 100%; height: 100%; happy: root.happy; shut: root.shut; }
+    if root.kind == 1 : DogFace { width: 100%; height: 100%; happy: root.happy; shut: root.shut; }
+    if root.kind == 2 : RobotFace { width: 100%; height: 100%; happy: root.happy; shut: root.shut; }
+    if root.kind == 3 : BunnyFace { width: 100%; height: 100%; happy: root.happy; shut: root.shut; }
+    if root.kind == 4 : FoxFace { width: 100%; height: 100%; happy: root.happy; shut: root.shut; }
+    if root.kind == 5 : PandaFace { width: 100%; height: 100%; happy: root.happy; shut: root.shut; }
+    if root.kind == 6 : PenguinFace { width: 100%; height: 100%; happy: root.happy; shut: root.shut; }
+}
+
 component PetModule inherits Rectangle {
     in property <bool> vertical;
 
     property <length> box: Math.min(root.width, root.height);
-    property <length> s: root.box * 0.76;
+    property <length> s: root.box * (PetState.size == 0 ? 0.56 : (PetState.size == 2 ? 0.96 : 0.76));
     property <length> ox: (root.width - root.s) / 2;
     property <length> oy: (root.height - root.s) / 2 - PetState.hop;
     property <bool> happy: PetState.trick > 0;
-    property <bool> shut: root.happy || PetState.blink;
+    property <bool> shut: root.happy || PetState.blink || PetState.asleep;
 
     // The face, in a square of side root.s. PetState.kind picks it.
     Rectangle {
@@ -5231,11 +5513,13 @@ component PetModule inherits Rectangle {
         y: root.oy;
         width: root.s;
         height: root.s;
-        if PetState.kind == 0 : CatFace { width: 100%; height: 100%; happy: root.happy; shut: root.shut; }
-        if PetState.kind == 1 : DogFace { width: 100%; height: 100%; happy: root.happy; shut: root.shut; }
-        if PetState.kind == 2 : RobotFace { width: 100%; height: 100%; happy: root.happy; shut: root.shut; }
-        if PetState.kind == 3 : BunnyFace { width: 100%; height: 100%; happy: root.happy; shut: root.shut; }
-        if PetState.kind == 4 : FoxFace { width: 100%; height: 100%; happy: root.happy; shut: root.shut; }
+        PetFace { width: 100%; height: 100%; kind: PetState.kind; happy: root.happy; shut: root.shut; }
+
+
+
+
+
+
     }
 
     // The badge of the last action: a heart, a treat or a ball.
@@ -5267,6 +5551,31 @@ component PetModule inherits Rectangle {
         border-radius: 5px;
         background: #4aa3df;
     }
+    // A star for a trick.
+    if PetState.trick == 4 : Path {
+        x: root.width - 14px;
+        y: 1px;
+        width: 11px;
+        height: 11px;
+        viewbox-width: 12;
+        viewbox-height: 12;
+        commands: "M 6 0 L 7.8 4 L 12 4.2 L 8.8 6.8 L 9.8 11 L 6 8.8 L 2.2 11 L 3.2 6.8 L 0 4.2 L 4.2 4 Z";
+        fill: #f5c542;
+    }
+
+    // A sleeping pet shows a small Zzz badge.
+    if PetState.asleep : Text {
+        x: root.width - 26px;
+        y: 0px;
+        width: 24px;
+        height: 14px;
+        text: "Zzz";
+        color: PanelTheme.text;
+        font-size: 9px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        opacity: 0.85;
+    }
 
     // Left click: pet it. Right click: its menu.
     TouchArea {
@@ -5279,6 +5588,180 @@ component PetModule inherits Rectangle {
                 }
             }
         }
+    }
+}
+
+// One meter of the pet panel: its name, its percent and a bar.
+component PetBar inherits Rectangle {
+    in property <string> label: "";
+    in property <int> value: 0;
+    property <int> clamped: Math.max(0, Math.min(100, root.value));
+    height: 28px;
+    Text {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: 14px;
+        text: root.label + "  " + root.clamped + "%";
+        color: PopupTheme.dim;
+        font-size: 11px;
+        vertical-alignment: center;
+    }
+    Rectangle {
+        x: 0px;
+        y: 17px;
+        width: parent.width;
+        height: 7px;
+        border-radius: 3px;
+        background: PopupTheme.faint;
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width * root.clamped / 100;
+            height: parent.height;
+            border-radius: 3px;
+            background: PopupTheme.accent;
+        }
+    }
+}
+
+// The pet panel, in game mode: the pet, its meters and the action buttons, in
+// one window (see src/popup.rs and src/modules/pet.rs).
+export component PetWindow inherits Window {
+    in property <string> pet-name: "";
+    in property <int> kind: 0;
+    in property <string> mood: "";
+    in property <string> message: "";
+    in property <int> fullness: 0;
+    in property <int> joy: 0;
+    in property <int> energy: 0;
+    in property <int> level: 1;
+    in property <int> to-next: 0;
+    // The face: true while it sleeps, blinks, hops or shows a reaction.
+    in property <bool> asleep: false;
+    in property <bool> blink: false;
+    in property <length> hop: 0px;
+    // Reaction on show: 0 none, 1 pet, 2 a treat, 3 play, 4 trick.
+    in property <int> trick: 0;
+    property <bool> happy: root.trick > 0;
+    // 0 pet it, 1 feed, 2 play, 3 trick, 4 nap or wake.
+    callback act(int);
+    callback dismiss();
+
+    background: PopupTheme.background;
+    default-font-family: PopupTheme.font;
+
+    Text {
+        x: 14px;
+        y: 10px;
+        width: root.width - 28px;
+        height: 22px;
+        text: root.pet-name;
+        color: PopupTheme.text;
+        font-size: 15px;
+        font-weight: 600;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    // The mood and the message may take two lines.
+    Text {
+        x: 14px;
+        y: 32px;
+        width: root.width - 28px;
+        height: 32px;
+        text: root.mood + " · " + root.message;
+        color: PopupTheme.dim;
+        font-size: 12px;
+        wrap: word-wrap;
+        overflow: elide;
+        vertical-alignment: top;
+    }
+    PetFace {
+        x: 16px;
+        y: 72px - root.hop;
+        width: 92px;
+        height: 92px;
+        kind: root.kind;
+        happy: root.happy;
+        shut: root.happy || root.blink || root.asleep;
+    }
+    if root.asleep : Text {
+        x: 86px;
+        y: 64px;
+        width: 30px;
+        height: 16px;
+        text: "Zzz";
+        color: PopupTheme.dim;
+        font-size: 11px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    PetBar {
+        x: 122px;
+        y: 72px;
+        width: root.width - 136px;
+        label: "Fullness";
+        value: root.fullness;
+    }
+    PetBar {
+        x: 122px;
+        y: 100px;
+        width: root.width - 136px;
+        label: "Joy";
+        value: root.joy;
+    }
+    PetBar {
+        x: 122px;
+        y: 128px;
+        width: root.width - 136px;
+        label: "Energy";
+        value: root.energy;
+    }
+    Text {
+        x: 122px;
+        y: 156px;
+        width: root.width - 136px;
+        height: 18px;
+        text: "Level " + root.level + " · " + root.to-next + " XP to the next";
+        color: PopupTheme.dim;
+        font-size: 11px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    // While the pet sleeps the action buttons do nothing, so they are dimmed.
+    PopupButton {
+        x: 14px; y: 180px; width: 50px; height: 28px;
+        label: "Pet";
+        enabled: !root.asleep;
+        clicked => { root.act(0); }
+    }
+    PopupButton {
+        x: 68px; y: 180px; width: 50px; height: 28px;
+        label: "Feed";
+        enabled: !root.asleep;
+        clicked => { root.act(1); }
+    }
+    PopupButton {
+        x: 122px; y: 180px; width: 50px; height: 28px;
+        label: "Play";
+        enabled: !root.asleep;
+        clicked => { root.act(2); }
+    }
+    PopupButton {
+        x: 176px; y: 180px; width: 50px; height: 28px;
+        label: "Trick";
+        enabled: !root.asleep;
+        clicked => { root.act(3); }
+    }
+    PopupButton {
+        x: 230px; y: 180px; width: 50px; height: 28px;
+        label: root.asleep ? "Wake" : "Nap";
+        clicked => { root.act(4); }
+    }
+    PopupButton {
+        x: 14px; y: 214px; width: root.width - 28px; height: 28px;
+        label: "Close";
+        clicked => { root.dismiss(); }
     }
 }
 
@@ -6132,6 +6615,8 @@ export component LauncherPopup inherits Window {
     // Search text. The list shows the apps, settings and files that match it.
     in-out property <string> query;
     callback search_changed(string);
+    // Enter in the search box: use the top row of the list.
+    callback enter_pressed();
     // A folder row was clicked: open or close its items.
     callback toggle_folder(int);
     // The letters down the right edge of the all apps list, and the row of
@@ -6254,6 +6739,9 @@ export component LauncherPopup inherits Window {
                 width: parent.width - 16px;
                 height: 16px;
                 text <=> root.query;
+                accepted() => {
+                    root.enter_pressed();
+                }
                 color: PopupTheme.text;
                 font-size: 12px;
                 single-line: true;

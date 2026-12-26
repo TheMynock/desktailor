@@ -11,7 +11,10 @@ use windows::core::{w, HSTRING};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SW_SHOWNORMAL, WM_CLOSE};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, IsIconic, PostMessageW, SetForegroundWindow, ShowWindow, SW_MINIMIZE,
+    SW_RESTORE, SW_SHOWNORMAL, WM_CLOSE,
+};
 
 use crate::apps;
 use crate::config;
@@ -36,6 +39,10 @@ enum Action {
         args: String,
     },
     Close(isize),
+    /// Bring another window of a grouped task button to the front.
+    Activate(isize),
+    /// Start a program with administrator rights.
+    RunAs(PathBuf),
     PinTasks(String),
     UnpinTasks(String),
     PinLauncher(String),
@@ -61,10 +68,12 @@ enum Action {
     /// Open the slideshow folder in Explorer.
     WallpaperOpenFolder,
     /// Clipboard manager: copy an item back, pin, unpin or remove it.
-    ClipboardCopy(String),
-    ClipboardPin(String),
-    ClipboardUnpin(String),
-    ClipboardRemove(String),
+    ClipboardCopy(crate::modules::clipboard::Item),
+    ClipboardPin(crate::modules::clipboard::Item),
+    ClipboardUnpin(crate::modules::clipboard::Item),
+    ClipboardRemove(crate::modules::clipboard::Item),
+    /// Clipboard manager: empty the recent and pinned lists.
+    ClipboardClear,
     /// Clipboard manager: turn recording on or off, and keep its list menu
     /// open for the next item.
     ClipboardPause,
@@ -74,6 +83,8 @@ enum Action {
     PetPet,
     PetFeed,
     PetPlay,
+    PetTrick,
+    PetNap,
     /// Open the settings window on the virtual pet page.
     PetSettings,
     /// Open the settings window on the page of any module.
@@ -90,6 +101,8 @@ enum Action {
     /// Volume module: mute or unmute, and open the Windows mixer.
     VolumeMute,
     VolumeMixer,
+    /// Keyboard module: switch to one installed layout, by its handle.
+    KeyboardLayout(isize),
 }
 
 /// The button the menu belongs to.
@@ -106,6 +119,8 @@ pub struct Target {
     id: Option<String>,
     /// The window behind the button, when it is a running window.
     hwnd: Option<isize>,
+    /// The other windows of a grouped task button: title and window.
+    pub windows: Vec<(String, isize)>,
 }
 
 impl Target {
@@ -117,6 +132,7 @@ impl Target {
             id: None,
             path,
             hwnd: Some(hwnd),
+            windows: Vec::new(),
         }
     }
 
@@ -132,6 +148,7 @@ impl Target {
             probe,
             id,
             hwnd: None,
+            windows: Vec::new(),
         }
     }
 }
@@ -211,6 +228,14 @@ fn build(target: &Target, cfg: &crate::config::BarCfg) -> (Vec<MenuEntry>, Vec<O
     row(&target.title, 1, None);
     row("", 2, None);
 
+    // A grouped task button lists its other windows first.
+    if !target.windows.is_empty() {
+        for (title, hwnd) in &target.windows {
+            row(title, 0, Some(Action::Activate(*hwnd)));
+        }
+        row("", 2, None);
+    }
+
     // The app's own jump list: recent entries, then its tasks. The shell keeps
     // both in one file per app; see `jumplist`.
     let handle = target.hwnd.unwrap_or(0);
@@ -243,7 +268,11 @@ fn build(target: &Target, cfg: &crate::config::BarCfg) -> (Vec<MenuEntry>, Vec<O
     }
 
     match (target.hwnd, &target.path) {
-        (Some(hwnd), _) => row("Close window", 0, Some(Action::Close(hwnd))),
+        (Some(hwnd), Some(path)) => {
+            row("New window", 0, Some(Action::Launch(path.clone())));
+            row("Close window", 0, Some(Action::Close(hwnd)));
+        }
+        (Some(hwnd), None) => row("Close window", 0, Some(Action::Close(hwnd))),
         (None, Some(path)) => row("Open", 0, Some(Action::Launch(path.clone()))),
         (None, None) => {}
     }
@@ -278,9 +307,13 @@ fn build(target: &Target, cfg: &crate::config::BarCfg) -> (Vec<MenuEntry>, Vec<O
             Some(if pinned {
                 Action::UnpinLauncher(command.clone())
             } else {
-                Action::PinLauncher(command)
+                Action::PinLauncher(command.clone())
             }),
         );
+        // Shell places are not programs: they cannot run as administrator.
+        if !command.starts_with("shell:") {
+            row("Run as administrator", 0, Some(Action::RunAs(path.clone())));
+        }
     }
 
     (entries, actions)
@@ -299,6 +332,18 @@ fn run(action: Action) {
         Action::Close(hwnd) => unsafe {
             let _ = PostMessageW(HWND(hwnd as *mut _), WM_CLOSE, WPARAM(0), LPARAM(0));
         },
+        Action::Activate(hwnd) => unsafe {
+            let h = HWND(hwnd as *mut _);
+            if IsIconic(h).as_bool() {
+                let _ = ShowWindow(h, SW_RESTORE);
+            }
+            if GetForegroundWindow() != h {
+                let _ = SetForegroundWindow(h);
+            } else {
+                let _ = ShowWindow(h, SW_MINIMIZE);
+            }
+        },
+        Action::RunAs(path) => apps::launch_admin(&path),
         Action::PinTasks(cmd) => set_pinned("tasks", &cmd, true),
         Action::UnpinTasks(cmd) => set_pinned("tasks", &cmd, false),
         Action::PinLauncher(cmd) => set_pinned("launcher", &cmd, true),
@@ -322,17 +367,21 @@ fn run(action: Action) {
         Action::WallpaperRandom => crate::modules::wallpaper::menu_random(),
         Action::WallpaperSettings => crate::popup::show_module_page("wallpaper"),
         Action::WallpaperOpenFolder => crate::modules::wallpaper::open_folder(),
-        Action::ClipboardCopy(text) => crate::modules::clipboard::copy_text(&text),
-        Action::ClipboardPin(text) => {
-            crate::modules::clipboard::pin(&text);
+        Action::ClipboardCopy(item) => crate::modules::clipboard::copy_item(&item),
+        Action::ClipboardPin(item) => {
+            crate::modules::clipboard::pin(&item);
             refresh_clipboard();
         }
-        Action::ClipboardUnpin(text) => {
-            crate::modules::clipboard::unpin(&text);
+        Action::ClipboardUnpin(item) => {
+            crate::modules::clipboard::unpin(&item);
             refresh_clipboard();
         }
-        Action::ClipboardRemove(text) => {
-            crate::modules::clipboard::remove(&text);
+        Action::ClipboardRemove(item) => {
+            crate::modules::clipboard::remove(&item);
+            refresh_clipboard();
+        }
+        Action::ClipboardClear => {
+            crate::modules::clipboard::clear_all();
             refresh_clipboard();
         }
         Action::ClipboardPause => {
@@ -345,6 +394,8 @@ fn run(action: Action) {
         Action::PetPet => crate::modules::pet::interact(crate::modules::pet::PetAction::Pet),
         Action::PetFeed => crate::modules::pet::interact(crate::modules::pet::PetAction::Feed),
         Action::PetPlay => crate::modules::pet::interact(crate::modules::pet::PetAction::Play),
+        Action::PetTrick => crate::modules::pet::interact(crate::modules::pet::PetAction::Trick),
+        Action::PetNap => crate::modules::pet::interact(crate::modules::pet::PetAction::Nap),
         Action::PetSettings => crate::popup::show_module_page("pet"),
         Action::ModuleSettings(kind) => crate::popup::show_module_page(&kind),
         Action::CommandRun => crate::modules::command::run_now(),
@@ -368,6 +419,7 @@ fn run(action: Action) {
             crate::host::request_pump();
         }
         Action::VolumeMixer => crate::modules::volume::mixer(),
+        Action::KeyboardLayout(hkl) => crate::modules::keyboard::switch_to(hkl),
     }
 }
 
@@ -541,6 +593,52 @@ pub fn show_module(kind: &str) {
     crate::popup::show_menu(entries, width, height);
 }
 
+/// Show the keyboard menu at the cursor: every installed layout by name,
+/// with the one the foreground window uses marked, then the settings page.
+pub fn show_keyboard() {
+    let current = crate::modules::keyboard::current_handle();
+    let layouts = crate::modules::keyboard::layouts();
+    let mut entries = vec![
+        MenuEntry {
+            label: "Keyboard layout".into(),
+            kind: 1,
+        },
+        MenuEntry {
+            label: "".into(),
+            kind: 2,
+        },
+    ];
+    let mut actions: Vec<Option<Action>> = vec![None, None];
+    for (hkl, name) in layouts {
+        let label = if hkl == current {
+            format!("{name}  (current)")
+        } else {
+            name
+        };
+        action_row(
+            &mut entries,
+            &mut actions,
+            &label,
+            Action::KeyboardLayout(hkl),
+        );
+    }
+    separator(&mut entries, &mut actions);
+    action_row(
+        &mut entries,
+        &mut actions,
+        "Keyboard settings...",
+        Action::ModuleSettings("keyboard".into()),
+    );
+    MENU_BAR.with(|b| b.set(crate::active_bar()));
+    let scale = dpi() as f32 / 96.0;
+    let width = (WIDTH_LOGICAL as f32 * scale) as i32;
+    let height = ((entries.len() as i32 * ROW_LOGICAL + PAD_LOGICAL) as f32 * scale) as i32;
+    ACTIONS.with(|a| *a.borrow_mut() = actions);
+    ALT_ACTIONS.with(|a| a.borrow_mut().clear());
+    REMOVE_ACTIONS.with(|a| a.borrow_mut().clear());
+    crate::popup::show_menu(entries, width, height);
+}
+
 /// The rows of the clipboard menu, the action lists and its size.
 struct ClipboardMenu {
     entries: Vec<MenuEntry>,
@@ -554,6 +652,7 @@ struct ClipboardMenu {
 /// Build the rows, actions and size of the clipboard menu.
 fn clipboard_menu() -> ClipboardMenu {
     let (pinned, recent) = crate::modules::clipboard::items();
+    let any_items = !pinned.is_empty() || !recent.is_empty();
     let paused = crate::modules::clipboard::paused();
     let mut entries = vec![
         MenuEntry {
@@ -593,7 +692,7 @@ fn clipboard_menu() -> ClipboardMenu {
     let mut remove: Vec<Option<Action>> = vec![None, None, None, None, None];
     if pinned.is_empty() && recent.is_empty() {
         entries.push(MenuEntry {
-            label: "No copied text yet".into(),
+            label: "No copied items yet".into(),
             kind: 1,
         });
         actions.push(None);
@@ -608,14 +707,14 @@ fn clipboard_menu() -> ClipboardMenu {
         actions.push(None);
         alt.push(None);
         remove.push(None);
-        for text in pinned {
+        for item in pinned {
             entries.push(MenuEntry {
-                label: crate::modules::clipboard::snippet(&text).into(),
+                label: crate::modules::clipboard::snippet(&item).into(),
                 kind: 3,
             });
-            actions.push(Some(Action::ClipboardCopy(text.clone())));
-            alt.push(Some(Action::ClipboardUnpin(text.clone())));
-            remove.push(Some(Action::ClipboardRemove(text)));
+            actions.push(Some(Action::ClipboardCopy(item.clone())));
+            alt.push(Some(Action::ClipboardUnpin(item.clone())));
+            remove.push(Some(Action::ClipboardRemove(item)));
         }
     }
     if !recent.is_empty() {
@@ -626,15 +725,24 @@ fn clipboard_menu() -> ClipboardMenu {
         actions.push(None);
         alt.push(None);
         remove.push(None);
-        for text in recent {
+        for item in recent {
             entries.push(MenuEntry {
-                label: crate::modules::clipboard::snippet(&text).into(),
+                label: crate::modules::clipboard::snippet(&item).into(),
                 kind: 4,
             });
-            actions.push(Some(Action::ClipboardCopy(text.clone())));
-            alt.push(Some(Action::ClipboardPin(text.clone())));
-            remove.push(Some(Action::ClipboardRemove(text)));
+            actions.push(Some(Action::ClipboardCopy(item.clone())));
+            alt.push(Some(Action::ClipboardPin(item.clone())));
+            remove.push(Some(Action::ClipboardRemove(item)));
         }
+    }
+    if any_items {
+        entries.push(MenuEntry {
+            label: "Clear all".into(),
+            kind: 0,
+        });
+        actions.push(Some(Action::ClipboardClear));
+        alt.push(None);
+        remove.push(None);
     }
     entries.push(MenuEntry {
         label: "".into(),
@@ -867,13 +975,17 @@ pub fn show_recycle() {
     crate::popup::show_menu(entries, width, height);
 }
 
-/// Show the menu of the virtual pet at the cursor: its name, its mood and the
-/// three actions, then its settings page.
+/// Show the menu of the virtual pet at the cursor: its name, its mood and its
+/// actions, then its settings page.
 pub fn show_pet() {
-    let name = crate::config::file_config().pet.name.clone();
+    let cfg = crate::config::file_config();
+    let name = cfg.pet.name.clone();
     let mood = crate::modules::pet::mood();
     let message = crate::modules::pet::message();
-    let entries = vec![
+    // While the pet sleeps the action rows are dimmed and do nothing.
+    let asleep = crate::modules::pet::asleep();
+    let act_kind = if asleep { 7 } else { 0 };
+    let mut entries = vec![
         MenuEntry {
             label: name.into(),
             kind: 1,
@@ -888,35 +1000,73 @@ pub fn show_pet() {
         },
         MenuEntry {
             label: "Pet".into(),
-            kind: 0,
+            kind: act_kind,
         },
         MenuEntry {
             label: "Feed a treat".into(),
-            kind: 0,
+            kind: act_kind,
         },
         MenuEntry {
             label: "Play with a toy".into(),
-            kind: 0,
+            kind: act_kind,
         },
         MenuEntry {
-            label: "".into(),
-            kind: 2,
+            label: "Do a trick".into(),
+            kind: act_kind,
         },
-        MenuEntry {
-            label: "Pet settings...".into(),
+    ];
+    let mut actions = vec![
+        None,
+        None,
+        None,
+        if asleep { None } else { Some(Action::PetPet) },
+        if asleep { None } else { Some(Action::PetFeed) },
+        if asleep { None } else { Some(Action::PetPlay) },
+        if asleep { None } else { Some(Action::PetTrick) },
+    ];
+    // A nap only matters in the needs game, where sleep brings energy back.
+    // While the pet sleeps the row wakes it early instead.
+    if cfg.pet.needs {
+        entries.push(MenuEntry {
+            label: if asleep { "Wake up" } else { "Take a nap" }.into(),
             kind: 0,
-        },
-    ];
-    let actions = vec![
-        None,
-        None,
-        None,
-        Some(Action::PetPet),
-        Some(Action::PetFeed),
-        Some(Action::PetPlay),
-        None,
-        Some(Action::PetSettings),
-    ];
+        });
+        actions.push(Some(Action::PetNap));
+    }
+    entries.push(MenuEntry {
+        label: "".into(),
+        kind: 2,
+    });
+    actions.push(None);
+    entries.push(MenuEntry {
+        label: "Pet settings...".into(),
+        kind: 0,
+    });
+    actions.push(Some(Action::PetSettings));
+    // With the needs game on, two lines sit under the mood: the meters and
+    // the level.
+    let status = crate::modules::pet::status();
+    if !status.is_empty() {
+        let at = 3;
+        for (i, line) in status.iter().enumerate() {
+            entries.insert(
+                at + i,
+                MenuEntry {
+                    label: line.clone().into(),
+                    kind: 1,
+                },
+            );
+            actions.insert(at + i, None);
+        }
+        entries.insert(
+            at + status.len(),
+            MenuEntry {
+                label: "".into(),
+                kind: 2,
+            },
+        );
+        actions.insert(at + status.len(), None);
+    }
     MENU_BAR.with(|b| b.set(crate::active_bar()));
     let scale = dpi() as f32 / 96.0;
     let width = (WIDTH_LOGICAL as f32 * scale) as i32;

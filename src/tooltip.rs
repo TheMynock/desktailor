@@ -18,7 +18,11 @@ use windows::Win32::Graphics::Dwm::{
     DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE,
 };
 use windows::Win32::Graphics::Gdi::{
-    CreateSolidBrush, GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect,
+    GetMonitorInfoW, InvalidateRect, MonitorFromPoint, SelectObject, SetBkMode, SetTextColor,
+    ANTIALIASED_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_END_ELLIPSIS,
+    DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HGDIOBJ, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, PAINTSTRUCT, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{
@@ -27,9 +31,14 @@ use windows::Win32::UI::Controls::{
     TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::config::Edge;
+
+/// The pointer left a window (the windows crate keeps the constant only in
+/// the Controls feature, with the value 0x02A3).
+const WM_MOUSELEAVE: u32 = 0x02A3;
 
 /// Win32 timer that brings up a pending tip. Main's window handles it.
 pub const TIMER_TIP: usize = 4;
@@ -48,6 +57,21 @@ const PREVIEW_W: i32 = 300;
 const PREVIEW_H: i32 = 220;
 /// Space around the window picture, logical pixels.
 const PREVIEW_PAD: i32 = 6;
+/// Timer that checks whether the pointer left a group preview. It runs in the
+/// preview window, so its number only has to be unique there.
+const TIMER_GROUP_POLL: usize = 1;
+/// How often the group preview checks the pointer, milliseconds.
+const GROUP_POLL_MS: u32 = 100;
+/// How many checks in a row with the pointer away close a group preview.
+const GROUP_GRACE: u8 = 3;
+/// One cell of a group preview: the picture and its title below, logical px.
+const CELL_W: i32 = 208;
+const CELL_H: i32 = 148;
+const CELL_GAP: i32 = 8;
+const GROUP_PAD: i32 = 8;
+const CELL_TITLE_H: i32 = 24;
+/// Most cells in one row of a group preview.
+const MAX_COLS: usize = 3;
 
 /// The system tooltip control here is the older comctl32 (the bar has no
 /// manifest for the newer one), and it only accepts the size of the tool struct
@@ -68,7 +92,12 @@ pub struct Item {
 /// What waits out the delay under the pointer.
 enum Ask {
     Text(String),
-    Preview { hwnd: isize, title: String },
+    Preview {
+        hwnd: isize,
+        title: String,
+    },
+    /// A hover on a grouped task button: one thumbnail per window, in order.
+    Group(Vec<(isize, String)>),
 }
 
 /// A live preview window with the DWM thumbnail of one window.
@@ -77,6 +106,29 @@ struct Preview {
     thumb: isize,
     /// The window the preview shows.
     hwnd: isize,
+}
+
+/// One cell of a group preview: a window, its title and the cell on screen.
+struct GroupCell {
+    hwnd: isize,
+    title: String,
+    /// The whole cell, physical pixels in the preview window.
+    rect: RECT,
+}
+
+/// A popup with a thumbnail of every window of a grouped task button. A click
+/// on a thumbnail brings that window to the front.
+struct GroupPreview {
+    window: HWND,
+    cells: Vec<GroupCell>,
+    /// DWM thumbnails registered in the preview window.
+    thumbs: Vec<isize>,
+    /// The task button on the bar the pointer came from, in screen pixels.
+    anchor: Item,
+    /// Checks in a row with the pointer away from the preview and its button.
+    outside: Cell<u8>,
+    /// The cell under the pointer, for the highlight.
+    hover: Cell<Option<usize>>,
 }
 
 struct Tip {
@@ -95,8 +147,12 @@ thread_local! {
     static TIP: RefCell<Option<Tip>> = const { RefCell::new(None) };
     /// The live preview that is up, if any.
     static PREVIEW: RefCell<Option<Preview>> = const { RefCell::new(None) };
+    /// The group preview that is up, if any.
+    static GROUP: RefCell<Option<GroupPreview>> = const { RefCell::new(None) };
     /// The preview window class is registered already.
     static CLASS_READY: Cell<bool> = const { Cell::new(false) };
+    /// The group preview window class is registered already.
+    static GROUP_CLASS_READY: Cell<bool> = const { Cell::new(false) };
     /// Did a module ask for a tip (or ask for none) during this pointer move?
     static CLAIMED: Cell<bool> = const { Cell::new(false) };
 }
@@ -127,6 +183,10 @@ pub fn show_near(text: &str, item: Item) {
 }
 
 fn show_with(text: &str, item: Item, near: bool) {
+    // A tip or preview must never sit over a right-click menu.
+    if crate::popup::menu_open() {
+        return;
+    }
     CLAIMED.with(|c| c.set(true));
     if text.is_empty() {
         hide();
@@ -158,6 +218,9 @@ fn show_with(text: &str, item: Item, near: bool) {
 /// the usual delay. `title` is the tooltip text to fall back to when the
 /// preview cannot be made.
 pub fn show_preview(hwnd: isize, title: &str, item: Item) {
+    if crate::popup::menu_open() {
+        return;
+    }
     CLAIMED.with(|c| c.set(true));
     TIP.with(|cell| {
         let mut slot = cell.borrow_mut();
@@ -184,6 +247,39 @@ pub fn show_preview(hwnd: isize, title: &str, item: Item) {
     });
 }
 
+/// The pointer rests on a grouped task button: show one thumbnail per window
+/// of the group after the usual delay. A click on a thumbnail activates its
+/// window.
+pub fn show_group(list: &[(isize, String)], item: Item) {
+    if crate::popup::menu_open() || list.is_empty() {
+        return;
+    }
+    CLAIMED.with(|c| c.set(true));
+    let same = |a: &[(isize, String)]| {
+        a.len() == list.len() && a.iter().zip(list.iter()).all(|(x, y)| x.0 == y.0)
+    };
+    let up = GROUP.with(|g| g.borrow().as_ref().is_some_and(|p| same(&p.cells_list())));
+    if up {
+        return;
+    }
+    TIP.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let slot = ensure(&mut slot);
+        let Some(tip) = slot.as_mut() else {
+            return;
+        };
+        if matches!(&tip.pending, Some(Ask::Group(p)) if same(p)) {
+            return; // already waiting its turn
+        }
+        hide_now(tip);
+        tip.pending = Some(Ask::Group(list.to_vec()));
+        tip.anchor = item;
+        unsafe {
+            SetTimer(crate::host::panel_hwnd(), TIMER_TIP, DELAY_MS, None);
+        }
+    });
+}
+
 /// Take the tip away now, and forget any item that waits for its delay.
 pub fn hide() {
     CLAIMED.with(|c| c.set(true));
@@ -191,10 +287,18 @@ pub fn hide() {
         let mut slot = cell.borrow_mut();
         if let Some(tip) = slot.as_mut() {
             hide_now(tip);
-        } else {
-            hide_preview();
         }
     });
+    hide_group();
+}
+
+/// The pointer left the bar. A group preview stays up so the pointer can move
+/// into it; its own timer closes it when the pointer moves away.
+pub fn pointer_left_bar() {
+    let up = GROUP.with(|g| g.borrow().is_some());
+    if !up {
+        hide();
+    }
 }
 
 /// The delay is over: show the tip for the item the pointer rests on.
@@ -230,8 +334,28 @@ fn reveal() {
                     tip.text = title;
                 }
             }
+            Ask::Group(list) => {
+                if let Some(preview) = show_group_window(&list, item) {
+                    GROUP.with(|g| *g.borrow_mut() = Some(preview));
+                } else if let Some((_, title)) = list.first() {
+                    if !title.is_empty() {
+                        place(tip, title, item);
+                        tip.text = title.clone();
+                    }
+                }
+            }
         }
     });
+}
+
+impl GroupPreview {
+    /// The windows of the preview, in cell order, with their titles.
+    fn cells_list(&self) -> Vec<(isize, String)> {
+        self.cells
+            .iter()
+            .map(|c| (c.hwnd, c.title.clone()))
+            .collect()
+    }
 }
 
 fn hide_now(tip: &mut Tip) {
@@ -240,6 +364,7 @@ fn hide_now(tip: &mut Tip) {
     }
     tip.pending = None;
     hide_preview();
+    hide_group();
     if tip.text.is_empty() {
         return;
     }
@@ -266,6 +391,382 @@ fn hide_preview() {
             }
         }
     });
+}
+
+/// Take the group preview away, if one is up.
+fn hide_group() {
+    GROUP.with(|cell| {
+        if let Some(preview) = cell.borrow_mut().take() {
+            unsafe {
+                let _ = KillTimer(preview.window, TIMER_GROUP_POLL);
+                for thumb in preview.thumbs {
+                    let _ = DwmUnregisterThumbnail(thumb);
+                }
+                let _ = DestroyWindow(preview.window);
+            }
+        }
+    });
+}
+
+/// Make a popup with a thumbnail of each window in `list`, above the bar at
+/// `item`. Gives None when the window cannot be made.
+fn show_group_window(list: &[(isize, String)], item: Item) -> Option<GroupPreview> {
+    unsafe {
+        let panel = crate::host::panel_hwnd();
+        let dpi = GetDpiForWindow(panel).max(96);
+        let scale = dpi as f32 / 96.0;
+        let s = |v: i32| ((v as f32 * scale).round() as i32).max(1);
+        let (pad, cw, ch, gap, title_h) = (
+            s(GROUP_PAD),
+            s(CELL_W),
+            s(CELL_H),
+            s(CELL_GAP),
+            s(CELL_TITLE_H),
+        );
+        let n = list.len().max(1);
+        let cols = n.min(MAX_COLS);
+        let rows = n.div_ceil(cols);
+        let w = pad * 2 + cols as i32 * cw + cols.saturating_sub(1) as i32 * gap;
+        let h = pad * 2 + rows as i32 * ch + rows.saturating_sub(1) as i32 * gap;
+        let hinstance = GetModuleHandleW(None).ok()?;
+        register_group_class(hinstance.into());
+        let (x, y) = position(crate::bar_edge(), crate::bar_rect(), item, w, h);
+        let window = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            w!("OfficiumseraGroupPreview"),
+            w!(""),
+            WS_POPUP,
+            x,
+            y,
+            w,
+            h,
+            None,
+            None,
+            hinstance,
+            None,
+        )
+        .ok()?;
+        let mut cells = Vec::new();
+        let mut thumbs = Vec::new();
+        for (i, (hwnd, title)) in list.iter().enumerate() {
+            let col = (i % cols) as i32;
+            let row = (i / cols) as i32;
+            let left = pad + col * (cw + gap);
+            let top = pad + row * (ch + gap);
+            let rect = RECT {
+                left,
+                top,
+                right: left + cw,
+                bottom: top + ch,
+            };
+            cells.push(GroupCell {
+                hwnd: *hwnd,
+                title: title.clone(),
+                rect,
+            });
+            let src = HWND(*hwnd as *mut c_void);
+            let mut src_rc = RECT::default();
+            if !IsWindow(src).as_bool() || GetClientRect(src, &mut src_rc).is_err() {
+                continue;
+            }
+            let sw = src_rc.right - src_rc.left;
+            let sh = src_rc.bottom - src_rc.top;
+            if sw <= 0 || sh <= 0 {
+                continue;
+            }
+            // The picture sits above the title line, centred in its box and
+            // keeping the shape of the window.
+            let area = RECT {
+                left: rect.left + s(4),
+                top: rect.top + s(4),
+                right: rect.right - s(4),
+                bottom: rect.bottom - title_h,
+            };
+            let aw = (area.right - area.left).max(1);
+            let ah = (area.bottom - area.top).max(1);
+            let fit = (aw as f32 / sw as f32).min(ah as f32 / sh as f32);
+            let tw = ((sw as f32 * fit).round() as i32).clamp(1, aw);
+            let th = ((sh as f32 * fit).round() as i32).clamp(1, ah);
+            let tx = area.left + (aw - tw) / 2;
+            let ty = area.top + (ah - th) / 2;
+            let Ok(thumb) = DwmRegisterThumbnail(window, src) else {
+                continue;
+            };
+            let props = DWM_THUMBNAIL_PROPERTIES {
+                dwFlags: DWM_TNP_RECTDESTINATION
+                    | DWM_TNP_VISIBLE
+                    | DWM_TNP_OPACITY
+                    | DWM_TNP_SOURCECLIENTAREAONLY,
+                rcDestination: RECT {
+                    left: tx,
+                    top: ty,
+                    right: tx + tw,
+                    bottom: ty + th,
+                },
+                rcSource: RECT::default(),
+                opacity: 255,
+                fVisible: BOOL(1),
+                fSourceClientAreaOnly: BOOL(0),
+            };
+            if DwmUpdateThumbnailProperties(thumb, &props).is_ok() {
+                thumbs.push(thumb);
+            } else {
+                let _ = DwmUnregisterThumbnail(thumb);
+            }
+        }
+        let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
+        let _ = SetTimer(window, TIMER_GROUP_POLL, GROUP_POLL_MS, None);
+        Some(GroupPreview {
+            window,
+            cells,
+            thumbs,
+            anchor: item,
+            outside: Cell::new(0),
+            hover: Cell::new(None),
+        })
+    }
+}
+
+/// Register the group preview window class once.
+fn register_group_class(hinstance: windows::Win32::Foundation::HINSTANCE) {
+    GROUP_CLASS_READY.with(|ready| {
+        if ready.get() {
+            return;
+        }
+        let wc = unsafe {
+            WNDCLASSEXW {
+                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                lpfnWndProc: Some(group_proc),
+                hInstance: hinstance,
+                hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+                hbrBackground: CreateSolidBrush(COLORREF(0x0026_2320)),
+                lpszClassName: w!("OfficiumseraGroupPreview"),
+                ..Default::default()
+            }
+        };
+        let atom = unsafe { RegisterClassExW(&wc) };
+        if atom != 0 {
+            ready.set(true);
+        }
+    });
+}
+
+unsafe extern "system" fn group_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_PAINT => {
+            paint_group(hwnd);
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_TIMER if wparam.0 == TIMER_GROUP_POLL => {
+            if !group_keep() {
+                hide_group();
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let (x, y) = mouse_xy(lparam);
+            group_hover(x, y);
+            let mut track = TRACKMOUSEEVENT {
+                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            let _ = TrackMouseEvent(&mut track);
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            group_hover(-1, -1);
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = mouse_xy(lparam);
+            let target = GROUP.with(|g| {
+                g.borrow().as_ref().and_then(|p| {
+                    p.cells
+                        .iter()
+                        .find(|c| {
+                            x >= c.rect.left
+                                && x < c.rect.right
+                                && y >= c.rect.top
+                                && y < c.rect.bottom
+                        })
+                        .map(|c| c.hwnd)
+                })
+            });
+            if let Some(h) = target {
+                hide_group();
+                activate_thumb(h);
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_SETCURSOR => {
+            let _ = SetCursor(LoadCursorW(None, IDC_HAND).unwrap_or_default());
+            LRESULT(1)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn mouse_xy(lparam: LPARAM) -> (i32, i32) {
+    (
+        (lparam.0 & 0xFFFF) as i16 as i32,
+        ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
+    )
+}
+
+/// True while the pointer is on the preview or on its task button.
+fn group_keep() -> bool {
+    GROUP.with(|g| {
+        let g = g.borrow();
+        let Some(p) = g.as_ref() else {
+            return false;
+        };
+        let mut cursor = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut cursor);
+        }
+        let mut rc = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(p.window, &mut rc);
+        }
+        let in_window = cursor.x >= rc.left
+            && cursor.x < rc.right
+            && cursor.y >= rc.top
+            && cursor.y < rc.bottom;
+        let a = p.anchor;
+        let on_anchor = cursor.x >= a.x
+            && cursor.x < a.x + a.width
+            && cursor.y >= a.y
+            && cursor.y < a.y + a.height;
+        if in_window || on_anchor {
+            p.outside.set(0);
+            true
+        } else {
+            let n = p.outside.get().saturating_add(1);
+            p.outside.set(n);
+            n < GROUP_GRACE
+        }
+    })
+}
+
+/// Remember the cell under the pointer and redraw when it changed.
+fn group_hover(x: i32, y: i32) {
+    let (changed, hwnd) = GROUP.with(|g| {
+        let g = g.borrow();
+        let Some(p) = g.as_ref() else {
+            return (false, None);
+        };
+        let hit = p.cells.iter().position(|c| {
+            x >= c.rect.left && x < c.rect.right && y >= c.rect.top && y < c.rect.bottom
+        });
+        if p.hover.get() == hit {
+            (false, None)
+        } else {
+            p.hover.set(hit);
+            (true, Some(p.window))
+        }
+    });
+    if changed {
+        if let Some(hwnd) = hwnd {
+            unsafe {
+                let _ = InvalidateRect(hwnd, None, BOOL(0));
+            }
+        }
+    }
+}
+
+/// Bring the window of a clicked thumbnail to the front.
+fn activate_thumb(source: isize) {
+    unsafe {
+        let hwnd = HWND(source as *mut c_void);
+        if !IsWindow(hwnd).as_bool() {
+            return;
+        }
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(hwnd);
+    }
+}
+
+/// Draw the group preview: the background, the hovered cell, a frame and the
+/// title below each picture. The DWM thumbnails draw themselves.
+unsafe fn paint_group(hwnd: HWND) {
+    let mut ps = PAINTSTRUCT::default();
+    let hdc = BeginPaint(hwnd, &mut ps);
+    let (cells, hover, dpi) = GROUP.with(|g| {
+        let g = g.borrow();
+        match g.as_ref() {
+            Some(p) => (
+                p.cells
+                    .iter()
+                    .map(|c| (c.rect, c.title.clone()))
+                    .collect::<Vec<_>>(),
+                p.hover.get(),
+                GetDpiForWindow(p.window).max(96) as i32,
+            ),
+            None => (Vec::new(), None, 96),
+        }
+    });
+    let mut rc = RECT::default();
+    let _ = GetClientRect(hwnd, &mut rc);
+    let bg = CreateSolidBrush(COLORREF(0x0026_2320));
+    FillRect(hdc, &rc, bg);
+    let _ = DeleteObject(HGDIOBJ(bg.0));
+    if let Some(i) = hover {
+        if let Some((cell, _)) = cells.get(i) {
+            let hot = CreateSolidBrush(COLORREF(0x0042_3d38));
+            FillRect(hdc, cell, hot);
+            let _ = DeleteObject(HGDIOBJ(hot.0));
+        }
+    }
+    let font = CreateFontW(
+        -(12 * dpi / 96),
+        0,
+        0,
+        0,
+        400,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET.0.into(),
+        OUT_DEFAULT_PRECIS.0.into(),
+        CLIP_DEFAULT_PRECIS.0.into(),
+        ANTIALIASED_QUALITY.0.into(),
+        DEFAULT_PITCH.0.into(),
+        w!("Segoe UI"),
+    );
+    let old_font = SelectObject(hdc, font);
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, COLORREF(0x00e6_e4e0));
+    let pad = (8 * dpi / 96).max(1);
+    let title_h = (CELL_TITLE_H as f32 * dpi as f32 / 96.0).round() as i32;
+    for (cell, title) in &cells {
+        let mut text: Vec<u16> = title.encode_utf16().collect();
+        let mut tr = RECT {
+            left: cell.left + pad,
+            top: cell.bottom - title_h,
+            right: cell.right - pad,
+            bottom: cell.bottom,
+        };
+        DrawTextW(
+            hdc,
+            &mut text,
+            &mut tr,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+        );
+    }
+    SelectObject(hdc, old_font);
+    let _ = DeleteObject(HGDIOBJ(font.0));
+    let _ = EndPaint(hwnd, &ps);
 }
 
 /// Make a topmost window above the bar and put a DWM thumbnail of `source` in

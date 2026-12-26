@@ -52,6 +52,140 @@ enum Row {
     Folder(usize),
     /// An item of a folder: its folder, then its place in that folder.
     Item(usize, usize),
+    /// A launcher command row: an index into `actions`.
+    Action(usize),
+}
+
+/// What a launcher command row does.
+#[derive(Clone)]
+enum Action {
+    /// Put the calculator result on the clipboard.
+    Copy(String),
+    /// Open a web search in the browser.
+    Web { url: String },
+    /// Run a command line.
+    Run(String),
+    /// A hint row that does nothing when clicked.
+    Hint,
+}
+
+/// One row a launcher command shows: the heading above it, its text, and what
+/// a click does.
+#[derive(Clone)]
+struct ActionRow {
+    heading: &'static str,
+    title: String,
+    action: Action,
+}
+
+/// A command typed in the launcher search box.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Command {
+    /// `= sum`: a calculator sum.
+    Calc(String),
+    /// `g words`: a web search.
+    Web {
+        name: &'static str,
+        base: &'static str,
+        terms: String,
+    },
+    /// `> command`: a command line to run.
+    Run(String),
+}
+
+/// Web search prefixes: the prefix word, the site name and its search address.
+const WEB_PREFIXES: &[(&str, &str, &str)] = &[
+    ("g", "Google", "https://www.google.com/search?q="),
+    ("ddg", "DuckDuckGo", "https://duckduckgo.com/?q="),
+    ("bing", "Bing", "https://www.bing.com/search?q="),
+    (
+        "w",
+        "Wikipedia",
+        "https://en.wikipedia.org/w/index.php?search=",
+    ),
+    (
+        "yt",
+        "YouTube",
+        "https://www.youtube.com/results?search_query=",
+    ),
+];
+
+/// Read the search text as a command. None when it is a normal search.
+fn parse_command(text: &str) -> Option<Command> {
+    let text = text.trim();
+    if let Some(expr) = text.strip_prefix('=') {
+        return Some(Command::Calc(expr.trim().to_string()));
+    }
+    if let Some(command) = text.strip_prefix('>') {
+        return Some(Command::Run(command.trim().to_string()));
+    }
+    let mut parts = text.splitn(2, char::is_whitespace);
+    let head = parts.next()?;
+    let rest = parts.next().unwrap_or("").trim();
+    if rest.is_empty() {
+        return None;
+    }
+    let lower = head.to_ascii_lowercase();
+    for (prefix, name, base) in WEB_PREFIXES {
+        if lower == *prefix {
+            return Some(Command::Web {
+                name,
+                base,
+                terms: rest.to_string(),
+            });
+        }
+    }
+    None
+}
+
+/// The text of a web search in a form that fits in an address.
+fn percent_encode(text: &str) -> String {
+    let mut out = String::new();
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else if byte == b' ' {
+            out.push('+');
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// The row a command shows in the list.
+fn command_row(command: Command) -> ActionRow {
+    match command {
+        Command::Calc(expr) => match crate::calc::evaluate(&expr) {
+            Some(result) => ActionRow {
+                heading: "Calculator",
+                title: format!("= {result}"),
+                action: Action::Copy(result),
+            },
+            None => ActionRow {
+                heading: "Calculator",
+                title: "Type a sum, for example = 2+2".to_string(),
+                action: Action::Hint,
+            },
+        },
+        Command::Web { name, base, terms } => ActionRow {
+            heading: "Web search",
+            title: format!("Search {name} for \"{terms}\""),
+            action: Action::Web {
+                url: format!("{base}{}", percent_encode(&terms)),
+            },
+        },
+        Command::Run(command) if command.is_empty() => ActionRow {
+            heading: "Run",
+            title: "Type a command, for example > notepad".to_string(),
+            action: Action::Hint,
+        },
+        Command::Run(command) => ActionRow {
+            heading: "Run",
+            title: format!("Run: {command}"),
+            action: Action::Run(command),
+        },
+    }
 }
 
 /// One tile of the shortcuts section: a folder or a Windows place.
@@ -93,6 +227,7 @@ fn initial(name: &str) -> char {
 fn icon_path(state: &State, row: &Row) -> Option<PathBuf> {
     match row {
         Row::Letter(_) => None,
+        Row::Action(_) => None,
         Row::App(i) => state.shown.get(*i).map(|a| a.path.clone()),
         Row::Folder(f) => state.folders.get(*f).map(|f| f.path.clone()),
         Row::Item(f, i) => state
@@ -149,6 +284,8 @@ struct State {
     letter_rows: Vec<i32>,
     /// Results of the Windows search for settings, files and folders.
     hits: Vec<crate::search::Hit>,
+    /// The rows of a launcher command: calculator, web search or run.
+    actions: Vec<ActionRow>,
     /// Goes up with every search, so an old answer is dropped.
     search_seq: u64,
     icons: HashMap<(PathBuf, i32), Image>,
@@ -710,8 +847,10 @@ fn settings_exe() -> PathBuf {
 /// their items. A search shows one flat list of the apps that match.
 fn filter_apps(state: &Rc<RefCell<State>>) {
     let mut st = state.borrow_mut();
-    let query = st.query.trim().to_lowercase();
+    let raw = st.query.trim().to_string();
+    let query = raw.to_lowercase();
     let mut rows: Vec<Row> = Vec::new();
+    st.actions.clear();
 
     if query.is_empty() {
         let apps = st.apps.clone();
@@ -745,6 +884,14 @@ fn filter_apps(state: &Rc<RefCell<State>>) {
                 }
             }
         }
+    } else if let Some(command) = parse_command(&raw) {
+        // A launcher command (= sum, g words, > command) shows its own row,
+        // not the apps or the Windows search results.
+        st.shown.clear();
+        let row = command_row(command);
+        rows.push(Row::Letter(row.heading.to_string()));
+        st.actions.push(row);
+        rows.push(Row::Action(0));
     } else {
         let mut found: Vec<App> = st
             .apps
@@ -827,6 +974,17 @@ fn filter_apps(state: &Rc<RefCell<State>>) {
                 expanded: false,
                 indented: false,
             },
+            Row::Action(i) => {
+                let title = st.actions[*i].title.clone();
+                AppItem {
+                    title: title.into(),
+                    icon: Image::default(),
+                    header: false,
+                    folder: false,
+                    expanded: false,
+                    indented: false,
+                }
+            }
             Row::App(i) => {
                 let (title, path) = {
                     let app = &st.shown[*i];
@@ -1174,11 +1332,23 @@ fn wire_popup(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
     let weak = panel.clone();
     crate::popup::with_ui(|popup| {
         popup.on_launch_app(move |row| {
-            if let Some(app) = app_at(&local, row) {
-                remember_launch(&app.path);
-                apps::launch(&app.path);
+            launch_row(&local, &weak, row);
+        });
+    });
+
+    // Enter in the search box uses the top row of the list: a program, a
+    // launcher command (web search, Run, calculator) or a folder.
+    let local = state.clone();
+    let weak = panel.clone();
+    crate::popup::with_ui(|popup| {
+        popup.on_enter_pressed(move || {
+            let row = {
+                let st = local.borrow();
+                st.rows.iter().position(launchable_row).map(|i| i as i32)
+            };
+            if let Some(row) = row {
+                launch_row(&local, &weak, row);
             }
-            finish(&weak);
         });
     });
 
@@ -1294,14 +1464,22 @@ fn wire_popup(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
     let local = state.clone();
     crate::popup::with_ui(|popup| {
         popup.on_search_changed(move |text| {
+            let command = parse_command(text.as_str()).is_some();
             let seq = {
                 let mut st = local.borrow_mut();
                 st.query = text.to_string();
-                st.hits.clear();
+                if !command {
+                    st.hits.clear();
+                }
                 st.search_seq = st.search_seq.wrapping_add(1);
                 st.search_seq
             };
-            crate::search::submit(seq, text.to_string());
+            // A launcher command shows its own row, so the Windows search is
+            // not asked. The newer sequence number drops an answer already on
+            // its way.
+            if !command {
+                crate::search::submit(seq, text.to_string());
+            }
             update_list(&local);
             crate::popup::reset_app_scroll();
             crate::host::request_pump();
@@ -1381,6 +1559,47 @@ fn show_context(state: &Rc<RefCell<State>>, app: &App) {
         crate::menu::Target::app(app.title.clone(), app.path.clone()),
         &cfg,
     );
+}
+
+/// True for a row that Enter in the search box can use.
+fn launchable_row(row: &Row) -> bool {
+    matches!(
+        row,
+        Row::Action(_) | Row::App(_) | Row::Item(_, _) | Row::Folder(_)
+    )
+}
+
+/// Run one row of the list: a launcher command, an app, a folder or a folder
+/// item. A hint row stays open.
+fn launch_row(state: &Rc<RefCell<State>>, panel: &slint::Weak<PanelWindow>, row: i32) {
+    let (action, folder) = {
+        let st = state.borrow();
+        match st.rows.get(row.max(0) as usize) {
+            Some(Row::Action(i)) => (st.actions.get(*i).map(|a| a.action.clone()), None),
+            Some(Row::Folder(fi)) => (None, st.folders.get(*fi).map(|f| f.path.clone())),
+            _ => (None, None),
+        }
+    };
+    if let Some(action) = action {
+        match action {
+            Action::Copy(text) => crate::modules::clipboard::copy_text(&text),
+            Action::Web { url } => apps::open_url(&url),
+            Action::Run(command) => apps::run_command(&command),
+            Action::Hint => return,
+        }
+        finish(panel);
+        return;
+    }
+    if let Some(path) = folder {
+        apps::launch(&path);
+        finish(panel);
+        return;
+    }
+    if let Some(app) = app_at(state, row) {
+        remember_launch(&app.path);
+        apps::launch(&app.path);
+    }
+    finish(panel);
 }
 
 /// Close the list after launching an app.
@@ -1876,5 +2095,65 @@ mod tests {
         };
         let words: Vec<&str> = cfg.shortcut_defs().iter().map(|d| d.word).collect();
         assert_eq!(words, vec!["run", "pictures"]);
+    }
+
+    #[test]
+    fn launcher_commands_are_read_and_other_text_is_a_search() {
+        assert_eq!(parse_command("= 2+2"), Some(Command::Calc("2+2".into())));
+        assert_eq!(parse_command("=2*3"), Some(Command::Calc("2*3".into())));
+        assert_eq!(
+            parse_command("> notepad"),
+            Some(Command::Run("notepad".into()))
+        );
+        assert_eq!(
+            parse_command("g weather today"),
+            Some(Command::Web {
+                name: "Google",
+                base: "https://www.google.com/search?q=",
+                terms: "weather today".into(),
+            })
+        );
+        assert_eq!(
+            parse_command("DDG rust"),
+            Some(Command::Web {
+                name: "DuckDuckGo",
+                base: "https://duckduckgo.com/?q=",
+                terms: "rust".into(),
+            })
+        );
+        assert_eq!(parse_command("notepad"), None);
+        assert_eq!(parse_command("g"), None);
+        assert_eq!(parse_command("google docs"), None);
+    }
+
+    #[test]
+    fn command_rows_show_a_result_a_web_search_or_a_run_line() {
+        let row = command_row(Command::Calc("2+2".into()));
+        assert_eq!(row.heading, "Calculator");
+        assert_eq!(row.title, "= 4");
+        assert!(matches!(row.action, Action::Copy(ref value) if value == "4"));
+        let row = command_row(Command::Calc("2+".into()));
+        assert!(matches!(row.action, Action::Hint));
+        let row = command_row(Command::Web {
+            name: "Google",
+            base: "https://www.google.com/search?q=",
+            terms: "rust lang".into(),
+        });
+        assert_eq!(row.title, "Search Google for \"rust lang\"");
+        assert!(
+            matches!(row.action, Action::Web { ref url } if url == "https://www.google.com/search?q=rust+lang")
+        );
+        let row = command_row(Command::Run(
+            "> notepad".trim_start_matches('>').trim().into(),
+        ));
+        assert_eq!(row.title, "Run: notepad");
+        assert!(matches!(row.action, Action::Run(ref cmd) if cmd == "notepad"));
+    }
+
+    #[test]
+    fn web_text_fits_in_an_address() {
+        assert_eq!(percent_encode("a b"), "a+b");
+        assert_eq!(percent_encode("c++ & co"), "c%2B%2B+%26+co");
+        assert_eq!(percent_encode("simple-1_2.3~x"), "simple-1_2.3~x");
     }
 }

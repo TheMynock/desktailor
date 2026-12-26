@@ -175,7 +175,7 @@ fn check_alarms(fired: &Rc<RefCell<Vec<String>>>) {
             crate::popup::refresh_calendar_alarms();
         }
         let label = alarm.label;
-        crate::popup::notice("Desktailor alarm", &format!("Alarm: {label}"));
+        crate::popup::alert_ring("Desktailor alarm", &format!("Alarm: {label}"), Some(label));
     }
 }
 

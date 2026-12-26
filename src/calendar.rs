@@ -346,6 +346,39 @@ pub fn save_alarms(list: &[Alarm]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The time `minutes` after `hour:minute`, as "HH:MM", wrapping at midnight.
+pub fn later_time(hour: u32, minute: u32, minutes: u32) -> String {
+    let total = (hour * 60 + minute + minutes) % (24 * 60);
+    format!("{:02}:{:02}", total / 60, total % 60)
+}
+
+/// Add a one-time snoozed alarm `minutes` from now for an alarm label. A
+/// snoozed alarm that is already waiting for the same alarm is replaced.
+pub fn snooze_alarm(label: &str, minutes: i32) {
+    let minutes = minutes.clamp(1, 60) as u32;
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    let time = later_time(t.wHour as u32, t.wMinute as u32, minutes);
+    let base = label
+        .strip_suffix(" (snoozed)")
+        .unwrap_or(label)
+        .trim()
+        .to_string();
+    if base.is_empty() {
+        return;
+    }
+    let snoozed = format!("{base} (snoozed)");
+    let mut list = load_alarms();
+    list.retain(|a| a.daily || a.label != snoozed);
+    list.push(Alarm {
+        time,
+        label: snoozed,
+        daily: false,
+    });
+    if let Err(e) = save_alarms(&list) {
+        crate::warn!("calendar: could not save the snoozed alarm: {e}");
+    }
+}
+
 /// Remove one one-time alarm after it rings.
 pub fn remove_one_time_alarm(time: &str, label: &str) {
     let mut list = load_alarms();

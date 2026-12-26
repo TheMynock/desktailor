@@ -30,6 +30,7 @@ struct Store {
     /// Minutes between two reads, from the config. Every bar agrees.
     every: u64,
     city: String,
+    auto_location: bool,
     metric: bool,
     provider: WeatherProvider,
     alerts: bool,
@@ -45,6 +46,7 @@ static STORE: Mutex<Store> = Mutex::new(Store {
     asked: None,
     every: 30,
     city: String::new(),
+    auto_location: false,
     metric: false,
     provider: WeatherProvider::Auto,
     alerts: true,
@@ -58,11 +60,22 @@ fn store() -> MutexGuard<'static, Store> {
 /// Tell the store where the weather comes from and how often to read it. A new
 /// place, new units, a new provider or a new alert option asks for a read at
 /// once.
-pub fn set_source(city: &str, metric: bool, every: u64, provider: WeatherProvider, alerts: bool) {
+pub fn set_source(
+    city: &str,
+    auto_location: bool,
+    metric: bool,
+    every: u64,
+    provider: WeatherProvider,
+    alerts: bool,
+) {
     let mut s = store();
-    let changed =
-        s.city != city || s.metric != metric || s.provider != provider || s.alerts != alerts;
+    let changed = s.city != city
+        || s.auto_location != auto_location
+        || s.metric != metric
+        || s.provider != provider
+        || s.alerts != alerts;
     s.city = city.to_string();
+    s.auto_location = auto_location;
     s.metric = metric;
     s.every = every.max(1);
     s.provider = provider;
@@ -99,17 +112,23 @@ pub fn show_alert() {
 /// Read the weather now, on a thread of its own. A read that is already on its
 /// way answers for this request too.
 pub fn request_refresh() {
-    let (city, metric, provider, alerts) = {
+    let (city, auto_location, metric, provider, alerts) = {
         let mut s = store();
         if s.busy {
             return;
         }
         s.busy = true;
         s.asked = Some(Instant::now());
-        (s.city.clone(), s.metric, s.provider, s.alerts)
+        (
+            s.city.clone(),
+            s.auto_location,
+            s.metric,
+            s.provider,
+            s.alerts,
+        )
     };
     std::thread::spawn(move || {
-        let answer = weather::fetch(&city, metric, provider, alerts);
+        let answer = weather::fetch(&city, auto_location, metric, provider, alerts);
         let mut s = store();
         s.busy = false;
         match answer {
@@ -209,6 +228,7 @@ impl Module for WeatherModule {
     fn configure(&mut self, cfg: &BarCfg) {
         set_source(
             &cfg.weather.city,
+            cfg.weather.auto_location,
             cfg.weather.units.is_metric(),
             cfg.weather.refresh.max(1) as u64,
             cfg.weather.provider,
@@ -306,7 +326,7 @@ impl Module for WeatherModule {
             let s = store();
             match &s.report {
                 Some(r) => {
-                    let city = if s.city.trim().is_empty() {
+                    let city = if s.city.trim().is_empty() || s.auto_location {
                         r.place.clone()
                     } else {
                         s.city.clone()

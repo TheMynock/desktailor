@@ -30,6 +30,14 @@ jobs:
           Copy-Item target/release/officiumsera_hook.dll package/
           Compress-Archive -Path package/desktailor.exe, package/officiumsera_hook.dll -DestinationPath "desktailor-${{ github.ref_name }}-windows-x64.zip"
 
+      - name: Make the SHA-256 checksum
+        shell: pwsh
+        run: |
+          # The app checks this file before it installs an update.
+          $zip = "desktailor-${{ github.ref_name }}-windows-x64.zip"
+          $hash = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLower()
+          Set-Content -Path "$zip.sha256" -Value $hash -Encoding ascii -NoNewline
+
       - name: Create the GitHub release
         shell: pwsh
         env:
@@ -50,7 +58,7 @@ jobs:
             }
             $body = "$body`n`n**Full change log:** $link"
             Set-Content -Path "release-body.md" -Value $body -Encoding utf8
-            gh release create $tag $zip --title "Desktailor $tag" --notes-file release-body.md
+            gh release create $tag $zip "$zip.sha256" --title "Desktailor $tag" --notes-file release-body.md
           } else {
-            gh release create $tag $zip --title "Desktailor $tag" --generate-notes
+            gh release create $tag $zip "$zip.sha256" --title "Desktailor $tag" --generate-notes
           }

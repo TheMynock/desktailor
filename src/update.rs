@@ -20,6 +20,8 @@ pub struct Release {
     pub version: String,
     pub asset: String,
     pub url: String,
+    /// The `.sha256` file of the program file, when the release has one.
+    pub sha_url: String,
 }
 
 struct State {
@@ -107,6 +109,7 @@ fn parse_release(json: &str) -> Result<Release, String> {
     let version = tag.trim_start_matches(['v', 'V']).to_string();
     let mut asset = String::new();
     let mut url = String::new();
+    let mut sha_url = String::new();
     if let Some(list) = value.get("assets").and_then(|v| v.as_array()) {
         let is_exe = |a: &&serde_json::Value| {
             a.get("name")
@@ -135,11 +138,28 @@ fn parse_release(json: &str) -> Result<Release, String> {
                 .unwrap_or("")
                 .to_string();
         }
+        if !asset.is_empty() {
+            // The checksum release asset is named after the program file, with
+            // `.sha256` after it.
+            let want = format!("{}.sha256", asset.to_ascii_lowercase());
+            if let Some(a) = list.iter().find(|a| {
+                a.get("name")
+                    .and_then(|n| n.as_str())
+                    .is_some_and(|n| n.to_ascii_lowercase() == want)
+            }) {
+                sha_url = a
+                    .get("browser_download_url")
+                    .and_then(|u| u.as_str())
+                    .unwrap_or("")
+                    .to_string();
+            }
+        }
     }
     Ok(Release {
         version,
         asset,
         url,
+        sha_url,
     })
 }
 
@@ -294,6 +314,7 @@ fn prepare() -> Result<(), String> {
         &file_arg,
         &release.url,
     ])?;
+    verify_checksum(&file, &release.sha_url)?;
     let new_exe = if name.to_ascii_lowercase().ends_with(".zip") {
         let unpacked = dir.join("unpacked");
         std::fs::create_dir_all(&unpacked).map_err(|e| e.to_string())?;
@@ -323,8 +344,73 @@ fn prepare() -> Result<(), String> {
     Ok(())
 }
 
+/// Check the downloaded file against the release's `.sha256` file. A file that
+/// does not match is removed and the update stops. A release without a
+/// checksum file is not verified; a warning says so in the log.
+fn verify_checksum(file: &Path, sha_url: &str) -> Result<(), String> {
+    if sha_url.trim().is_empty() {
+        crate::warn!("update: the release has no checksum file; the download was not verified");
+        return Ok(());
+    }
+    let out = curl(&[
+        "-sS",
+        "-f",
+        "-L",
+        "--max-time",
+        "30",
+        "-H",
+        "User-Agent: Desktailor",
+        sha_url,
+    ])?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let expected = parse_checksum(&text).ok_or("the checksum file has no SHA-256 hash")?;
+    let actual = file_sha256(file)?;
+    if !sha_matches(&expected, &actual) {
+        let _ = std::fs::remove_file(file);
+        return Err("the downloaded update does not match its checksum; it was removed".into());
+    }
+    Ok(())
+}
+
+/// The SHA-256 hash in a checksum file: the first word of 64 hex digits, as
+/// PowerShell `Get-FileHash` and `sha256sum` write it.
+fn parse_checksum(text: &str) -> Option<String> {
+    text.split_whitespace()
+        .map(|word| word.trim_start_matches('*'))
+        .find(|word| word.len() == 64 && word.chars().all(|c| c.is_ascii_hexdigit()))
+        .map(|word| word.to_ascii_lowercase())
+}
+
+fn sha_matches(expected: &str, actual: &str) -> bool {
+    expected.trim().eq_ignore_ascii_case(actual.trim())
+}
+
+/// The SHA-256 hash of a file, from certutil.exe, which Windows ships.
+fn file_sha256(file: &Path) -> Result<String, String> {
+    use std::os::windows::process::CommandExt;
+    let out = Command::new("certutil.exe")
+        .args(["-hashfile", &file.to_string_lossy(), "SHA256"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("could not run certutil.exe: {e}"))?;
+    if !out.status.success() {
+        return Err("could not hash the downloaded update".into());
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    // certutil prints the hash on its own line, between two header lines.
+    for line in text.lines() {
+        let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+        if compact.len() == 64 && compact.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Ok(compact.to_ascii_lowercase());
+        }
+    }
+    Err("certutil gave no hash".into())
+}
+
 /// Start the helper that copies the downloaded files in place after this
-/// program exits, then starts the new version.
+/// program exits, then starts the new version. The old program file is kept
+/// as `.bak` and put back if the copy fails or its size is wrong.
 fn apply() -> Result<(), String> {
     let prepared = PREPARED
         .lock()
@@ -358,9 +444,19 @@ fn apply() -> Result<(), String> {
          \x20 timeout /t 1 /nobreak >nul\r\n\
          )\r\n\
          :copy\r\n\
+         copy /Y \"%DST%\" \"%DST%.bak\" >nul 2>nul\r\n\
          copy /Y \"%SRC%\" \"%DST%\" >nul\r\n\
+         if errorlevel 1 goto rollback\r\n\
+         for %%A in (\"%SRC%\") do set \"SRCSIZE=%%~zA\"\r\n\
+         for %%A in (\"%DST%\") do set \"DSTSIZE=%%~zA\"\r\n\
+         if not \"%SRCSIZE%\"==\"%DSTSIZE%\" goto rollback\r\n\
          if defined DLLSRC copy /Y \"%DLLSRC%\" \"%DLLDST%\" >nul\r\n\
          start \"\" \"%DST%\"\r\n\
+         goto done\r\n\
+         :rollback\r\n\
+         if exist \"%DST%.bak\" copy /Y \"%DST%.bak\" \"%DST%\" >nul\r\n\
+         start \"\" \"%DST%\"\r\n\
+         :done\r\n\
          del \"%~f0\"\r\n",
         src = prepared.exe.display(),
         dst = exe.display(),
@@ -430,6 +526,7 @@ mod tests {
             "assets": [
                 {"name": "notes.txt", "browser_download_url": "https://example.com/notes.txt"},
                 {"name": "desktailor.exe", "browser_download_url": "https://example.com/desktailor.exe"},
+                {"name": "Desktailor.exe.sha256", "browser_download_url": "https://example.com/Desktailor.exe.sha256"},
                 {"name": "desktailor.zip", "browser_download_url": "https://example.com/desktailor.zip"}
             ]
         }"#;
@@ -437,6 +534,22 @@ mod tests {
         assert_eq!(release.version, "0.5.0");
         assert_eq!(release.asset, "desktailor.exe");
         assert_eq!(release.url, "https://example.com/desktailor.exe");
+        assert_eq!(release.sha_url, "https://example.com/Desktailor.exe.sha256");
         assert!(parse_release("{\"tag_name\": \"\"}").is_err());
+    }
+
+    #[test]
+    fn a_checksum_file_gives_its_hash() {
+        let hash = "a".repeat(64);
+        // The PowerShell format: the hash alone on its line.
+        assert_eq!(parse_checksum(&format!("{hash}\n")), Some(hash.clone()));
+        // The sha256sum format: the hash, spaces, then the file name.
+        assert_eq!(
+            parse_checksum(&format!("{}  desktailor.zip\n", hash.to_ascii_uppercase())),
+            Some(hash.clone())
+        );
+        assert_eq!(parse_checksum("no hash here"), None);
+        assert!(sha_matches(&hash, &hash.to_ascii_uppercase()));
+        assert!(!sha_matches(&hash, &"b".repeat(64)));
     }
 }

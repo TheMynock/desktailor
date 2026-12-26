@@ -1242,7 +1242,7 @@ impl Host {
     }
 
     pub fn pointer_exited(&self) {
-        crate::tooltip::hide();
+        crate::tooltip::pointer_left_bar();
         set_cursor_kind(0);
         // A drag that leaves the bar ends here, and keeps the place it reached.
         if let Ok(mut mods) = self.modules.try_borrow_mut() {
