@@ -2414,7 +2414,7 @@ fn push_values() {
     // The module options that the config file holds now.
     g.set_launcher_rows(cfg.launcher.max_rows);
     g.set_launcher_label(cfg.launcher.label.clone().into());
-    g.set_launcher_icon(cfg.launcher.icon.code());
+    g.set_launcher_icon(cfg.launcher.icon.choice());
     g.set_launcher_raised(if cfg.launcher.raised { 1 } else { 0 });
     g.set_launcher_orb(if cfg.launcher.orb { 1 } else { 0 });
     g.set_launcher_outline(cfg.launcher.outline);
@@ -5654,15 +5654,9 @@ fn choose_option(key: &str, value: i32) {
         return;
     }
     if key == "launcher.icon" {
-        let word = match value {
-            1 => "\"flag\"",
-            2 => "\"apple\"",
-            3 => "\"apple_black\"",
-            4 => "\"search\"",
-            5 => "\"blue\"",
-            _ => "\"grid\"",
-        };
-        write_option("launcher", "icon", word);
+        let icon = crate::config::LauncherIcon::from_choice(value);
+        let word = format!("\"{}\"", icon.word());
+        write_option("launcher", "icon", &word);
         return;
     }
     if key == "launcher.orb" {

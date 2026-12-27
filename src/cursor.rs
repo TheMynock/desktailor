@@ -489,7 +489,7 @@ fn write_builtin_set(set: &CursorStyle) -> Option<Vec<String>> {
     Some(paths)
 }
 
-const CURSOR_VERSION: &str = "officiumsera-cursors-v1";
+const CURSOR_VERSION: &str = "officiumsera-cursors-v2";
 
 /// The pointers shown in one preview strip: arrow, busy, wait, move left and
 /// right, and the link hand.
@@ -1107,7 +1107,7 @@ fn role_mask(index: usize, set: &CursorStyle) -> Vec<(Mask, i32, i32)> {
         }
         "IBeam" => {
             let mut m = Mask::new();
-            m.line(16, 8, 16, 23, 2);
+            m.line(15, 8, 15, 23, 2);
             m.rect(11, 6, 20, 7);
             m.rect(11, 24, 20, 25);
             m.rect(11, 8, 12, 11);
@@ -1178,14 +1178,20 @@ fn role_mask(index: usize, set: &CursorStyle) -> Vec<(Mask, i32, i32)> {
         }
         "Hand" => {
             let mut m = Mask::new();
-            m.rect(13, 4, 15, 17);
-            m.rect(8, 14, 10, 21);
-            m.rect(9, 16, 21, 25);
-            m.rect(17, 13, 19, 19);
-            m.rect(20, 16, 21, 21);
-            m.disc(10, 17, 2);
-            m.disc(20, 25, 2);
-            out.push((m, 14, 4));
+            // Index finger, clearly taller than the folded fingers.
+            m.rect(12, 4, 13, 4);
+            m.rect(11, 5, 14, 17);
+            // The folded fingers, each a step lower than the one before.
+            m.rect(16, 9, 18, 17);
+            m.rect(20, 11, 22, 17);
+            m.rect(23, 13, 23, 18);
+            // The palm, with rounded bottom corners.
+            m.rect(10, 16, 23, 23);
+            m.rect(11, 24, 22, 24);
+            m.rect(13, 25, 20, 25);
+            // The thumb, out to the left.
+            m.line(9, 21, 5, 15, 3);
+            out.push((m, 13, 4));
         }
         _ => out.push((arrow_mask(set.slim_arrow), 1, 1)),
     }

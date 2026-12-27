@@ -8,6 +8,11 @@ accent = "#3A7EA6"
 enabled = true
 skin = "kde1"
 
+# The launcher button keeps its own colors, so a button color from the last
+# layout does not stay here.
+[icons]
+style = "color"
+
 [[bar]]
 
 [bar.panel]
@@ -53,7 +58,7 @@ size = 36
 
 [bar.launcher]
 label = "K"
-icon = "grid"
+icon = "gear"
 raised = true
 # The launcher panel: Classic Start layout.
 show_search = false

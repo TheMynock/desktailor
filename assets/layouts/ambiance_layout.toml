@@ -7,6 +7,11 @@ accent = "#E95420"
 enabled = true
 skin = "ambiance"
 
+# The launcher button keeps its own colors, so a button color from the last
+# layout does not stay here.
+[icons]
+style = "color"
+
 [[bar]]
 
 [bar.panel]

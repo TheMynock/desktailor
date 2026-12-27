@@ -226,6 +226,11 @@ surface = "solid"
 tab = "none"                   # "none" | "left" | "right"
 corner_radius = 0              # round the window corners, 0 ... 24 pixels
 
+# The launcher button keeps its own colors, so a button color from the last
+# layout does not stay here.
+[icons]
+style = "color"
+
 [[bar]]
 
 [bar.panel]

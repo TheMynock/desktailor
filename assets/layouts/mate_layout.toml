@@ -9,6 +9,11 @@ accent = "#4CAF50"
 enabled = true
 skin = "gnome"
 
+# The launcher button keeps its own colors, so a button color from the last
+# layout does not stay here.
+[icons]
+style = "color"
+
 [[bar]]
 
 [bar.panel]
@@ -53,7 +58,7 @@ size = 30
 
 [bar.launcher]
 label = "Applications"
-icon = "grid"
+icon = "leaf"
 # The launcher panel: Classic Start layout.
 show_search = false
 show_user = false

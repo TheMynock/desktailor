@@ -799,13 +799,62 @@ component LauncherModule inherits Rectangle {
     in property <bool> vertical;
     // A word beside the icon, from `[bar.launcher] label`. Empty for none.
     in property <string> label: "";
-    // 0 = nine dots, 1 = a flag of four panes.
+    // 0 = nine dots, 1 = flag, 2 = apple, 3 = black apple (old configs),
+    // 4 = search, 5 = blue flag (old configs), 6 = 2x2 squares, 7 = 2x2
+    // circles, 8 = ball, 9 = feather, 10 = cube, 11 = gear, 12 = window,
+    // 13 = ring, 14 = rocket, 15 = footprint, 16 = leaf, 17 = folder,
+    // 18 = star, 19 = power.
     in property <int> icon: 0;
-    // An icon style applies to the button: the shape uses `glyph`, and any
-    // outline uses `glyph-edge`.
-    in property <bool> mono: false;
+    // The icon style on the button: 0 = the icon's own colors, 1 = one
+    // color, 2 = two colors.
+    in property <int> look: 0;
     in property <color> glyph: #ffffff;
     in property <color> glyph-edge: #404040;
+    // The four panes of the flag. Color keeps each pane's own color, single
+    // color draws them all in `glyph`, and two color draws the first and
+    // fourth pane in `glyph` and the other two in `glyph-edge`.
+    property <bool> duo: root.look == 2;
+    property <color> flag-a: root.look == 0 ? #d0453c : root.glyph;
+    property <color> flag-b: root.look == 0 ? #3f9a4a : (root.duo ? root.glyph-edge : root.glyph);
+    property <color> flag-c: root.look == 0 ? #3b6ed0 : (root.duo ? root.glyph-edge : root.glyph);
+    property <color> flag-d: root.look == 0 ? #e0b32c : root.glyph;
+    // The four panes of the old blue flag icon.
+    property <color> blue-a: root.look == 0 ? #2b7cd3 : root.glyph;
+    property <color> blue-b: root.look == 0 ? #2b7cd3 : (root.duo ? root.glyph-edge : root.glyph);
+    // The two colors of the 2x2 icons: Color takes the bar's text and accent
+    // colors, single color draws all four shapes in `glyph`, and two color
+    // uses `glyph` and `glyph-edge`.
+    property <color> pair-a: root.look == 0 ? PanelTheme.text : root.glyph;
+    property <color> pair-b: root.look == 0 ? PanelTheme.accent : (root.duo ? root.glyph-edge : root.glyph);
+    // The colors of the other icons with parts. Color uses the icon's own
+    // colors (or the bar's text and accent colors), single color shades the
+    // details with `glyph-edge`, and two color uses `glyph` and `glyph-edge`.
+    property <color> ball-a: root.look == 0 ? #e03a3e : root.glyph;
+    property <color> ball-b: root.look == 0 ? #f5efe0 : (root.duo ? root.glyph-edge : root.glyph);
+    property <color> feather-a: root.look == 0 ? #3b8fd9 : root.glyph;
+    property <color> feather-b: root.look == 0 ? #eaf3ff : root.glyph-edge;
+    property <color> cube-top: root.look == 0 ? PanelTheme.text : root.glyph;
+    property <color> cube-left: root.look == 0 ? PanelTheme.text.transparentize(0.25) : root.glyph;
+    property <color> cube-right: root.look == 0 ? PanelTheme.text.transparentize(0.5) : root.glyph-edge;
+    property <color> gear-a: root.look == 0 ? PanelTheme.text : root.glyph;
+    property <color> gear-b: root.look == 0 ? PanelTheme.accent : root.glyph-edge;
+    property <color> window-a: root.look == 0 ? PanelTheme.text : root.glyph;
+    property <color> window-b: root.look == 0 ? PanelTheme.accent : root.glyph-edge;
+    property <color> ring-a: root.look == 0 ? #2b7cd3 : root.glyph;
+    property <color> ring-b: root.look == 0 ? #17457a : root.glyph-edge;
+    // The rocket's fins, window and flame, and the footprint's toes, are a
+    // bright color of their own in Color, so they show on a dark bar too.
+    property <color> rocket-a: root.look == 0 ? PanelTheme.text : root.glyph;
+    property <color> rocket-b: root.look == 0 ? #ff9f43 : root.glyph-edge;
+    property <color> foot-a: root.look == 0 ? PanelTheme.text : root.glyph;
+    property <color> foot-b: root.look == 0 ? #7fb8f0 : root.glyph-edge;
+    property <color> leaf-a: root.look == 0 ? #3f9a4a : root.glyph;
+    property <color> leaf-b: root.look == 0 ? #2a6e33 : root.glyph-edge;
+    property <color> folder-a: root.look == 0 ? #e6b33f : root.glyph;
+    property <color> folder-b: root.look == 0 ? #c98a12 : root.glyph-edge;
+    property <color> star-a: root.look == 0 ? #f5c542 : root.glyph;
+    property <color> star-b: root.look == 0 ? #b8860b : root.glyph-edge;
+    property <color> power-a: root.look == 0 ? PanelTheme.text : root.glyph;
     // A raised button behind the icon and the word.
     in property <bool> raised: false;
     in property <color> bar-background: #252a30;
@@ -876,7 +925,7 @@ component LauncherModule inherits Rectangle {
                 width: 6px;
                 height: 6px;
                 border-radius: 2px;
-                background: root.mono ? root.glyph-edge : PanelTheme.outline;
+                background: root.look == 0 ? PanelTheme.outline : root.glyph-edge;
             }
             for dot in 9 : Rectangle {
                 x: Math.mod(dot, 3) * 6px + 1px;
@@ -884,7 +933,7 @@ component LauncherModule inherits Rectangle {
                 width: 4px;
                 height: 4px;
                 border-radius: 1px;
-                background: root.mono ? root.glyph : #ffffff;
+                background: root.look == 0 ? #ffffff : root.glyph;
             }
         }
 
@@ -909,27 +958,44 @@ component LauncherModule inherits Rectangle {
             width: root.orb ? 18px : 22px;
             height: root.orb ? 16px : 20px;
 
-            if root.icon == 1 : Rectangle { x: 0px; y: 3px; width: 10px; height: 8px; border-radius: 1px; background: root.mono ? root.glyph : #d0453c; }
-            if root.icon == 1 : Rectangle { x: 12px; y: 0px; width: 10px; height: 8px; border-radius: 1px; background: root.mono ? root.glyph : #3f9a4a; }
-            if root.icon == 1 : Rectangle { x: 0px; y: 13px; width: 10px; height: 8px; border-radius: 1px; background: root.mono ? root.glyph : #3b6ed0; }
-            if root.icon == 1 : Rectangle { x: 12px; y: 10px; width: 10px; height: 8px; border-radius: 1px; background: root.mono ? root.glyph : #e0b32c; }
-            if root.icon == 5 : Rectangle { x: 0px; y: 2px; width: 8px; height: 6px; background: root.mono ? root.glyph : #2b7cd3; }
-            if root.icon == 5 : Rectangle { x: 9px; y: 0px; width: 8px; height: 6px; background: root.mono ? root.glyph : #2b7cd3; }
-            if root.icon == 5 : Rectangle { x: 0px; y: 9px; width: 8px; height: 6px; background: root.mono ? root.glyph : #2b7cd3; }
-            if root.icon == 5 : Rectangle { x: 9px; y: 7px; width: 8px; height: 6px; background: root.mono ? root.glyph : #2b7cd3; }
+            if root.icon == 1 : Rectangle { x: 0px; y: 3px; width: 10px; height: 8px; border-radius: 1px; background: root.flag-a; }
+            if root.icon == 1 : Rectangle { x: 12px; y: 0px; width: 10px; height: 8px; border-radius: 1px; background: root.flag-b; }
+            if root.icon == 1 : Rectangle { x: 0px; y: 13px; width: 10px; height: 8px; border-radius: 1px; background: root.flag-c; }
+            if root.icon == 1 : Rectangle { x: 12px; y: 10px; width: 10px; height: 8px; border-radius: 1px; background: root.flag-d; }
+            if root.icon == 5 : Rectangle { x: 0px; y: 2px; width: 8px; height: 6px; background: root.blue-a; }
+            if root.icon == 5 : Rectangle { x: 9px; y: 0px; width: 8px; height: 6px; background: root.blue-b; }
+            if root.icon == 5 : Rectangle { x: 0px; y: 9px; width: 8px; height: 6px; background: root.blue-b; }
+            if root.icon == 5 : Rectangle { x: 9px; y: 7px; width: 8px; height: 6px; background: root.blue-a; }
         }
 
         // The flag inside the orb, small enough to stay well within it.
-        if root.orb && root.icon == 1 : Rectangle {
+        if root.orb && (root.icon == 1 || root.icon == 5) : Rectangle {
             x: (parent.width - 17px) / 2;
             y: (parent.height - 16px) / 2;
             width: 17px;
             height: 16px;
 
-            Rectangle { x: 0px; y: 1px; width: 8px; height: 6px; border-radius: 1px; background: root.mono ? root.glyph : #d0453c; }
-            Rectangle { x: 9px; y: 0px; width: 8px; height: 6px; border-radius: 1px; background: root.mono ? root.glyph : #3f9a4a; }
-            Rectangle { x: 0px; y: 9px; width: 8px; height: 6px; border-radius: 1px; background: root.mono ? root.glyph : #3b6ed0; }
-            Rectangle { x: 9px; y: 8px; width: 8px; height: 6px; border-radius: 1px; background: root.mono ? root.glyph : #e0b32c; }
+            Rectangle { x: 0px; y: 1px; width: 8px; height: 6px; border-radius: 1px; background: root.icon == 5 ? root.blue-a : root.flag-a; }
+            Rectangle { x: 9px; y: 0px; width: 8px; height: 6px; border-radius: 1px; background: root.icon == 5 ? root.blue-b : root.flag-b; }
+            Rectangle { x: 0px; y: 9px; width: 8px; height: 6px; border-radius: 1px; background: root.icon == 5 ? root.blue-b : root.flag-c; }
+            Rectangle { x: 9px; y: 8px; width: 8px; height: 6px; border-radius: 1px; background: root.icon == 5 ? root.blue-a : root.flag-d; }
+        }
+
+        // The 2x2 icons inside the orb: four small shapes in its center.
+        if root.orb && (root.icon == 6 || root.icon == 7) : Rectangle {
+            x: (parent.width - 16px) / 2;
+            y: (parent.height - 16px) / 2;
+            width: 16px;
+            height: 16px;
+
+            if root.icon == 6 : Rectangle { x: 0px; y: 0px; width: 7px; height: 7px; border-radius: 1px; background: root.pair-a; }
+            if root.icon == 6 : Rectangle { x: 9px; y: 0px; width: 7px; height: 7px; border-radius: 1px; background: root.pair-b; }
+            if root.icon == 6 : Rectangle { x: 0px; y: 9px; width: 7px; height: 7px; border-radius: 1px; background: root.pair-b; }
+            if root.icon == 6 : Rectangle { x: 9px; y: 9px; width: 7px; height: 7px; border-radius: 1px; background: root.pair-a; }
+            if root.icon == 7 : Rectangle { x: 0px; y: 0px; width: 7px; height: 7px; border-radius: 3.5px; background: root.pair-a; }
+            if root.icon == 7 : Rectangle { x: 9px; y: 0px; width: 7px; height: 7px; border-radius: 3.5px; background: root.pair-b; }
+            if root.icon == 7 : Rectangle { x: 0px; y: 9px; width: 7px; height: 7px; border-radius: 3.5px; background: root.pair-b; }
+            if root.icon == 7 : Rectangle { x: 9px; y: 9px; width: 7px; height: 7px; border-radius: 3.5px; background: root.pair-a; }
         }
 
         // A rainbow apple: one shape with vertical colour bands, and a leaf.
@@ -941,13 +1007,13 @@ component LauncherModule inherits Rectangle {
             viewbox-width: 24;
             viewbox-height: 28;
             commands: "M 12 7 C 8 4 3 7 3 14 C 3 21 8 27 12 27 C 16 27 21 21 21 14 C 21 7 16 4 12 7 Z";
-            fill: root.mono ? root.glyph : @linear-gradient(90deg,
+            fill: root.look == 0 ? @linear-gradient(90deg,
                 #61bb46 0%, #61bb46 16%,
                 #fdb827 16%, #fdb827 32%,
                 #f5821f 32%, #f5821f 48%,
                 #e03a3e 48%, #e03a3e 64%,
                 #963d97 64%, #963d97 80%,
-                #009ddc 80%, #009ddc 100%);
+                #009ddc 80%, #009ddc 100%) : root.glyph;
         }
         if root.icon == 2 : Path {
             x: root.vertical ? (parent.width - 19px) / 2 + 6px : 19px;
@@ -957,11 +1023,11 @@ component LauncherModule inherits Rectangle {
             viewbox-width: 8;
             viewbox-height: 6;
             commands: "M 1 5 C 3 0 7 0 7 1 C 6 4 3 6 1 5 Z";
-            fill: root.mono ? root.glyph : #4c9a2a;
+            fill: root.look == 0 ? #4c9a2a : (root.duo ? root.glyph-edge : root.glyph);
         }
 
-        // A solid apple, in the bar's text colour. macOS shows one black
-        // apple, so there are no colour bands here.
+        // A solid apple, in the bar's text colour. macOS showed one black
+        // apple; new configs color the rainbow apple through the icon style.
         if root.icon == 3 : Path {
             x: root.vertical ? (parent.width - 19px) / 2 : 13px;
             y: (parent.height - 22px) / 2;
@@ -970,7 +1036,7 @@ component LauncherModule inherits Rectangle {
             viewbox-width: 24;
             viewbox-height: 28;
             commands: "M 12 7 C 8 4 3 7 3 14 C 3 21 8 27 12 27 C 16 27 21 21 21 14 C 21 7 16 4 12 7 Z";
-            fill: root.mono ? root.glyph : PanelTheme.text;
+            fill: root.look == 0 ? PanelTheme.text : root.glyph;
         }
         if root.icon == 3 : Path {
             x: root.vertical ? (parent.width - 19px) / 2 + 6px : 19px;
@@ -980,7 +1046,34 @@ component LauncherModule inherits Rectangle {
             viewbox-width: 8;
             viewbox-height: 6;
             commands: "M 1 5 C 3 0 7 0 7 1 C 6 4 3 6 1 5 Z";
-            fill: root.mono ? root.glyph : PanelTheme.text;
+            fill: root.look == 0 ? PanelTheme.text : (root.duo ? root.glyph-edge : root.glyph);
+        }
+
+        // Four equal squares in a 2x2 grid: the top left and bottom right
+        // share one color, the other two the second color.
+        if root.icon == 6 && !root.orb : Rectangle {
+            x: root.vertical ? (parent.width - 20px) / 2 : 11px;
+            y: (parent.height - 20px) / 2;
+            width: 20px;
+            height: 20px;
+
+            Rectangle { x: 0px; y: 0px; width: 9px; height: 9px; border-radius: 1px; background: root.pair-a; }
+            Rectangle { x: 11px; y: 0px; width: 9px; height: 9px; border-radius: 1px; background: root.pair-b; }
+            Rectangle { x: 0px; y: 11px; width: 9px; height: 9px; border-radius: 1px; background: root.pair-b; }
+            Rectangle { x: 11px; y: 11px; width: 9px; height: 9px; border-radius: 1px; background: root.pair-a; }
+        }
+
+        // Four equal circles in a 2x2 grid, in the same two colors.
+        if root.icon == 7 && !root.orb : Rectangle {
+            x: root.vertical ? (parent.width - 20px) / 2 : 11px;
+            y: (parent.height - 20px) / 2;
+            width: 20px;
+            height: 20px;
+
+            Rectangle { x: 0px; y: 0px; width: 9px; height: 9px; border-radius: 4.5px; background: root.pair-a; }
+            Rectangle { x: 11px; y: 0px; width: 9px; height: 9px; border-radius: 4.5px; background: root.pair-b; }
+            Rectangle { x: 0px; y: 11px; width: 9px; height: 9px; border-radius: 4.5px; background: root.pair-b; }
+            Rectangle { x: 11px; y: 11px; width: 9px; height: 9px; border-radius: 4.5px; background: root.pair-a; }
         }
 
         // A magnifying glass, for an Applications button. Every white part
@@ -1000,7 +1093,7 @@ component LauncherModule inherits Rectangle {
                 height: 16px;
                 border-radius: 8px;
                 border-width: 4px;
-                border-color: root.mono ? root.glyph-edge : PanelTheme.outline;
+                border-color: root.look == 0 ? PanelTheme.outline : root.glyph-edge;
                 background: transparent;
             }
             Rectangle {
@@ -1010,7 +1103,7 @@ component LauncherModule inherits Rectangle {
                 height: 13px;
                 border-radius: 6.5px;
                 border-width: 2px;
-                border-color: root.mono ? root.glyph : #ffffff;
+                border-color: root.look == 0 ? #ffffff : root.glyph;
                 background: transparent;
             }
             // The handle: the dark line first, so a dark edge shows on both
@@ -1019,7 +1112,7 @@ component LauncherModule inherits Rectangle {
                 viewbox-width: 22;
                 viewbox-height: 22;
                 commands: "M 12 12 L 19 19";
-                stroke: root.mono ? root.glyph-edge : PanelTheme.outline;
+                stroke: root.look == 0 ? PanelTheme.outline : root.glyph-edge;
                 stroke-width: 5px;
                 stroke-line-cap: round;
             }
@@ -1027,8 +1120,353 @@ component LauncherModule inherits Rectangle {
                 viewbox-width: 22;
                 viewbox-height: 22;
                 commands: "M 12 12 L 19 19";
-                stroke: root.mono ? root.glyph : #ffffff;
+                stroke: root.look == 0 ? #ffffff : root.glyph;
                 stroke-width: 2px;
+                stroke-line-cap: round;
+            }
+        }
+
+        // A checker ball, after the Amiga Workbench ball.
+        if root.icon == 8 : Rectangle {
+            x: root.vertical ? (parent.width - 20px) / 2 : 11px;
+            y: (parent.height - 20px) / 2;
+            width: 20px;
+            height: 20px;
+
+            Path {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: 20;
+                viewbox-height: 20;
+                commands: "M 1 10 A 9 9 0 1 1 19 10 A 9 9 0 1 1 1 10 Z";
+                fill: root.ball-a;
+            }
+            Path {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: 20;
+                viewbox-height: 20;
+                commands: "M 10 10 L 10 1 A 9 9 0 0 1 19 10 Z";
+                fill: root.ball-b;
+            }
+            Path {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: 20;
+                viewbox-height: 20;
+                commands: "M 10 10 L 10 19 A 9 9 0 0 1 1 10 Z";
+                fill: root.ball-b;
+            }
+        }
+
+        // A feather, after the BeOS Deskbar mark.
+        if root.icon == 9 : Rectangle {
+            x: root.vertical ? (parent.width - 20px) / 2 : 11px;
+            y: (parent.height - 20px) / 2;
+            width: 20px;
+            height: 20px;
+
+            Path {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: "M 3 21 C 2 13 7 5 20 3 C 19 14 13 20 3 21 Z";
+                fill: root.feather-a;
+            }
+            Path {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: "M 2 23 C 7 17 12 11 18 5";
+                stroke: root.feather-b;
+                stroke-width: 1.5px;
+                stroke-line-cap: round;
+            }
+        }
+
+        // A cube, after the NeXTSTEP mark.
+        if root.icon == 10 : Rectangle {
+            x: root.vertical ? (parent.width - 19px) / 2 : 12px;
+            y: (parent.height - 22px) / 2;
+            width: 19px;
+            height: 22px;
+
+            Path {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: 24;
+                viewbox-height: 28;
+                commands: "M 3 8 L 12 13 L 12 25 L 3 20 Z";
+                fill: root.cube-left;
+            }
+            Path {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: 24;
+                viewbox-height: 28;
+                commands: "M 12 13 L 21 8 L 21 20 L 12 25 Z";
+                fill: root.cube-right;
+            }
+            Path {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: 24;
+                viewbox-height: 28;
+                commands: "M 12 3 L 21 8 L 12 13 L 3 8 Z";
+                fill: root.cube-top;
+            }
+        }
+
+        // A cog wheel, for KDE.
+        if root.icon == 11 : Rectangle {
+            x: root.vertical ? (parent.width - 20px) / 2 : 11px;
+            y: (parent.height - 20px) / 2;
+            width: 20px;
+            height: 20px;
+
+            Rectangle { x: 8px; y: 0px; width: 4px; height: 5px; border-radius: 1px; background: root.gear-a; }
+            Rectangle { x: 8px; y: 15px; width: 4px; height: 5px; border-radius: 1px; background: root.gear-a; }
+            Rectangle { x: 0px; y: 8px; width: 5px; height: 4px; border-radius: 1px; background: root.gear-a; }
+            Rectangle { x: 15px; y: 8px; width: 5px; height: 4px; border-radius: 1px; background: root.gear-a; }
+            Rectangle { x: 2px; y: 2px; width: 4px; height: 4px; border-radius: 1.5px; background: root.gear-a; }
+            Rectangle { x: 14px; y: 2px; width: 4px; height: 4px; border-radius: 1.5px; background: root.gear-a; }
+            Rectangle { x: 2px; y: 14px; width: 4px; height: 4px; border-radius: 1.5px; background: root.gear-a; }
+            Rectangle { x: 14px; y: 14px; width: 4px; height: 4px; border-radius: 1.5px; background: root.gear-a; }
+            Rectangle {
+                x: 3px;
+                y: 3px;
+                width: 14px;
+                height: 14px;
+                border-radius: 7px;
+                border-width: 4px;
+                border-color: root.gear-a;
+                background: transparent;
+            }
+            Rectangle { x: 8px; y: 8px; width: 4px; height: 4px; border-radius: 2px; background: root.gear-b; }
+        }
+
+        // A small window with a title bar, for CDE.
+        if root.icon == 12 : Rectangle {
+            x: root.vertical ? (parent.width - 20px) / 2 : 11px;
+            y: (parent.height - 18px) / 2;
+            width: 20px;
+            height: 18px;
+
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                width: 20px;
+                height: 18px;
+                border-radius: 2px;
+                border-width: 2px;
+                border-color: root.window-a;
+                background: transparent;
+            }
+            Rectangle { x: 2px; y: 2px; width: 16px; height: 4px; background: root.window-b; }
+            Rectangle { x: 2px; y: 6px; width: 16px; height: 1px; background: root.window-a; }
+            Rectangle { x: 9.5px; y: 7px; width: 1px; height: 9px; background: root.window-a; }
+        }
+
+        // An oval ring, after the OS/2 mark.
+        if root.icon == 13 : Rectangle {
+            x: root.vertical ? (parent.width - 22px) / 2 : 10px;
+            y: (parent.height - 16px) / 2;
+            width: 22px;
+            height: 16px;
+
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                width: 22px;
+                height: 16px;
+                border-radius: 8px;
+                border-width: 5px;
+                border-color: root.ring-b;
+                background: transparent;
+            }
+            Rectangle {
+                x: 2px;
+                y: 2px;
+                width: 18px;
+                height: 12px;
+                border-radius: 6px;
+                border-width: 3px;
+                border-color: root.ring-a;
+                background: transparent;
+            }
+        }
+
+        // A rocket, for a launcher such as Launchpad.
+        if root.icon == 14 : Rectangle {
+            x: root.vertical ? (parent.width - 20px) / 2 : 11px;
+            y: (parent.height - 22px) / 2;
+            width: 20px;
+            height: 22px;
+
+            Path {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: 24;
+                viewbox-height: 26;
+                commands: "M 12 1 C 17 5 18 11 15 17 L 9 17 C 6 11 7 5 12 1 Z";
+                fill: root.rocket-a;
+            }
+            Rectangle { x: 8px; y: 6px; width: 4px; height: 4px; border-radius: 2px; background: root.rocket-b; }
+            Path {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: 24;
+                viewbox-height: 26;
+                commands: "M 9 13 L 4 19 L 9 17 Z";
+                fill: root.rocket-b;
+            }
+            Path {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: 24;
+                viewbox-height: 26;
+                commands: "M 15 13 L 20 19 L 15 17 Z";
+                fill: root.rocket-b;
+            }
+            Path {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: 24;
+                viewbox-height: 26;
+                commands: "M 10 19 C 10 22 11 24 12 25 C 13 24 14 22 14 19 Z";
+                fill: root.rocket-b;
+            }
+        }
+
+        // A footprint, after the GNOME mark.
+        if root.icon == 15 : Rectangle {
+            x: root.vertical ? (parent.width - 20px) / 2 : 11px;
+            y: (parent.height - 20px) / 2;
+            width: 20px;
+            height: 20px;
+
+            Rectangle { x: 0px; y: 5px; width: 4px; height: 6px; border-radius: 2px; background: root.foot-b; }
+            Rectangle { x: 5px; y: 1px; width: 4px; height: 6px; border-radius: 2px; background: root.foot-b; }
+            Rectangle { x: 11px; y: 1px; width: 4px; height: 6px; border-radius: 2px; background: root.foot-b; }
+            Rectangle { x: 16px; y: 5px; width: 4px; height: 6px; border-radius: 2px; background: root.foot-b; }
+            Rectangle { x: 4px; y: 9px; width: 12px; height: 11px; border-radius: 6px; background: root.foot-a; }
+        }
+
+        // A leaf, after the MATE mark.
+        if root.icon == 16 : Rectangle {
+            x: root.vertical ? (parent.width - 20px) / 2 : 11px;
+            y: (parent.height - 20px) / 2;
+            width: 20px;
+            height: 20px;
+
+            Path {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: "M 4 21 C 2 12 8 4 21 3 C 20 15 14 21 4 21 Z";
+                fill: root.leaf-a;
+            }
+            Path {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: "M 2 23 C 7 17 11 12 18 6 M 9 14 L 8 10 M 12 11 L 16 10";
+                stroke: root.leaf-b;
+                stroke-width: 1.5px;
+                stroke-line-cap: round;
+            }
+        }
+
+        // A folder.
+        if root.icon == 17 : Rectangle {
+            x: root.vertical ? (parent.width - 22px) / 2 : 10px;
+            y: (parent.height - 18px) / 2;
+            width: 22px;
+            height: 18px;
+
+            Path {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: 22;
+                viewbox-height: 18;
+                commands: "M 0 3 Q 0 1 2 1 L 7 1 L 9 3 L 20 3 Q 22 3 22 5 L 22 16 Q 22 18 20 18 L 2 18 Q 0 18 0 16 Z";
+                fill: root.folder-b;
+            }
+            Rectangle { x: 0px; y: 5px; width: 22px; height: 13px; border-radius: 2px; background: root.folder-a; }
+        }
+
+        // A five-point star.
+        if root.icon == 18 : Rectangle {
+            x: root.vertical ? (parent.width - 20px) / 2 : 11px;
+            y: (parent.height - 20px) / 2;
+            width: 20px;
+            height: 20px;
+
+            Path {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: "M 12 2 L 15 9 L 22 9.5 L 17 14 L 18.5 21 L 12 17.5 L 5.5 21 L 7 14 L 2 9.5 L 9 9 Z";
+                fill: root.star-a;
+                stroke: root.star-b;
+                stroke-width: 1px;
+            }
+        }
+
+        // The power symbol: a ring with a bar at the top.
+        if root.icon == 19 : Rectangle {
+            x: root.vertical ? (parent.width - 20px) / 2 : 11px;
+            y: (parent.height - 20px) / 2;
+            width: 20px;
+            height: 20px;
+
+            Path {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: "M 6.3 6.3 A 8 8 0 1 0 17.7 6.3 M 12 3 L 12 12";
+                stroke: root.power-a;
+                stroke-width: 2.5px;
                 stroke-line-cap: round;
             }
         }
@@ -5900,9 +6338,9 @@ export component PanelWindow inherits Window {
     in property <int> launcher-icon: 0;
     in property <bool> launcher-raised: false;
     in property <bool> launcher-orb: false;
-    // Icon style on the launcher button: the shape color, its edge, and
-    // whether the style is on.
-    in property <bool> launcher-mono: false;
+    // Icon style on the launcher button: 0 = its own colors, 1 = one
+    // color, 2 = two colors. The main color, and the second or edge color.
+    in property <int> launcher-look: 0;
     in property <color> launcher-glyph: #ffffff;
     in property <color> launcher-glyph-edge: #404040;
     // 0 no date, 1 the date below the time, 2 beside it.
@@ -6383,7 +6821,7 @@ export component PanelWindow inherits Window {
             vertical: root.vertical;
             label: root.launcher-label;
             icon: root.launcher-icon;
-            mono: root.launcher-mono;
+            look: root.launcher-look;
             glyph: root.launcher-glyph;
             glyph-edge: root.launcher-glyph-edge;
             raised: root.launcher-raised;

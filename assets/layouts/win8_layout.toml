@@ -1,4 +1,4 @@
-# Windows 8: the flat dark blue taskbar with a blue flag.
+# Windows 8: the flat dark blue taskbar with four blue squares.
 # The layout's accent color. It is used when Accent color is Layout.
 [theme]
 accent = "#2B5C8F"
@@ -6,6 +6,13 @@ accent = "#2B5C8F"
 [titlebar]
 enabled = true
 skin = "win8"
+
+# The Windows logo: the 2x2 squares icon drawn in one blue.
+[icons]
+style = "single"
+follow_text = false
+color = "#2B7CD3"
+launcher_button = true
 
 [[bar]]
 
@@ -55,7 +62,7 @@ preview = "live"
 text = "never"
 
 [bar.launcher]
-icon = "blue"
+icon = "squares"
 # The launcher panel: Launchpad layout.
 show_user = false
 show_shortcuts = false

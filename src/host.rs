@@ -303,19 +303,21 @@ impl Drop for MemDib {
     }
 }
 
-/// The main color and edge color of the launcher button when an icon style
-/// applies. Color keeps the button's own colors.
-fn launcher_button_inks(look: config::IconLook, text_color: &str) -> (Color, Color) {
+/// The look of the launcher button and its two colors: 0 = the icon's own
+/// colors, 1 = one color, 2 = two colors. The second color is the edge of a
+/// one-color icon or the second color of a two-color icon.
+fn launcher_button_inks(look: config::IconLook, text_color: &str) -> (i32, Color, Color) {
     let white = Color::from_rgb_u8(255, 255, 255);
     let text = config::parse_color(text_color).unwrap_or((255, 255, 255));
     let floor = crate::modules::icons::TINT_FLOOR;
     match look {
-        config::IconLook::Color => (white, Color::from_rgb_u8(0x40, 0x40, 0x40)),
+        config::IconLook::Color => (0, white, Color::from_rgb_u8(0x40, 0x40, 0x40)),
         config::IconLook::Greyscale => {
             let l = (0.299 * text.0 as f32 + 0.587 * text.1 as f32 + 0.114 * text.2 as f32).round()
                 as u8;
             let edge = (l as f32 * floor).round() as u8;
             (
+                1,
                 Color::from_rgb_u8(l, l, l),
                 Color::from_rgb_u8(edge, edge, edge),
             )
@@ -323,11 +325,13 @@ fn launcher_button_inks(look: config::IconLook, text_color: &str) -> (Color, Col
         config::IconLook::Tint(r, g, b) => {
             let shade = |c: u8| (c as f32 * floor).round() as u8;
             (
+                1,
                 Color::from_rgb_u8(r, g, b),
                 Color::from_rgb_u8(shade(r), shade(g), shade(b)),
             )
         }
         config::IconLook::Duo { dark, light, .. } => (
+            2,
             Color::from_rgb_u8(light.0, light.1, light.2),
             Color::from_rgb_u8(dark.0, dark.1, dark.2),
         ),
@@ -577,10 +581,10 @@ impl Host {
         self.ui.set_launcher_raised(cfg.launcher.raised);
         self.ui.set_launcher_orb(cfg.launcher.orb);
         let icons_cfg = crate::current_config().icons;
-        let button_look = icons_cfg.look(&cfg.panel.text_color, &cfg.panel.background);
-        let (glyph, edge) = launcher_button_inks(button_look, &cfg.panel.text_color);
-        self.ui
-            .set_launcher_mono(icons_cfg.launcher_button && button_look != config::IconLook::Color);
+        let button_look =
+            icons_cfg.look_for_launcher_button(&cfg.panel.text_color, &cfg.panel.background);
+        let (look, glyph, edge) = launcher_button_inks(button_look, &cfg.panel.text_color);
+        self.ui.set_launcher_look(look);
         self.ui.set_launcher_glyph(glyph);
         self.ui.set_launcher_glyph_edge(edge);
         self.ui.set_clock_date(cfg.clock.date.code());

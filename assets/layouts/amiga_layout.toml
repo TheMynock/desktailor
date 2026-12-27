@@ -8,6 +8,11 @@ accent = "#FF8800"
 enabled = true
 skin = "amiga"
 
+# The launcher button keeps its own colors, so a button color from the last
+# layout does not stay here.
+[icons]
+style = "color"
+
 [[bar]]
 
 [bar.panel]
@@ -48,7 +53,7 @@ size = 30
 
 [bar.launcher]
 label = "Workbench"
-icon = "grid"
+icon = "ball"
 # The launcher panel: Classic Start layout.
 show_search = false
 show_user = false

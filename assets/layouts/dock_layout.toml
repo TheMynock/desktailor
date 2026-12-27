@@ -7,6 +7,11 @@ accent = "#3DAEE9"
 enabled = true
 skin = "dock"
 
+# The launcher button keeps its own colors, so a button color from the last
+# layout does not stay here.
+[icons]
+style = "color"
+
 [[bar]]
 
 [bar.panel]
@@ -49,3 +54,6 @@ size = 36
 [bar.clock]
 format = "12h"
 date = "below"
+
+[bar.launcher]
+icon = "rocket"

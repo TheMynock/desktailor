@@ -8,6 +8,11 @@ accent = "#2E7DCE"
 enabled = true
 skin = "os2"
 
+# The launcher button keeps its own colors, so a button color from the last
+# layout does not stay here.
+[icons]
+style = "color"
+
 [[bar]]
 
 [bar.panel]
@@ -50,6 +55,7 @@ size = 36
 
 [bar.launcher]
 label = "OS/2"
+icon = "ring"
 raised = true
 # The launcher panel: Classic Start layout.
 show_search = false

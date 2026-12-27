@@ -8,6 +8,11 @@ accent = "#3B7DD8"
 enabled = true
 skin = "beos"
 
+# The launcher button keeps its own colors, so a button color from the last
+# layout does not stay here.
+[icons]
+style = "color"
+
 [[bar]]
 
 [bar.panel]
@@ -55,6 +60,7 @@ format = "12h"
 date = "off"
 
 [bar.launcher]
+icon = "feather"
 # The launcher panel: Classic Start layout.
 show_search = false
 show_user = false

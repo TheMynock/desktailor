@@ -9,6 +9,11 @@ accent = "#008080"
 enabled = true
 skin = "win9x"
 
+# The launcher button keeps its own colors, so a button color from the last
+# layout does not stay here.
+[icons]
+style = "color"
+
 [[bar]]
 
 [bar.panel]

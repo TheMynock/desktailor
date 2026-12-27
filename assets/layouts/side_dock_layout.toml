@@ -8,6 +8,11 @@ accent = "#3DAEE9"
 enabled = true
 skin = "slate"
 
+# The launcher button keeps its own colors, so a button color from the last
+# layout does not stay here.
+[icons]
+style = "color"
+
 [[bar]]
 
 [bar.panel]

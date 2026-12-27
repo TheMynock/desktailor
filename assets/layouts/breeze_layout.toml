@@ -7,6 +7,11 @@ accent = "#3DAEE9"
 enabled = true
 skin = "breeze"
 
+# The launcher button keeps its own colors, so a button color from the last
+# layout does not stay here.
+[icons]
+style = "color"
+
 [[bar]]
 
 [bar.panel]
@@ -55,6 +60,7 @@ format = "12h"
 date = "below"
 
 [bar.launcher]
+icon = "gear"
 # The launcher panel: KDE Kickoff layout.
 show_shortcuts = false
 sections = ["search 10 0 10 2", "user 0 0 10 2", "pinned 0 2 10 14", "apps 10 2 10 14", "power 0 16 20 1"]

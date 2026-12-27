@@ -7,6 +7,14 @@ accent = "#007AFF"
 enabled = true
 skin = "aqua"
 
+# The apple is black through the icon color style: the rainbow apple drawn in
+# one color.
+[icons]
+style = "single"
+follow_text = false
+color = "#000000"
+launcher_button = true
+
 [[bar]]
 
 [bar.panel]
@@ -49,7 +57,7 @@ module = "system"
 size = 28
 
 [bar.launcher]
-icon = "apple_black"
+icon = "apple"
 # The launcher panel: Launchpad layout.
 show_user = false
 show_shortcuts = false

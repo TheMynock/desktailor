@@ -54,7 +54,7 @@ size = 30
 
 [bar.launcher]
 label = "Workspace"
-icon = "grid"
+icon = "cube"
 # The launcher panel: Classic Start layout.
 show_search = false
 show_user = false

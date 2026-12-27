@@ -5451,7 +5451,7 @@ export component SettingsWindow inherits Window {
         }
         SettingRow {
             label: "Button";
-            help: "Draw the launcher button on the bar in the chosen style. Single color draws its shape in the chosen color. Two color draws the shape in the light color and its outline in the dark color.";
+            help: "Draw the launcher button on the bar in the chosen style. Single color draws all its parts in the chosen color. Two color draws one group of parts in the light color and the other group in the dark color: the dots use the light color and their edge the dark, the flag and 2x2 icons switch colors part by part, and the apple draws its leaf in the dark color.";
             help-id: 4085;
             Check {
                 x: 150px;
@@ -5798,13 +5798,16 @@ export component SettingsWindow inherits Window {
             }
             if SettingsState.module-kinds[SettingsState.page - 9] == "launcher" : SettingRow {
                 label: "Icon";
-                help: "Flag draws four panes that look like a small waving flag.";
+                help: "Dots is a 3 by 3 grid. Flag is a waving flag of four panes. Apple is the rainbow apple. Search is a magnifying glass. 2x2 squares and 2x2 circles draw four equal shapes. Boing ball, Feather, Cube, Gear, Window, Ring, Rocket, Footprint and Leaf match older layouts. Folder, Star and Power are general buttons. The icon style on the Icons page can draw any of them in one color or two colors.";
                 help-id: 4026;
-                Pick {
+                // Three columns, so every name shows in full.
+                height: 170px;
+                PickGrid {
                     x: 150px;
                     y: 1px;
                     width: 250px;
-                    options: ["Dots", "Flag", "Apple", "Black apple", "Search", "Blue flag"];
+                    cols: 3;
+                    options: ["Dots", "Flag", "Apple", "Search", "2x2 squares", "2x2 circles", "Boing ball", "Feather", "Cube", "Gear", "Window", "Ring", "Rocket", "Footprint", "Leaf", "Folder", "Star", "Power"];
                     selected: SettingsState.launcher-icon;
                     picked(v) => { SettingsState.choose("launcher.icon", v); }
                 }

@@ -7,6 +7,13 @@ accent = "#4CC2FF"
 enabled = true
 skin = "win10_dark"
 
+# The Windows logo: the 2x2 squares icon drawn in one blue.
+[icons]
+style = "single"
+follow_text = false
+color = "#2B7CD3"
+launcher_button = true
+
 [[bar]]
 
 [bar.panel]
@@ -66,7 +73,7 @@ text = "never"
 centered = true
 
 [bar.launcher]
-icon = "blue"
+icon = "squares"
 # The launcher panel: Win 11 Start layout.
 show_shortcuts = false
 sections = ["search 0 0 20 1", "user 0 17 12 1", "pinned 0 1 20 6", "apps 0 7 20 10", "power 12 17 8 1"]

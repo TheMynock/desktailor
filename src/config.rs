@@ -539,24 +539,75 @@ pub struct ShowDesktopCfg {
     pub background: String,
 }
 
-/// The picture on the launcher button: nine dots, or four panes in the shape
-/// of a waving flag.
+/// The picture on the launcher button. The icon style can draw any of them in
+/// one color or two colors, so the list offers no black apple or blue flag of
+/// its own. The old names stay, so old configs and saved layouts still load.
 #[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum LauncherIcon {
     #[default]
     Grid,
     Flag,
-    /// A rainbow apple, in the shape of the old System 7 mark.
+    /// The rainbow apple, in the shape of the old System 7 mark.
     Apple,
-    /// A solid black apple, as the macOS menu bar shows it.
+    /// Old configs: the solid apple. The icon style draws it in color now.
     #[serde(rename = "apple_black")]
     AppleBlack,
     /// A magnifying glass, for an "Applications" button.
     Search,
-    /// The four panes in one shade of blue.
+    /// Old configs: the four panes in one shade of blue.
     Blue,
+    /// Four equal squares in a 2x2 grid.
+    Squares,
+    /// Four equal circles in a 2x2 grid.
+    Circles,
+    /// A checker ball, after the Amiga Workbench ball.
+    Ball,
+    /// A feather, after the BeOS Deskbar mark.
+    Feather,
+    /// A box with three faces, after the NeXTSTEP cube.
+    Cube,
+    /// A cog wheel, for KDE.
+    Gear,
+    /// A small window with a title bar, for CDE.
+    Window,
+    /// An oval ring, after the OS/2 mark.
+    Ring,
+    /// A rocket, for a launcher such as Launchpad.
+    Rocket,
+    /// A footprint, after the GNOME mark.
+    Footprint,
+    /// A leaf, after the MATE mark.
+    Leaf,
+    /// A folder.
+    Folder,
+    /// A five-point star.
+    Star,
+    /// The power symbol: a ring with a bar at the top.
+    Power,
 }
+
+/// The launcher icons the settings window lists, in order.
+pub const LAUNCHER_ICON_CHOICES: [LauncherIcon; 18] = [
+    LauncherIcon::Grid,
+    LauncherIcon::Flag,
+    LauncherIcon::Apple,
+    LauncherIcon::Search,
+    LauncherIcon::Squares,
+    LauncherIcon::Circles,
+    LauncherIcon::Ball,
+    LauncherIcon::Feather,
+    LauncherIcon::Cube,
+    LauncherIcon::Gear,
+    LauncherIcon::Window,
+    LauncherIcon::Ring,
+    LauncherIcon::Rocket,
+    LauncherIcon::Footprint,
+    LauncherIcon::Leaf,
+    LauncherIcon::Folder,
+    LauncherIcon::Star,
+    LauncherIcon::Power,
+];
 
 impl LauncherIcon {
     /// The word the config file uses.
@@ -568,11 +619,24 @@ impl LauncherIcon {
             LauncherIcon::AppleBlack => "apple_black",
             LauncherIcon::Search => "search",
             LauncherIcon::Blue => "blue",
+            LauncherIcon::Squares => "squares",
+            LauncherIcon::Circles => "circles",
+            LauncherIcon::Ball => "ball",
+            LauncherIcon::Feather => "feather",
+            LauncherIcon::Cube => "cube",
+            LauncherIcon::Gear => "gear",
+            LauncherIcon::Window => "window",
+            LauncherIcon::Ring => "ring",
+            LauncherIcon::Rocket => "rocket",
+            LauncherIcon::Footprint => "footprint",
+            LauncherIcon::Leaf => "leaf",
+            LauncherIcon::Folder => "folder",
+            LauncherIcon::Star => "star",
+            LauncherIcon::Power => "power",
         }
     }
 
-    /// The number ui/panel.slint draws. It is also the place of the picture in
-    /// the settings list, so the two must stay in the same order.
+    /// The number ui/panel.slint draws.
     pub fn code(self) -> i32 {
         match self {
             LauncherIcon::Grid => 0,
@@ -581,7 +645,41 @@ impl LauncherIcon {
             LauncherIcon::AppleBlack => 3,
             LauncherIcon::Search => 4,
             LauncherIcon::Blue => 5,
+            LauncherIcon::Squares => 6,
+            LauncherIcon::Circles => 7,
+            LauncherIcon::Ball => 8,
+            LauncherIcon::Feather => 9,
+            LauncherIcon::Cube => 10,
+            LauncherIcon::Gear => 11,
+            LauncherIcon::Window => 12,
+            LauncherIcon::Ring => 13,
+            LauncherIcon::Rocket => 14,
+            LauncherIcon::Footprint => 15,
+            LauncherIcon::Leaf => 16,
+            LauncherIcon::Folder => 17,
+            LauncherIcon::Star => 18,
+            LauncherIcon::Power => 19,
         }
+    }
+
+    /// The place of the icon in the settings list. The old apple and blue flag
+    /// are not in the list, so they show no choice.
+    pub fn choice(self) -> i32 {
+        match self {
+            LauncherIcon::AppleBlack | LauncherIcon::Blue => -1,
+            other => LAUNCHER_ICON_CHOICES
+                .iter()
+                .position(|icon| *icon == other)
+                .map_or(-1, |i| i as i32),
+        }
+    }
+
+    /// The icon a choice in the settings list picks.
+    pub fn from_choice(value: i32) -> LauncherIcon {
+        LAUNCHER_ICON_CHOICES
+            .get(value.max(0) as usize)
+            .copied()
+            .unwrap_or(LauncherIcon::Grid)
     }
 }
 
@@ -2182,6 +2280,17 @@ impl IconsCfg {
     /// launcher box is off.
     pub fn look_for_launcher(&self, text_color: &str, background: &str) -> IconLook {
         if self.launcher {
+            self.look(text_color, background)
+        } else {
+            IconLook::Color
+        }
+    }
+
+    /// The look for the launcher button on the bar with the text color
+    /// `text_color` and the background color `background`. Color when the
+    /// button box is off.
+    pub fn look_for_launcher_button(&self, text_color: &str, background: &str) -> IconLook {
+        if self.launcher_button {
             self.look(text_color, background)
         } else {
             IconLook::Color
@@ -6990,7 +7099,7 @@ const WINXP_LAYOUT: &str = include_str!("../assets/layouts/winxp_layout.toml");
 /// date under the time.
 const WIN7_LAYOUT: &str = include_str!("../assets/layouts/win7_layout.toml");
 
-/// Windows 10, dark: the flat dark taskbar with a blue flag.
+/// Windows 10, dark: the flat dark taskbar with four blue squares.
 const WIN10_LAYOUT: &str = include_str!("../assets/layouts/win10_layout.toml");
 
 /// Windows 10, light: the same bar in white.
@@ -7115,10 +7224,63 @@ mod tests {
                 .1
         };
         let mac = Config::parse(layout("macOS")).unwrap();
-        assert_eq!(mac.bars[0].launcher.icon, LauncherIcon::AppleBlack);
+        assert_eq!(mac.bars[0].launcher.icon, LauncherIcon::Apple);
+        // The apple is black through the icon color style.
+        assert_eq!(mac.icons.style, IconStyle::Single);
+        assert!(!mac.icons.follow_text && mac.icons.launcher_button);
+        assert_eq!(mac.icons.color, "#000000");
         // System 7 keeps the rainbow one.
         let sys7 = Config::parse(layout("Apple System 7")).unwrap();
         assert_eq!(sys7.bars[0].launcher.icon, LauncherIcon::Apple);
+        assert_eq!(sys7.icons.style, IconStyle::Color);
+    }
+
+    #[test]
+    fn launcher_icon_choices_cover_the_new_icons_and_keep_old_names() {
+        let old = Config::parse("[[bar]]\n[bar.launcher]\nicon = \"apple_black\"\n").unwrap();
+        assert_eq!(old.bars[0].launcher.icon, LauncherIcon::AppleBlack);
+        assert_eq!(old.bars[0].launcher.icon.choice(), -1);
+        let old = Config::parse("[[bar]]\n[bar.launcher]\nicon = \"blue\"\n").unwrap();
+        assert_eq!(old.bars[0].launcher.icon, LauncherIcon::Blue);
+        assert_eq!(old.bars[0].launcher.icon.choice(), -1);
+        for i in 0..LAUNCHER_ICON_CHOICES.len() as i32 {
+            let icon = LauncherIcon::from_choice(i);
+            assert_eq!(icon.choice(), i);
+            let text = format!("[[bar]]\n[bar.launcher]\nicon = \"{}\"\n", icon.word());
+            let cfg = Config::parse(&text).unwrap();
+            assert_eq!(cfg.bars[0].launcher.icon, icon);
+        }
+        assert_eq!(LauncherIcon::from_choice(4), LauncherIcon::Squares);
+        assert_eq!(LauncherIcon::from_choice(5), LauncherIcon::Circles);
+        assert_eq!(LauncherIcon::from_choice(6), LauncherIcon::Ball);
+        assert_eq!(LauncherIcon::from_choice(17), LauncherIcon::Power);
+    }
+
+    #[test]
+    fn the_launcher_button_uses_its_own_switch() {
+        let mut cfg = IconsCfg {
+            style: IconStyle::Single,
+            follow_text: false,
+            color: "#000000".into(),
+            launcher: true,
+            launcher_button: false,
+            ..IconsCfg::default()
+        };
+        assert_eq!(
+            cfg.look_for_launcher("#FFFFFF", "#202020"),
+            IconLook::Tint(0, 0, 0)
+        );
+        assert_eq!(
+            cfg.look_for_launcher_button("#FFFFFF", "#202020"),
+            IconLook::Color
+        );
+        cfg.launcher = false;
+        cfg.launcher_button = true;
+        assert_eq!(cfg.look_for_launcher("#FFFFFF", "#202020"), IconLook::Color);
+        assert_eq!(
+            cfg.look_for_launcher_button("#FFFFFF", "#202020"),
+            IconLook::Tint(0, 0, 0)
+        );
     }
 
     #[test]
@@ -8292,9 +8454,49 @@ mod tests {
                 "{name}"
             );
         }
-        let win11 = Config::parse(layout("Windows 11")).unwrap();
-        assert_eq!(win11.icons.style, IconStyle::Color);
-        assert!(!win11.icons.tasks && !win11.icons.tray);
+        // The Windows layouts draw the 2x2 squares in one blue.
+        for name in ["Windows 11", "Windows 10", "Windows 8", "Windows Longhorn"] {
+            let cfg = Config::parse(layout(name)).unwrap();
+            assert_eq!(cfg.bars[0].launcher.icon, LauncherIcon::Squares, "{name}");
+            assert_eq!(cfg.icons.style, IconStyle::Single, "{name}");
+            assert!(
+                !cfg.icons.follow_text && cfg.icons.launcher_button,
+                "{name}"
+            );
+            assert_eq!(cfg.icons.color, "#2B7CD3", "{name}");
+            assert!(!cfg.icons.tasks && !cfg.icons.tray, "{name}");
+        }
+        for name in ["Windows 10", "Windows 11"] {
+            let pair = builtin_pair(name).unwrap();
+            let dark = Config::parse(pair.dark).unwrap();
+            let light = Config::parse(pair.light).unwrap();
+            assert_eq!(dark.icons, light.icons, "{name}");
+            assert_eq!(light.bars[0].launcher.icon, LauncherIcon::Squares);
+        }
+        // The launcher button icons that match the older layouts.
+        for (name, icon) in [
+            ("Amiga Workbench", LauncherIcon::Ball),
+            ("BeOS Deskbar", LauncherIcon::Feather),
+            ("NeXTSTEP", LauncherIcon::Cube),
+            ("KDE Breeze", LauncherIcon::Gear),
+            ("KDE 1 / 2", LauncherIcon::Gear),
+            ("CDE Panel", LauncherIcon::Window),
+            ("OS/2 Warp", LauncherIcon::Ring),
+            ("GNOME", LauncherIcon::Footprint),
+            ("MATE", LauncherIcon::Leaf),
+            ("Dock", LauncherIcon::Rocket),
+        ] {
+            let cfg = Config::parse(layout(name)).unwrap();
+            assert!(
+                cfg.bars.iter().any(|b| b.launcher.icon == icon),
+                "{name} does not use the {icon:?} launcher icon"
+            );
+        }
+        // Every built-in layout brings its own icon style, so the button color
+        // of one layout does not stay on the next one.
+        for (name, text) in BUILTIN_LAYOUTS {
+            assert!(has_table(text, "[icons]"), "{name} has no [icons] table");
+        }
     }
 
     #[test]
@@ -8304,13 +8506,7 @@ mod tests {
             .find(|(n, _)| *n == "NeXTSTEP")
             .unwrap()
             .1;
-        let win11 = BUILTIN_LAYOUTS
-            .iter()
-            .find(|(n, _)| *n == "Windows 11")
-            .unwrap()
-            .1;
         assert!(has_table(next, "[icons]"));
-        assert!(!has_table(win11, "[icons]"));
         let path = temp_config("officiumsera_test_icons_keep.toml", "[[bar]]\n");
         let old = IconsCfg {
             style: IconStyle::Two,

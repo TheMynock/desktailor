@@ -1,4 +1,4 @@
-# Windows 10 (light): a white taskbar with a blue flag.
+# Windows 10 (light): a white taskbar with four blue squares.
 # The layout's accent color. It is used when Accent color is Layout.
 [theme]
 accent = "#0067C0"
@@ -6,6 +6,13 @@ accent = "#0067C0"
 [titlebar]
 enabled = true
 skin = "win10"
+
+# The Windows logo: the 2x2 squares icon drawn in one blue.
+[icons]
+style = "single"
+follow_text = false
+color = "#2B7CD3"
+launcher_button = true
 
 [[bar]]
 
@@ -56,7 +63,7 @@ preview = "live"
 text = "never"
 
 [bar.launcher]
-icon = "blue"
+icon = "squares"
 
 [bar.clock]
 date = "below"
