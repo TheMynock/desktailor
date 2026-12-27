@@ -18,7 +18,6 @@
 mod calendar;
 pub mod clipboard;
 mod clock;
-pub mod command;
 mod desktops;
 pub(crate) mod icons;
 pub mod keyboard;
@@ -213,12 +212,6 @@ pub const MODULES: &[ModuleInfo] = &[
         size: "24",
         in_settings: true,
     },
-    ModuleInfo {
-        kind: "command",
-        title: "Command",
-        size: "48",
-        in_settings: false,
-    },
 ];
 
 /// The settings name of a module, or None for a module the table does not know.
@@ -318,7 +311,6 @@ pub fn create(kind: &str) -> Option<Box<dyn Module>> {
         "calendar" => Some(Box::new(calendar::CalendarModule::new())),
         "clipboard" => Some(Box::new(clipboard::ClipboardModule::new())),
         "clock" => Some(Box::new(clock::ClockModule::new())),
-        "command" => Some(Box::new(command::CommandModule::new())),
         "desktops" => Some(Box::new(desktops::DesktopsModule::new())),
         "keyboard" => Some(Box::new(keyboard::KeyboardModule::new())),
         "launcher" => Some(Box::new(launcher::LauncherModule::new())),

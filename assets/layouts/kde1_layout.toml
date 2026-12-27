@@ -16,6 +16,7 @@ style = "color"
 [[bar]]
 
 [bar.panel]
+dividers = true
 name = "Panel"
 edge = "bottom"
 mode = "full"
@@ -81,5 +82,6 @@ style = "raised"
 style = "raised"
 
 [bar.clock]
+style = "raised"
 format = "12h"
 date = "below"

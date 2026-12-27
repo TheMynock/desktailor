@@ -8,6 +8,7 @@
 //! rare: `poll` only reads the title when the hook said it changed.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 
 use slint::ComponentHandle;
 use windows::Win32::Foundation::{HMODULE, HWND};
@@ -15,17 +16,28 @@ use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVE
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::Module;
+use crate::config::BarCfg;
 use crate::ui::{PanelWindow, TitleState};
 
 static TITLE_DIRTY: AtomicBool = AtomicBool::new(true);
 
+/// The last window that was not ours: its handle and its title. While one of
+/// our own windows has the focus (the settings window, for example), the bar
+/// keeps showing this window, so a setting can be tried without clicking
+/// away first.
+static LAST_WINDOW: Mutex<Option<(isize, String)>> = Mutex::new(None);
+
 pub struct TitleModule {
     hooks: Vec<HWINEVENTHOOK>,
+    show_icon: bool,
 }
 
 impl TitleModule {
     pub fn new() -> Self {
-        TitleModule { hooks: Vec::new() }
+        TitleModule {
+            hooks: Vec::new(),
+            show_icon: true,
+        }
     }
 
     fn listen(&mut self) {
@@ -79,6 +91,17 @@ impl Module for TitleModule {
         "title"
     }
 
+    fn configure(&mut self, cfg: &BarCfg) {
+        // The settings window can turn the app icon on or off while a window
+        // keeps the focus. Read it again, and draw the title with the new
+        // choice.
+        if self.show_icon != cfg.title.show_icon {
+            self.show_icon = cfg.title.show_icon;
+            TITLE_DIRTY.store(true, Ordering::SeqCst);
+            crate::host::request_pump();
+        }
+    }
+
     fn start(&mut self, ui: &PanelWindow) {
         self.listen();
         ui.global::<TitleState>()
@@ -122,27 +145,90 @@ fn window_title(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buf[..n as usize])
 }
 
-/// The focused window's title, or nothing while our own bar has the focus.
-fn focused_title() -> String {
+enum Focus {
+    /// A window that is not ours, with its title.
+    Other(HWND, String),
+    /// One of our own windows has the focus.
+    Own,
+    /// There is no foreground window.
+    None,
+}
+
+/// The focused window and its title.
+fn focused_window() -> Focus {
     unsafe {
         let fg = GetForegroundWindow();
         if fg.0.is_null() {
-            return String::new();
+            return Focus::None;
         }
         let root = GetAncestor(fg, GA_ROOTOWNER);
         let hwnd = if root.0.is_null() { fg } else { root };
-        let class = class_name(hwnd);
-        if class == "OfficiumseraPanelWindow" || class == "OfficiumseraSettingsWindow" {
-            return String::new();
+        if class_name(hwnd).starts_with("Officiumsera") {
+            return Focus::Own;
         }
-        window_title(hwnd)
+        Focus::Other(hwnd, window_title(hwnd))
     }
 }
 
+/// The last window that was not ours, if it still exists. Its title is read
+/// again because it can change while our window has the focus.
+fn last_window() -> Option<(HWND, String)> {
+    let mut last = LAST_WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+    let (hwnd, _) = last.as_mut()?;
+    let hwnd = HWND(*hwnd as *mut std::ffi::c_void);
+    unsafe {
+        if !IsWindow(hwnd).as_bool() {
+            *last = None;
+            return None;
+        }
+    }
+    let title = window_title(hwnd);
+    *last = Some((hwnd.0 as isize, title.clone()));
+    Some((hwnd, title))
+}
+
 fn update(ui: &PanelWindow) {
-    let title = focused_title();
+    let bar = crate::current_bar();
+    let show_icon = bar.title.show_icon;
+    let focused = match focused_window() {
+        Focus::Other(hwnd, title) => {
+            *LAST_WINDOW.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some((hwnd.0 as isize, title.clone()));
+            Some((hwnd, title))
+        }
+        Focus::Own => last_window(),
+        Focus::None => None,
+    };
+    let title = focused
+        .as_ref()
+        .map(|(_, title)| title.clone())
+        .unwrap_or_default();
     let g = ui.global::<TitleState>();
     if g.get_title() != title {
         g.set_title(title.into());
+    }
+    if g.get_show_icon() != show_icon {
+        g.set_show_icon(show_icon);
+    }
+    let icon = if show_icon {
+        focused
+            .filter(|(_, title)| !title.is_empty())
+            .and_then(|(hwnd, _)| {
+                let look = crate::current_config()
+                    .icons
+                    .look(&bar.panel.text_color, &bar.panel.background);
+                crate::modules::icons::window_icon_now(hwnd, 32, look)
+            })
+    } else {
+        None
+    };
+    match icon {
+        Some(image) => {
+            g.set_has_icon(true);
+            g.set_icon(image);
+        }
+        None => {
+            g.set_has_icon(false);
+        }
     }
 }

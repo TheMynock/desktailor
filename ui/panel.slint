@@ -21,6 +21,8 @@ export struct ModuleSlot {
     // The frame under the module: 0 flat, 1 raised, 2 sunken. Comes from the
     // module's own `[bar.<module>] style` setting.
     frame: int,
+    // True when a divider line comes before this module.
+    divider: bool,
 }
 
 export struct TaskItem {
@@ -106,14 +108,11 @@ export global ClockState {
 // The name of the focused window (see src/modules/title.rs).
 export global TitleState {
     in property <string> title;
-    // Right click: the module's menu.
-    callback context();
-}
-
-// The output of the command module (see src/modules/command.rs).
-export global CommandState {
-    in property <string> text;
-    callback run();
+    // The icon of the focused window, when it has one.
+    in property <bool> has-icon: false;
+    // From [bar.title] show_icon: false hides the app icon.
+    in property <bool> show-icon: true;
+    in property <image> icon;
     // Right click: the module's menu.
     callback context();
 }
@@ -273,6 +272,17 @@ export global MonitorState {
     callback context();
 }
 
+// One shared hover shape for the modules on the bar.
+component ModuleHover inherits Rectangle {
+    in property <bool> active: false;
+    x: 0px;
+    y: 0px;
+    width: 100%;
+    height: 100%;
+    border-radius: 6px;
+    background: root.active ? PanelTheme.hover : transparent;
+}
+
 // ---------------------------------------------------------------- clock ----
 // Orientation-aware: one line + date on horizontal bars, stacked digits on
 // vertical bars.
@@ -281,6 +291,8 @@ component ClockModule inherits Rectangle {
     // 0 no date, 1 the date below the time, 2 the date beside it.
     in property <int> date-mode: 1;
     border-radius: 6px;
+
+    ModuleHover { active: clock-ta.has-hover; }
 
     // A very thin bar has room for the time only. The date goes first, then
     // the am/pm suffix. 22px is the height one small text line needs.
@@ -1711,6 +1723,9 @@ component SystemModule inherits Rectangle {
 // Virtual desktops: switch to the one before or after this one.
 component DesktopsModule inherits Rectangle {
     in property <bool> vertical;
+
+    ModuleHover { active: desk-ta.has-hover; }
+
     // On a vertical bar the arrows shrink with the bar and the label steps
     // aside when there is no room for it, so the module fits any bar
     // thickness and length.
@@ -1719,7 +1734,7 @@ component DesktopsModule inherits Rectangle {
     property <length> v-btn: root.v-roomy ? root.v-arrow : Math.min(root.v-arrow, Math.max(8px, (root.height - 4px) / 2));
 
     // Right click anywhere on the module: its menu.
-    TouchArea {
+    desk-ta := TouchArea {
         pointer-event(event) => {
             if (event.kind == PointerEventKind.up && event.button == PointerEventButton.right) {
                 DesktopsState.context();
@@ -1734,14 +1749,18 @@ component DesktopsModule inherits Rectangle {
         height: 26px;
         border-radius: 5px;
         background: dk-prev.has-hover ? PanelTheme.hover : transparent;
-        Text {
-            width: 100%;
-            height: 100%;
-            text: "‹";
-            color: PanelTheme.text;
-            font-size: 17px;
-            horizontal-alignment: center;
-            vertical-alignment: center;
+        Path {
+            x: (parent.width - 8px) / 2;
+            y: (parent.height - 12px) / 2;
+            width: 8px;
+            height: 12px;
+            viewbox-width: 8;
+            viewbox-height: 12;
+            commands: "M 6 1 L 1 6 L 6 11";
+            stroke: PanelTheme.text;
+            stroke-width: 1.8px;
+            stroke-line-cap: round;
+            stroke-line-join: round;
         }
         dk-prev := TouchArea {
             pointer-event(event) => {
@@ -1762,7 +1781,7 @@ component DesktopsModule inherits Rectangle {
         height: root.height;
         text: DesktopsState.label;
         color: PanelTheme.text;
-        font-size: 11px;
+        font-size: root.height < 32px ? 10px : 11px;
         horizontal-alignment: center;
         vertical-alignment: center;
         overflow: elide;
@@ -1774,14 +1793,18 @@ component DesktopsModule inherits Rectangle {
         height: 26px;
         border-radius: 5px;
         background: dk-next.has-hover ? PanelTheme.hover : transparent;
-        Text {
-            width: 100%;
-            height: 100%;
-            text: "›";
-            color: PanelTheme.text;
-            font-size: 17px;
-            horizontal-alignment: center;
-            vertical-alignment: center;
+        Path {
+            x: (parent.width - 8px) / 2;
+            y: (parent.height - 12px) / 2;
+            width: 8px;
+            height: 12px;
+            viewbox-width: 8;
+            viewbox-height: 12;
+            commands: "M 2 1 L 7 6 L 2 11";
+            stroke: PanelTheme.text;
+            stroke-width: 1.8px;
+            stroke-line-cap: round;
+            stroke-line-join: round;
         }
         dk-next := TouchArea {
             pointer-event(event) => {
@@ -1803,15 +1826,19 @@ component DesktopsModule inherits Rectangle {
         height: root.v-btn;
         border-radius: 5px;
         background: dkv-prev.has-hover ? PanelTheme.hover : transparent;
-        Text {
-            width: 100%;
-            height: 100%;
-            text: "‹";
+        Path {
+            x: (parent.width - Math.min(8px, root.v-btn * 0.4)) / 2;
+            y: (parent.height - Math.min(12px, root.v-btn * 0.55)) / 2;
+            width: Math.min(8px, root.v-btn * 0.4);
+            height: Math.min(12px, root.v-btn * 0.55);
+            viewbox-width: 8;
+            viewbox-height: 12;
+            commands: "M 6 1 L 1 6 L 6 11";
             transform-rotation: 90deg;
-            color: PanelTheme.text;
-            font-size: root.v-btn < 20px ? 15px : 20px;
-            horizontal-alignment: center;
-            vertical-alignment: center;
+            stroke: PanelTheme.text;
+            stroke-width: 1.8px;
+            stroke-line-cap: round;
+            stroke-line-join: round;
         }
         dkv-prev := TouchArea {
             pointer-event(event) => {
@@ -1844,15 +1871,19 @@ component DesktopsModule inherits Rectangle {
         height: root.v-btn;
         border-radius: 5px;
         background: dkv-next.has-hover ? PanelTheme.hover : transparent;
-        Text {
-            width: 100%;
-            height: 100%;
-            text: "›";
+        Path {
+            x: (parent.width - Math.min(8px, root.v-btn * 0.4)) / 2;
+            y: (parent.height - Math.min(12px, root.v-btn * 0.55)) / 2;
+            width: Math.min(8px, root.v-btn * 0.4);
+            height: Math.min(12px, root.v-btn * 0.55);
+            viewbox-width: 8;
+            viewbox-height: 12;
+            commands: "M 2 1 L 7 6 L 2 11";
             transform-rotation: -90deg;
-            color: PanelTheme.text;
-            font-size: root.v-btn < 20px ? 15px : 20px;
-            horizontal-alignment: center;
-            vertical-alignment: center;
+            stroke: PanelTheme.text;
+            stroke-width: 1.8px;
+            stroke-line-cap: round;
+            stroke-line-join: round;
         }
         dkv-next := TouchArea {
             pointer-event(event) => {
@@ -1873,76 +1904,96 @@ component DesktopsModule inherits Rectangle {
 // program's menus, which Windows does not let a bar do.
 component TitleModule inherits Rectangle {
     in property <bool> vertical;
+    // The text shrinks with the bar, the same way the clock does.
+    property <length> icon: root.height < 32px ? 14px : 18px;
+    property <length> text-size: root.height < 30px ? 10px : (root.height < 40px ? 11px : 12px);
+    property <bool> icon-on: TitleState.has-icon && TitleState.show-icon;
 
-    if !root.vertical : Text {
+    ModuleHover { active: title-ta.has-hover; }
+
+    if !root.vertical && root.icon-on : HorizontalLayout {
+        x: 6px;
+        width: parent.width - 12px;
+        height: 100%;
+        alignment: start;
+        spacing: 6px;
+
+        Rectangle {
+            width: root.icon;
+            height: parent.height;
+
+            Image {
+                x: 0px;
+                y: (parent.height - root.icon) / 2;
+                width: root.icon;
+                height: root.icon;
+                source: TitleState.icon;
+                image-fit: contain;
+            }
+        }
+        Text {
+            text: TitleState.title;
+            color: PanelTheme.text;
+            font-size: root.text-size;
+            vertical-alignment: center;
+            horizontal-alignment: left;
+            overflow: elide;
+        }
+    }
+    if !root.vertical && !root.icon-on : Text {
         x: 6px;
         width: parent.width - 12px;
         height: parent.height;
         text: TitleState.title;
         color: PanelTheme.text;
-        font-size: 12px;
+        font-size: root.text-size;
         vertical-alignment: center;
         horizontal-alignment: left;
         overflow: elide;
     }
-    if root.vertical : Text {
+    if root.vertical && root.icon-on : VerticalLayout {
+        alignment: center;
+        spacing: 1px;
+
+        Rectangle {
+            width: 100%;
+            height: root.icon;
+
+            Image {
+                x: (parent.width - root.icon) / 2;
+                y: 0px;
+                width: root.icon;
+                height: root.icon;
+                source: TitleState.icon;
+                image-fit: contain;
+            }
+        }
+        Text {
+            width: 100%;
+            text: TitleState.title;
+            color: PanelTheme.text;
+            font-size: root.height < 40px ? 9px : 10px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    if root.vertical && !root.icon-on : Text {
         width: 100%;
         height: 100%;
         text: TitleState.title;
         color: PanelTheme.text;
-        font-size: 11px;
+        font-size: root.height < 40px ? 10px : 11px;
         horizontal-alignment: center;
         vertical-alignment: center;
         overflow: elide;
     }
 
     // Right click: the module's menu.
-    TouchArea {
+    title-ta := TouchArea {
         pointer-event(event) => {
             if (event.kind == PointerEventKind.up && event.button == PointerEventButton.right) {
                 TitleState.context();
-            }
-        }
-    }
-}
-
-// -------------------------------------------------------------- command ----
-// The first line a command printed (see src/modules/command.rs). A click runs
-// the command again.
-component CommandModule inherits Rectangle {
-    in property <bool> vertical;
-
-    if !root.vertical : Text {
-        x: 6px;
-        width: parent.width - 12px;
-        height: parent.height;
-        text: CommandState.text;
-        color: PanelTheme.text;
-        font-size: 12px;
-        vertical-alignment: center;
-        horizontal-alignment: left;
-        overflow: elide;
-    }
-    if root.vertical : Text {
-        width: 100%;
-        height: 100%;
-        text: CommandState.text;
-        color: PanelTheme.text;
-        font-size: 11px;
-        horizontal-alignment: left;
-        vertical-alignment: center;
-        overflow: elide;
-    }
-
-    // Left click: run the command now. Right click: the module's menu.
-    run-area := TouchArea {
-        pointer-event(event) => {
-            if (event.kind == PointerEventKind.up) {
-                if (event.button == PointerEventButton.right) {
-                    CommandState.context();
-                } else if (event.button == PointerEventButton.left) {
-                    CommandState.run();
-                }
             }
         }
     }
@@ -1955,6 +2006,9 @@ component CommandModule inherits Rectangle {
 // bar the number goes below the speaker instead.
 component VolumeModule inherits Rectangle {
     in property <bool> vertical;
+
+    ModuleHover { active: vol-ta.has-hover; }
+
     // The speaker is as big as the bar's task icons: it fills its cell up to
     // 20px, and keeps 14px on a thin bar.
     property <length> icon: Math.max(14px, Math.min(20px, root.height - 12px));
@@ -1985,7 +2039,7 @@ component VolumeModule inherits Rectangle {
                 viewbox-width: 24;
                 viewbox-height: 24;
                 commands: "M 2.5 8.5 L 8 8.5 L 14 2.5 L 14 21.5 L 8 15.5 L 2.5 15.5 Z";
-                fill: VolumeState.muted ? #ff3b30 : #ffffff;
+                fill: VolumeState.muted ? #ff3b30 : PanelTheme.text;
                 stroke: #000000;
                 stroke-width: 1.6px;
             }
@@ -2014,7 +2068,7 @@ component VolumeModule inherits Rectangle {
             viewbox-width: 24;
             viewbox-height: 24;
             commands: "M 2.5 8.5 L 8 8.5 L 14 2.5 L 14 21.5 L 8 15.5 L 2.5 15.5 Z";
-            fill: VolumeState.muted ? #ff3b30 : #ffffff;
+            fill: VolumeState.muted ? #ff3b30 : PanelTheme.text;
             stroke: #000000;
             stroke-width: 1.6px;
         }
@@ -2035,7 +2089,7 @@ component VolumeModule inherits Rectangle {
 
     // Left click: mute or unmute. Middle click: the volume mixer. Right
     // click: the module's menu.
-    TouchArea {
+    vol-ta := TouchArea {
         pointer-event(event) => {
             if (event.kind == PointerEventKind.up) {
                 if (event.button == PointerEventButton.right) {
@@ -2215,16 +2269,19 @@ component AlbumCover inherits Rectangle {
 // the module opens the playlist window (see src/player.rs).
 component MediaModule inherits Rectangle {
     in property <bool> vertical;
+
+    ModuleHover { active: media-ta.has-hover; }
+
     property <length> key: 24px;
     property <length> gap: 2px;
     property <length> group: root.key * 3 + root.gap * 2;
     // A horizontal module with room for two lines: name above.
     property <bool> stacked: !root.vertical && root.width >= 140px && root.height >= 36px;
     property <bool> show-title: !root.vertical && (root.stacked || root.width >= 140px);
-    // The cover takes the full height of the bar, so it grows with the bar.
+    // The cover is inset a little instead of touching the bar edges.
     // Without a cover, a generic music cover fills the same place.
     property <bool> show-cover: !root.vertical && MediaState.has-track && root.width >= (root.stacked ? 140px : (root.show-title ? 210px : 124px));
-    property <length> cover-size: root.height;
+    property <length> cover-size: Math.max(0px, root.height - 10px);
     property <length> cover-gap: root.show-cover ? 4px : 0px;
     property <length> left: 4px + (root.show-cover ? root.cover-size + root.cover-gap : 0px);
     // A vertical bar: a square cover above the buttons when there is room.
@@ -2245,7 +2302,7 @@ component MediaModule inherits Rectangle {
 
     // A left click on the empty part or on the title opens the playlist. A
     // right click opens the module's menu.
-    TouchArea {
+    media-ta := TouchArea {
         pointer-event(event) => {
             if (event.kind == PointerEventKind.up) {
                 if (event.button == PointerEventButton.right) {
@@ -2366,6 +2423,25 @@ component MediaModule inherits Rectangle {
         vertical-alignment: center;
         overflow: elide;
     }
+
+    // The track and the played part along the bottom edge, under the cover.
+    if MediaState.has-track && MediaState.duration > 0 : Rectangle {
+        x: 4px;
+        y: root.height - 4px;
+        width: Math.max(0px, root.width - 8px);
+        height: 3px;
+        border-radius: 1.5px;
+        background: PanelTheme.text;
+        opacity: 0.22;
+    }
+    if MediaState.has-track && MediaState.duration > 0 : Rectangle {
+        x: 4px;
+        y: root.height - 4px;
+        width: Math.max(0px, (root.width - 8px) * Math.max(0.0, Math.min(1.0, MediaState.position / MediaState.duration)));
+        height: 3px;
+        border-radius: 1.5px;
+        background: PanelTheme.accent;
+    }
 }
 
 // ------------------------------------------------------------------ weather ---
@@ -2473,6 +2549,9 @@ component WeatherIcon inherits Rectangle {
 // is the size of a task icon, so it grows with the bar in the same way.
 component WeatherModule inherits Rectangle {
     in property <bool> vertical;
+
+    ModuleHover { active: weather-ta.has-hover || WeatherState.open; }
+
     in property <length> icon-size: 24px;
     property <bool> beside: !root.vertical || root.width >= root.icon-size + 28px;
     // The temperature under the picture, and where the block starts, so the
@@ -2536,7 +2615,7 @@ component WeatherModule inherits Rectangle {
     }
 
     // Left click: open or close the details. Right click: the module's menu.
-    TouchArea {
+    weather-ta := TouchArea {
         pointer-event(event) => {
             if (event.kind == PointerEventKind.up) {
                 if (event.button == PointerEventButton.right) {
@@ -2587,7 +2666,16 @@ component MonitorGraph inherits Rectangle {
         height: Math.max(1px, value * root.height);
         y: root.height - self.height;
         background: root.ink;
-        opacity: 0.65;
+        opacity: 0.5;
+    }
+    // A quiet baseline under the graph.
+    Rectangle {
+        x: 0px;
+        y: root.height - 1px;
+        width: 100%;
+        height: 1px;
+        background: root.ink;
+        opacity: 0.18;
     }
 }
 
@@ -2596,8 +2684,9 @@ component MonitorGraph inherits Rectangle {
 // above that; a thin bar uses one compact line and a separator per part.
 component MonitorModule inherits Rectangle {
     in property <bool> vertical;
-    border-radius: 6px;
-    background: mon-ta.has-hover ? PanelTheme.hover-soft : (MonitorState.open ? #ffffff14 : transparent);
+
+    ModuleHover { active: mon-ta.has-hover || MonitorState.open; }
+
     property <bool> compact: !root.vertical && root.height < 36px;
     property <bool> stacked: !root.vertical && root.height >= 36px;
     property <bool> graphs: !root.vertical && root.height >= 60px;
@@ -2770,6 +2859,15 @@ component MonitorModule inherits Rectangle {
             vertical-alignment: center;
             overflow: elide;
         }
+        // A faint line between the cells on a normal bar.
+        if root.stacked && i > 0 : Rectangle {
+            x: -3px;
+            y: 4px;
+            width: 1px;
+            height: parent.height - 8px;
+            background: PanelTheme.text;
+            opacity: 0.18;
+        }
     }
 
     // Left click: the detail panel. Right click: the module's menu.
@@ -2908,8 +3006,187 @@ export component MonitorPopup inherits Window {
     in property <[MonitorRow]> cpus;
     // Where the "Per-core CPU" heading sits, in logical pixels.
     in property <length> core-title-y: -100px;
+    // Height of all the readings, and where the view is scrolled to.
+    in property <length> content-height: 0px;
+    in-out property <length> view-y: 0px;
+    // Height of the scrolling part, above the Task Manager button.
+    property <length> view-height: Math.max(0px, root.height - 40px);
+    property <length> travel: Math.max(0px, root.content-height - root.view-height);
     // Open Windows Task Manager.
     callback task_manager();
+
+    // Scroll by wheel steps; a positive count scrolls up.
+    public function scroll-steps(steps: int) {
+        root.view-y = Math.max(0px, Math.min(root.travel, root.view-y - steps * 44px));
+    }
+
+    background: PopupTheme.background;
+    default-font-family: PopupTheme.font;
+
+    // The readings scroll when the list is taller than the window. The header
+    // and the Task Manager button stay in place.
+    readings := Flickable {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.view-height;
+        content-width: self.width;
+        content-height: Math.max(root.content-height, self.height);
+        content-y: -root.view-y;
+        interactive: false;
+        mouse-drag-pan-enabled: false;
+
+        // Each reading sits in a card, with a thin bar when the value is a
+        // percentage. The group heading is drawn above the first card of its
+        // group.
+        for row[i] in root.rows : Rectangle {
+            // This Text is a child of the card below, so its position is
+            // relative to the card (x: 10px, y: row.y in the window).
+            if row.heading != "" : Text {
+                x: 2px;
+                y: -22px;
+                width: root.width - 24px;
+                height: 18px;
+                text: row.heading;
+                color: PopupTheme.dim;
+                font-size: 10px;
+                font-weight: 600;
+                vertical-alignment: bottom;
+                overflow: elide;
+            }
+            x: 10px;
+            y: row.y;
+            width: root.width - 20px;
+            height: 28px;
+            border-radius: 5px;
+            background: PopupTheme.faint;
+
+            Text {
+                x: 8px;
+                y: 0px;
+                width: parent.width * 0.48 - 8px;
+                height: row.fraction >= 0 ? parent.height - 6px : parent.height;
+                text: row.label;
+                color: PopupTheme.dim;
+                font-size: 11px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Text {
+                x: parent.width * 0.48;
+                y: 0px;
+                width: parent.width * 0.52 - 8px;
+                height: row.fraction >= 0 ? parent.height - 6px : parent.height;
+                text: row.value;
+                color: PopupTheme.text;
+                font-size: 11px;
+                font-weight: 600;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            if row.fraction >= 0 : Rectangle {
+                x: 8px;
+                y: parent.height - 6px;
+                width: parent.width - 16px;
+                height: 2px;
+                border-radius: 1px;
+                background: PopupTheme.hover;
+
+                Rectangle {
+                    width: parent.width * Math.max(0.0, Math.min(1.0, row.fraction));
+                    height: parent.height;
+                    border-radius: 1px;
+                    background: PopupTheme.accent;
+                }
+            }
+        }
+
+        // The per-core CPU readings: four to a line, each in a small card with
+        // a bar under its words.
+        if root.cpus.length > 0 : Text {
+            x: 12px;
+            y: root.core-title-y;
+            width: root.width - 24px;
+            height: 20px;
+            text: "Per-core CPU";
+            color: PopupTheme.dim;
+            font-size: 10px;
+            font-weight: 600;
+            vertical-alignment: bottom;
+            overflow: elide;
+        }
+        for cpu[i] in root.cpus : Rectangle {
+            x: 10px + Math.mod(i, 4) * ((root.width - 20px) / 4);
+            y: cpu.y;
+            width: (root.width - 20px) / 4 - 3px;
+            height: 32px;
+            border-radius: 4px;
+            background: PopupTheme.faint;
+
+            Text {
+                x: 5px;
+                y: 0px;
+                width: parent.width - 32px;
+                height: parent.height - 6px;
+                text: cpu.label;
+                color: PopupTheme.dim;
+                font-size: 9px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Text {
+                x: parent.width - 32px;
+                y: 0px;
+                width: 28px;
+                height: parent.height - 6px;
+                text: cpu.value;
+                color: PopupTheme.text;
+                font-size: 10px;
+                font-weight: 600;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            if cpu.fraction >= 0 : Rectangle {
+                x: 5px;
+                y: parent.height - 6px;
+                width: parent.width - 10px;
+                height: 2px;
+                border-radius: 1px;
+                background: PopupTheme.hover;
+
+                Rectangle {
+                    width: parent.width * Math.max(0.0, Math.min(1.0, cpu.fraction));
+                    height: parent.height;
+                    border-radius: 1px;
+                    background: PopupTheme.accent;
+                }
+            }
+        }
+    }
+
+    // The header stays over the scrolling list.
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: 30px;
+        background: PopupTheme.background;
+
+        Text {
+            x: 12px;
+            y: 4px;
+            width: root.width - 24px;
+            height: 22px;
+            text: "Monitors";
+            color: PopupTheme.text;
+            font-size: 12px;
+            font-weight: 600;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
 
     // The Task Manager button along the bottom.
     Rectangle {
@@ -2931,148 +3208,55 @@ export component MonitorPopup inherits Window {
         tm-button := TouchArea { clicked => { root.task_manager(); } }
     }
 
-    background: PopupTheme.background;
-    default-font-family: PopupTheme.font;
+    // A scroll bar beside the readings when they do not all fit.
+    sb := Rectangle {
+        visible: root.content-height > root.view-height;
+        x: root.width - 13px;
+        y: 32px;
+        width: 12px;
+        height: Math.max(0px, root.view-height - 36px);
+        property <length> track-h: Math.max(0px, root.view-height - 36px);
+        property <length> thumb-h: Math.max(18px, self.track-h * (root.view-height - 30px) / Math.max(root.content-height - 30px, 1px));
+        property <length> travel: Math.max(self.track-h - self.thumb-h, 1px);
+        property <length> thumb-y: Math.min(self.travel, root.view-y / Math.max(root.travel, 1px) * self.travel);
 
-    Text {
-        x: 12px;
-        y: 8px;
-        width: root.width - 24px;
-        height: 20px;
-        text: "Monitors";
-        color: PopupTheme.text;
-        font-size: 12px;
-        font-weight: 600;
-        vertical-alignment: center;
-        overflow: elide;
-    }
-
-    // Each reading sits in a card, with a thin bar when the value is a
-    // percentage. The group heading is drawn above the first card of its
-    // group.
-    for row[i] in root.rows : Rectangle {
-        // This Text is a child of the card below, so its position is relative
-        // to the card (x: 10px, y: row.y in the window).
-        if row.heading != "" : Text {
-            x: 2px;
-            y: -22px;
-            width: root.width - 24px;
-            height: 18px;
-            text: row.heading;
-            color: PopupTheme.dim;
-            font-size: 10px;
-            font-weight: 600;
-            vertical-alignment: bottom;
-            overflow: elide;
+        function jump(y: length, grab: length) {
+            let top = Math.min(sb.travel, Math.max(0px, y - grab));
+            root.view-y = top / sb.travel * root.travel;
         }
-        x: 10px;
-        y: row.y;
-        width: root.width - 20px;
-        height: 28px;
-        border-radius: 5px;
-        background: PopupTheme.faint;
 
-        Text {
-            x: 8px;
-            y: 0px;
-            width: parent.width * 0.48 - 8px;
-            height: row.fraction >= 0 ? parent.height - 6px : parent.height;
-            text: row.label;
-            color: PopupTheme.dim;
-            font-size: 11px;
-            vertical-alignment: center;
-            overflow: elide;
+        Rectangle {
+            x: 3px;
+            width: 6px;
+            height: 100%;
+            border-radius: 3px;
+            background: PopupTheme.faint;
         }
-        Text {
-            x: parent.width * 0.48;
-            y: 0px;
-            width: parent.width * 0.52 - 8px;
-            height: row.fraction >= 0 ? parent.height - 6px : parent.height;
-            text: row.value;
-            color: PopupTheme.text;
-            font-size: 11px;
-            font-weight: 600;
-            horizontal-alignment: right;
-            vertical-alignment: center;
-            overflow: elide;
+        Rectangle {
+            x: 3px;
+            y: sb.thumb-y;
+            width: 6px;
+            height: sb.thumb-h;
+            border-radius: 3px;
+            background: sb-ta.pressed || sb-ta.has-hover ? PopupTheme.dim : PopupTheme.hover;
         }
-        if row.fraction >= 0 : Rectangle {
-            x: 8px;
-            y: parent.height - 6px;
-            width: parent.width - 16px;
-            height: 2px;
-            border-radius: 1px;
-            background: PopupTheme.hover;
+        sb-ta := TouchArea {
+            property <length> grab: 0px;
+            width: 100%;
+            height: 100%;
 
-            Rectangle {
-                width: parent.width * Math.max(0.0, Math.min(1.0, row.fraction));
-                height: parent.height;
-                border-radius: 1px;
-                background: PopupTheme.accent;
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                    let y = self.mouse-y;
+                    if (y >= sb.thumb-y && y <= sb.thumb-y + sb.thumb-h) {
+                        self.grab = y - sb.thumb-y;
+                    } else {
+                        self.grab = sb.thumb-h / 2;
+                        sb.jump(y, self.grab);
+                    }
+                }
             }
-        }
-    }
-
-    // The per-core CPU readings: four to a line, each in a small card with a
-    // bar under its words.
-    if root.cpus.length > 0 : Text {
-        x: 12px;
-        y: root.core-title-y;
-        width: root.width - 24px;
-        height: 20px;
-        text: "Per-core CPU";
-        color: PopupTheme.dim;
-        font-size: 10px;
-        font-weight: 600;
-        vertical-alignment: bottom;
-        overflow: elide;
-    }
-    for cpu[i] in root.cpus : Rectangle {
-        x: 10px + Math.mod(i, 4) * ((root.width - 20px) / 4);
-        y: cpu.y;
-        width: (root.width - 20px) / 4 - 3px;
-        height: 32px;
-        border-radius: 4px;
-        background: PopupTheme.faint;
-
-        Text {
-            x: 5px;
-            y: 0px;
-            width: parent.width - 32px;
-            height: parent.height - 6px;
-            text: cpu.label;
-            color: PopupTheme.dim;
-            font-size: 9px;
-            vertical-alignment: center;
-            overflow: elide;
-        }
-        Text {
-            x: parent.width - 32px;
-            y: 0px;
-            width: 28px;
-            height: parent.height - 6px;
-            text: cpu.value;
-            color: PopupTheme.text;
-            font-size: 10px;
-            font-weight: 600;
-            horizontal-alignment: right;
-            vertical-alignment: center;
-            overflow: elide;
-        }
-        if cpu.fraction >= 0 : Rectangle {
-            x: 5px;
-            y: parent.height - 6px;
-            width: parent.width - 10px;
-            height: 2px;
-            border-radius: 1px;
-            background: PopupTheme.hover;
-
-            Rectangle {
-                width: parent.width * Math.max(0.0, Math.min(1.0, cpu.fraction));
-                height: parent.height;
-                border-radius: 1px;
-                background: PopupTheme.accent;
-            }
+            moved => { sb.jump(self.mouse-y, self.grab); }
         }
     }
 }
@@ -5350,6 +5534,10 @@ export global KeyboardState {
 // calendar window as the clock.
 export global CalendarState {
     in property <string> label: "";
+    // The day of the month, its short weekday and its short month.
+    in property <int> day: 1;
+    in property <string> weekday: "";
+    in property <string> month: "";
     callback open();
     // Right click: the module's menu.
     callback context();
@@ -5443,17 +5631,23 @@ export global DesktopsState {
 
 component KeyboardModule inherits Rectangle {
     in property <bool> vertical;
+    property <length> text-size: root.vertical
+        ? (root.height < 40px ? 10px : 11px)
+        : (root.height < 30px ? 10px : (root.height < 40px ? 11px : 12px));
+
+    ModuleHover { active: kbd-ta.has-hover; }
+
     Text {
         width: 100%;
         height: 100%;
         text: KeyboardState.label;
         color: PanelTheme.text;
-        font-size: 12px;
+        font-size: root.text-size;
         horizontal-alignment: center;
         vertical-alignment: center;
         overflow: elide;
     }
-    TouchArea {
+    kbd-ta := TouchArea {
         pointer-event(event) => {
             if (event.kind == PointerEventKind.up) {
                 if (event.button == PointerEventButton.right) {
@@ -5468,18 +5662,104 @@ component KeyboardModule inherits Rectangle {
 
 component CalendarModule inherits Rectangle {
     in property <bool> vertical;
-    Text {
-        x: 4px;
-        width: root.width - 8px;
+    property <length> text-size: root.height < 30px ? 10px : (root.height < 40px ? 11px : 12px);
+    property <length> page: root.height < 34px ? 16px : (root.height < 40px ? 18px : 20px);
+
+    ModuleHover { active: cal-ta.has-hover; }
+
+    // A small calendar page with the day number in it, beside the weekday.
+    if !root.vertical : HorizontalLayout {
+        alignment: center;
+        spacing: 5px;
+
+        Rectangle {
+            width: root.page;
+            height: root.height;
+
+            Rectangle {
+                y: (parent.height - root.page) / 2;
+                width: root.page;
+                height: root.page;
+
+                Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: 100%;
+                    height: 100%;
+                    border-radius: 2px;
+                    border-width: 1.3px;
+                    border-color: PanelTheme.text;
+                    background: transparent;
+                }
+                Rectangle {
+                    x: 1px;
+                    y: 1px;
+                    width: parent.width - 2px;
+                    height: 4px;
+                    border-radius: 1px;
+                    background: PanelTheme.accent;
+                }
+                Text {
+                    x: 0px;
+                    y: 4px;
+                    width: 100%;
+                    height: parent.height - 5px;
+                    text: "\{CalendarState.day}";
+                    color: PanelTheme.text;
+                    font-size: root.page < 18px ? 8px : (root.page < 20px ? 9px : 10px);
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+        Text {
+            text: CalendarState.weekday;
+            color: PanelTheme.text;
+            font-size: root.text-size;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    if root.vertical && root.height >= 34px : VerticalLayout {
+        alignment: center;
+        spacing: 2px;
+
+        Rectangle {
+            width: 100%;
+            height: root.page;
+
+            Rectangle {
+                x: (parent.width - root.page) / 2;
+                width: root.page;
+                height: root.page;
+
+                Rectangle { x: 0px; y: 0px; width: 100%; height: 100%; border-radius: 2px; border-width: 1.3px; border-color: PanelTheme.text; background: transparent; }
+                Rectangle { x: 1px; y: 1px; width: parent.width - 2px; height: 4px; border-radius: 1px; background: PanelTheme.accent; }
+                Text { x: 0px; y: 4px; width: 100%; height: parent.height - 5px; text: "\{CalendarState.day}"; color: PanelTheme.text; font-size: root.page < 18px ? 8px : (root.page < 20px ? 9px : 10px); font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+            }
+        }
+        Text {
+            width: 100%;
+            text: CalendarState.weekday;
+            color: PanelTheme.text;
+            font-size: root.height < 40px ? 9px : 10px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    if root.vertical && root.height < 34px : Text {
+        width: 100%;
         height: 100%;
         text: CalendarState.label;
         color: PanelTheme.text;
-        font-size: 12px;
+        font-size: 10px;
         horizontal-alignment: center;
         vertical-alignment: center;
         overflow: elide;
     }
-    TouchArea {
+    cal-ta := TouchArea {
         pointer-event(event) => {
             if (event.kind == PointerEventKind.up) {
                 if (event.button == PointerEventButton.right) {
@@ -5495,6 +5775,9 @@ component CalendarModule inherits Rectangle {
 // A small trash can: lid, handle and body.
 component RecycleModule inherits Rectangle {
     in property <bool> vertical;
+
+    ModuleHover { active: rec-ta.has-hover; }
+
     property <length> size: Math.min(root.width, root.height) * 0.5;
     property <length> ox: (root.width - root.size) / 2;
     property <length> oy: (root.height - root.size) / 2;
@@ -5505,13 +5788,13 @@ component RecycleModule inherits Rectangle {
     if RecycleState.full : Rectangle {
         x: root.ox + root.size * 0.24; y: root.oy + root.size * 0.32;
         width: root.size * 0.52; height: root.size * 0.52;
-        border-radius: 1px; background: PanelTheme.text; opacity: 0.35;
+        border-radius: 1px; background: PanelTheme.accent; opacity: 0.45;
     }
     if !RecycleState.full : Rectangle { x: root.ox + root.size * 0.36; y: root.oy + root.size * 0.40; width: 1.5px; height: root.size * 0.36; background: PanelTheme.text; }
     if !RecycleState.full : Rectangle { x: root.ox + root.size * 0.62; y: root.oy + root.size * 0.40; width: 1.5px; height: root.size * 0.36; background: PanelTheme.text; }
     if RecycleState.full : Rectangle { x: root.ox + root.size * 0.34; y: root.oy + root.size * 0.46; width: root.size * 0.14; height: root.size * 0.24; background: PanelTheme.text; border-radius: 1px; }
     if RecycleState.full : Rectangle { x: root.ox + root.size * 0.53; y: root.oy + root.size * 0.42; width: root.size * 0.14; height: root.size * 0.28; background: PanelTheme.text; border-radius: 1px; }
-    TouchArea {
+    rec-ta := TouchArea {
         pointer-event(event) => {
             if (event.kind == PointerEventKind.up) {
                 if (event.button == PointerEventButton.right) {
@@ -5535,7 +5818,7 @@ component ShowDesktopModule inherits Rectangle {
     property <length> ox: (root.width - root.size) / 2;
     property <length> oy: (root.height - root.size) / 2;
 
-    background: sd-ta.has-hover ? PanelTheme.hover : transparent;
+    ModuleHover { active: sd-ta.has-hover; }
 
     // A pixel with no alpha lets the mouse through on a layered window. This
     // keeps the cell clickable on a clear bar, and draws nothing to the eye.
@@ -5714,13 +5997,16 @@ component ShowDesktopModule inherits Rectangle {
 // A small sheet of paper with a folded corner and two lines.
 component NotesModule inherits Rectangle {
     in property <bool> vertical;
+
+    ModuleHover { active: notes-ta.has-hover; }
+
     property <length> size: Math.min(root.width, root.height) * 0.46;
     property <length> ox: (root.width - root.size) / 2;
     property <length> oy: (root.height - root.size) / 2;
     Rectangle { x: root.ox; y: root.oy; width: root.size; height: root.size; border-radius: 2px; background: transparent; border-color: PanelTheme.text; border-width: 1.5px; }
     Rectangle { x: root.ox + root.size * 0.20; y: root.oy + root.size * 0.34; width: root.size * 0.60; height: 1.5px; background: PanelTheme.text; }
     Rectangle { x: root.ox + root.size * 0.20; y: root.oy + root.size * 0.58; width: root.size * 0.60; height: 1.5px; background: PanelTheme.text; }
-    TouchArea {
+    notes-ta := TouchArea {
         pointer-event(event) => {
             if (event.kind == PointerEventKind.up) {
                 if (event.button == PointerEventButton.right) {
@@ -5736,6 +6022,9 @@ component NotesModule inherits Rectangle {
 // A clipboard: a board with a clip along the top and two lines on the page.
 component ClipboardModule inherits Rectangle {
     in property <bool> vertical;
+
+    ModuleHover { active: clip-ta.has-hover; }
+
     opacity: ClipboardState.paused ? 0.4 : 1.0;
     property <length> size: Math.min(root.width, root.height) * 0.46;
     property <length> ox: (root.width - root.size) / 2;
@@ -5761,7 +6050,7 @@ component ClipboardModule inherits Rectangle {
     Rectangle { x: root.ox + root.size * 0.22; y: root.oy + root.size * 0.46; width: root.size * 0.56; height: 1.5px; background: PanelTheme.text; }
     Rectangle { x: root.ox + root.size * 0.22; y: root.oy + root.size * 0.68; width: root.size * 0.56; height: 1.5px; background: PanelTheme.text; }
     // Left click: the list of copied text. Right click: the module's menu.
-    TouchArea {
+    clip-ta := TouchArea {
         pointer-event(event) => {
             if (event.kind == PointerEventKind.up) {
                 if (event.button == PointerEventButton.right) {
@@ -5943,6 +6232,8 @@ component PetFace inherits Rectangle {
 component PetModule inherits Rectangle {
     in property <bool> vertical;
 
+    ModuleHover { active: pet-ta.has-hover; }
+
     property <length> box: Math.min(root.width, root.height);
     property <length> s: root.box * (PetState.size == 0 ? 0.56 : (PetState.size == 2 ? 0.96 : 0.76));
     property <length> ox: (root.width - root.s) / 2;
@@ -6021,7 +6312,7 @@ component PetModule inherits Rectangle {
     }
 
     // Left click: pet it. Right click: its menu.
-    TouchArea {
+    pet-ta := TouchArea {
         pointer-event(event) => {
             if (event.kind == PointerEventKind.up) {
                 if (event.button == PointerEventButton.right) {
@@ -6217,6 +6508,9 @@ component StopwatchIcon inherits Rectangle {
 
 component StopwatchModule inherits Rectangle {
     in property <bool> vertical;
+
+    ModuleHover { active: stop-ta.has-hover; }
+
     // Horizontal bar: the icon sits beside the time, both centred. Vertical
     // bar: the icon sits above the time, centred. A fixed-size item in a layout
     // sticks to the start edge, so each sits in a box that fills the layout.
@@ -6244,7 +6538,7 @@ component StopwatchModule inherits Rectangle {
             horizontal-alignment: center; vertical-alignment: center; overflow: elide;
         }
     }
-    TouchArea {
+    stop-ta := TouchArea {
         pointer-event(event) => {
             if (event.kind == PointerEventKind.up) {
                 if (event.button == PointerEventButton.right) {
@@ -6260,6 +6554,9 @@ component StopwatchModule inherits Rectangle {
 // A small framed picture: a sun and two mountains.
 component WallpaperModule inherits Rectangle {
     in property <bool> vertical;
+
+    ModuleHover { active: wall-ta.has-hover; }
+
     property <length> fw: Math.min(root.width, root.height) * 0.58;
     property <length> fh: root.fw * 0.74;
     property <length> ox: (root.width - root.fw) / 2;
@@ -6289,7 +6586,7 @@ component WallpaperModule inherits Rectangle {
             fill: PanelTheme.text;
         }
     }
-    TouchArea {
+    wall-ta := TouchArea {
         pointer-event(event) => {
             if (event.kind == PointerEventKind.up) {
                 if (event.button == PointerEventButton.right) {
@@ -6347,6 +6644,10 @@ export component PanelWindow inherits Window {
     in property <int> clock-date: 1;
     // `[bar.panel] radius`: round corners, in logical pixels.
     in property <length> corner-radius: 0px;
+    // `[bar.panel] module_style`: 0 plain, 1 pills, 2 underline.
+    in property <int> module-style: 0;
+    // `[bar.panel] dividers`: a thin line between modules.
+    in property <bool> dividers: false;
     // `[bar.showdesktop] icon`: 0 none, 1 window, 2 monitor, 3 overlap,
     // 4 desktop, 5 classic.
     in property <int> showdesktop-icon: 1;
@@ -6480,7 +6781,7 @@ export component PanelWindow inherits Window {
                             viewbox-width: 24;
                             viewbox-height: 24;
                             commands: "M 2.5 8.5 L 8 8.5 L 14 2.5 L 14 21.5 L 8 15.5 L 2.5 15.5 Z";
-                            fill: VolumeState.muted ? #ff3b30 : #ffffff;
+                            fill: VolumeState.muted ? #ff3b30 : PanelTheme.text;
                             stroke: #000000;
                             stroke-width: 1.6px;
                         }
@@ -6596,7 +6897,7 @@ export component PanelWindow inherits Window {
                         viewbox-width: 24;
                         viewbox-height: 24;
                         commands: "M 2.5 8.5 L 8 8.5 L 14 2.5 L 14 21.5 L 8 15.5 L 2.5 15.5 Z";
-                        fill: VolumeState.muted ? #ff3b30 : #ffffff;
+                        fill: VolumeState.muted ? #ff3b30 : PanelTheme.text;
                         stroke: #000000;
                         stroke-width: 1.6px;
                     }
@@ -6797,6 +7098,34 @@ export component PanelWindow inherits Window {
             background: slot.tint;
         }
 
+        // The bar's module shape: a soft pill behind each module, or a short
+        // line under each module.
+        if root.module-style == 1 : Rectangle {
+            x: 2px;
+            y: 2px;
+            width: parent.width - 4px;
+            height: parent.height - 4px;
+            border-radius: Math.min(8px, (parent.height - 4px) / 2);
+            background: PanelTheme.hover-soft;
+        }
+        if root.module-style == 2 && !root.vertical : Rectangle {
+            x: (parent.width - Math.min(24px, Math.max(0px, parent.width - 8px))) / 2;
+            y: parent.height - 2px;
+            width: Math.min(24px, Math.max(0px, parent.width - 8px));
+            height: 2px;
+            border-radius: 1px;
+            background: PanelTheme.accent;
+            opacity: 0.6;
+        }
+        if root.module-style == 2 && root.vertical : Rectangle {
+            x: parent.width - 2px;
+            y: (parent.height - Math.min(24px, Math.max(0px, parent.height - 8px))) / 2;
+            width: 2px;
+            height: Math.min(24px, Math.max(0px, parent.height - 8px));
+            border-radius: 1px;
+            background: PanelTheme.accent;
+            opacity: 0.6;
+        }
         // The module's frame, from its own setting. Raised is light on the top
         // and left; sunken is the other way round, pressed into the bar. Drawn
         // before the module, so its content sits inside.
@@ -6811,6 +7140,16 @@ export component PanelWindow inherits Window {
             Rectangle { x: 0px; y: 0px; width: 1px; height: parent.height; background: slot.frame == 2 ? #808080 : #ffffff; }
             Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: slot.frame == 2 ? #ffffff : #404040; }
             Rectangle { x: parent.width - 1px; y: 0px; width: 1px; height: parent.height; background: slot.frame == 2 ? #ffffff : #404040; }
+        }
+
+        // A thin divider line before the module, when the bar asks for them.
+        if slot.divider : Rectangle {
+            x: root.vertical ? 4px : 0px;
+            y: root.vertical ? 0px : 4px;
+            width: root.vertical ? parent.width - 8px : 1px;
+            height: root.vertical ? 1px : parent.height - 8px;
+            background: PanelTheme.text;
+            opacity: 0.18;
         }
 
         if slot.kind == "clock" : ClockModule {
@@ -6841,9 +7180,6 @@ export component PanelWindow inherits Window {
             has-tint: slot.has-tint;
         }
         if slot.kind == "title" : TitleModule {
-            vertical: root.vertical;
-        }
-        if slot.kind == "command" : CommandModule {
             vertical: root.vertical;
         }
         if slot.kind == "media" : MediaModule {

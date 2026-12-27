@@ -33,6 +33,9 @@ export global SettingsState {
     in property <int> dock-margin: 8;
     in property <int> padding: 8;
     in property <int> spacing: 6;
+    // `[bar.panel] module_style`: 0 plain, 1 pills, 2 underline.
+    in property <int> bar-module-style: 0;
+    in property <bool> bar-dividers: false;
     // 0 square, up to 40 rounded.
     in property <int> radius: 0;
     in property <int> opacity: 100;
@@ -296,6 +299,13 @@ export global SettingsState {
     in property <color> clock-background: transparent;
     in property <color> system-background: transparent;
     in property <color> title-background: transparent;
+    in property <bool> title-show-icon: true;
+    // The shared Style and Background rows on module pages that have no rows
+    // of their own for these. `module-style` is 0 flat, 1 raised, 2 sunken.
+    in property <bool> module-has-frame: false;
+    in property <bool> module-has-background: false;
+    in property <int> module-style: 0;
+    in property <color> module-background: transparent;
     // 0 = text on running apps, 1 = icons only
     in property <int> tasks-text: 0;
     // 0 = tooltip, 1 = live window preview
@@ -4378,6 +4388,34 @@ export component SettingsWindow inherits Window {
         }
 
         SettingRow {
+            label: "Module style";
+            help: "Plain leaves each module on the bar. Pills puts a soft rounded pill behind each module. Underline puts a short accent line under each module.";
+            help-id: 4083;
+            Pick {
+                x: 150px;
+                width: 250px;
+                y: 1px;
+                options: ["Plain", "Pills", "Underline"];
+                selected: SettingsState.bar-module-style;
+                picked(v) => { SettingsState.choose("module_style", v); }
+            }
+        }
+
+        SettingRow {
+            label: "Dividers";
+            help: "Draws a thin line between two modules.";
+            help-id: 4084;
+            Check {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                text: "Show dividers";
+                checked: SettingsState.bar-dividers;
+                toggled(v) => { SettingsState.choose("dividers", v ? 1 : 0); }
+            }
+        }
+
+        SettingRow {
             label: "Corners";
             help: "Round the bar's corners, 0 to 40 px.";
             help-id: 4017;
@@ -6213,9 +6251,51 @@ export component SettingsWindow inherits Window {
                 }
             }
 
+            // Shared Style and Background rows for the modules that have no
+            // rows of their own for them.
+            if SettingsState.module-has-frame : SettingRow {
+                label: "Style";
+                help: "The frame under the module: Flat, Raised or Sunken.";
+                help-id: 4081;
+                Pick {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    options: ["Flat", "Raised", "Sunken"];
+                    selected: SettingsState.module-style;
+                    picked(v) => { SettingsState.choose(SettingsState.module-kinds[SettingsState.page - 9] + ".style", v); }
+                }
+            }
+            if SettingsState.module-has-background : SettingRow {
+                label: "Background";
+                help: "The colour behind the module. A clear colour shows the bar's colour.";
+                help-id: 4082;
+                Swatch {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    height: 26px;
+                    value: SettingsState.module-background;
+                    key: SettingsState.module-kinds[SettingsState.page - 9] + ".background";
+                }
+            }
+
             // Every module can have a colour of its own. The swatch opens
             // Windows' colour picker; the bar's colour shows through when the
             // module has none.
+            if SettingsState.module-kinds[SettingsState.page - 9] == "title" : SettingRow {
+                label: "Show app icon";
+                help: "Show the icon of the focused window beside its name.";
+                help-id: 4091;
+                Check {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    text: "Show app icon";
+                    checked: SettingsState.title-show-icon;
+                    toggled(v) => { SettingsState.choose("title.show_icon", v ? 1 : 0); }
+                }
+            }
             if SettingsState.module-kinds[SettingsState.page - 9] == "title" : SettingRow {
                 label: "Background";
                 Swatch {

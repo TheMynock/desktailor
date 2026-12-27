@@ -89,8 +89,6 @@ enum Action {
     PetSettings,
     /// Open the settings window on the page of any module.
     ModuleSettings(String),
-    /// Command module: run its command again now.
-    CommandRun,
     /// Media module: the player controls.
     MediaPrev,
     MediaToggle,
@@ -398,7 +396,6 @@ fn run(action: Action) {
         Action::PetNap => crate::modules::pet::interact(crate::modules::pet::PetAction::Nap),
         Action::PetSettings => crate::popup::show_module_page("pet"),
         Action::ModuleSettings(kind) => crate::popup::show_module_page(&kind),
-        Action::CommandRun => crate::modules::command::run_now(),
         Action::MediaPrev => {
             crate::modules::media::menu_prev();
             crate::host::request_pump();
@@ -456,8 +453,7 @@ fn disabled_row(entries: &mut Vec<MenuEntry>, actions: &mut Vec<Option<Action>>,
 }
 
 /// Show the shared menu of a module at the cursor: its name, the actions that
-/// fit it, then its settings page. Command has no page, so its menu only runs
-/// it again.
+/// fit it, then its settings page.
 pub fn show_module(kind: &str) {
     let title = crate::modules::title(kind).unwrap_or(kind);
     let mut entries = vec![
@@ -565,24 +561,14 @@ pub fn show_module(kind: &str) {
             );
             separator(&mut entries, &mut actions);
         }
-        "command" => {
-            action_row(
-                &mut entries,
-                &mut actions,
-                "Run command now",
-                Action::CommandRun,
-            );
-        }
         _ => {}
     }
-    if kind != "command" {
-        action_row(
-            &mut entries,
-            &mut actions,
-            &format!("{title} settings..."),
-            Action::ModuleSettings(kind.to_string()),
-        );
-    }
+    action_row(
+        &mut entries,
+        &mut actions,
+        &format!("{title} settings..."),
+        Action::ModuleSettings(kind.to_string()),
+    );
     MENU_BAR.with(|b| b.set(crate::active_bar()));
     let scale = dpi() as f32 / 96.0;
     let width = (WIDTH_LOGICAL as f32 * scale) as i32;

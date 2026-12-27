@@ -431,6 +431,12 @@ pub fn shell_image_result(parsing_name: &str, px: i32, look: IconLook) -> Option
         .map(|done| done.as_ref().map(|raw| raw.to_image(look)))
 }
 
+/// The icon of a window, loaded now on the caller's thread. The title module
+/// uses it, because its window changes only when the focus changes.
+pub fn window_icon_now(hwnd: HWND, px: i32, look: IconLook) -> Option<Image> {
+    window_icon_raw(hwnd, px, true).map(|raw| raw.to_image(look))
+}
+
 /// Ask the worker thread for the icon of a window, without waiting. `token`
 /// is a number that is unique to that window, so a late answer for a closed
 /// window can never land on a new one that reuses the same handle.

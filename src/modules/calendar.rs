@@ -45,7 +45,11 @@ fn update(ui: &PanelWindow, shown: &Rc<Cell<String>>) {
         return;
     }
     shown.set(label.clone());
-    ui.global::<CalendarState>().set_label(label.into());
+    let g = ui.global::<CalendarState>();
+    g.set_label(label.into());
+    g.set_day(t.wDay.min(31) as i32);
+    g.set_weekday(day.into());
+    g.set_month(month.into());
 }
 
 impl Module for CalendarModule {

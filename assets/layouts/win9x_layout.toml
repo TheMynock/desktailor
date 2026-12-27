@@ -17,6 +17,7 @@ style = "color"
 [[bar]]
 
 [bar.panel]
+dividers = true
 name = "Taskbar"
 edge = "bottom"
 monitor = 1

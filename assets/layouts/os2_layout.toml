@@ -16,6 +16,7 @@ style = "color"
 [[bar]]
 
 [bar.panel]
+dividers = true
 name = "WarpCenter"
 edge = "top"
 monitor = 1
@@ -78,5 +79,6 @@ style = "raised"
 style = "raised"
 
 [bar.clock]
+style = "raised"
 format = "12h"
 date = "below"

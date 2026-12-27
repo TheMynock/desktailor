@@ -590,6 +590,8 @@ impl Host {
         self.ui.set_clock_date(cfg.clock.date.code());
         self.ui.set_showdesktop_icon(cfg.showdesktop.icon.code());
         self.ui.set_corner_radius(cfg.panel.radius as f32);
+        self.ui.set_module_style(cfg.panel.module_style.code());
+        self.ui.set_dividers(cfg.panel.dividers);
         let island = cfg.panel.mode == config::Mode::Island;
         if !island {
             self.island_open.set(false);
@@ -794,7 +796,8 @@ impl Host {
 
         let slots: Vec<ModuleSlot> = placed
             .iter()
-            .map(|p| {
+            .enumerate()
+            .map(|(i, p)| {
                 let off = p.offset as f32 / scale;
                 let len = p.length as f32 / scale;
                 let (x, y, width, height) = if horizontal {
@@ -815,6 +818,7 @@ impl Host {
                     has_tint: tint.is_some(),
                     placeholder: !modules::is_builtin(&p.name),
                     frame: cfg.frame(&p.name).code(),
+                    divider: cfg.panel.dividers && i > 0,
                 }
             })
             .collect();

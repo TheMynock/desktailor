@@ -43,7 +43,7 @@ use windows::Win32::System::Wmi::{
 };
 
 /// Which parts of the monitor are turned on for a bar.
-#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(default)]
 pub struct Parts {
     pub cpu: bool,
@@ -52,6 +52,10 @@ pub struct Parts {
     pub network: bool,
     pub gpu: bool,
     pub battery: bool,
+    /// The frame under the module.
+    pub style: crate::config::FrameStyle,
+    /// Color of the cell, empty for the bar's own color.
+    pub background: String,
 }
 
 impl Default for Parts {
@@ -63,6 +67,8 @@ impl Default for Parts {
             network: false,
             gpu: false,
             battery: true,
+            style: crate::config::FrameStyle::Flat,
+            background: String::new(),
         }
     }
 }
@@ -1461,8 +1467,9 @@ mod tests {
             network: true,
             gpu: true,
             battery: false,
+            ..Parts::default()
         };
-        let cells = bar_cells(parts, &snap, BarMode::Stacked);
+        let cells = bar_cells(parts.clone(), &snap, BarMode::Stacked);
         let net = cells
             .iter()
             .find(|c| c.kind == PartKind::Network)
@@ -1470,7 +1477,7 @@ mod tests {
         assert!(net.two);
         assert_eq!(net.value, "↓1.2M");
         assert_eq!(net.value2, "↑80.0K");
-        let compact = bar_cells(parts, &snap, BarMode::Compact);
+        let compact = bar_cells(parts.clone(), &snap, BarMode::Compact);
         let net = compact
             .iter()
             .find(|c| c.kind == PartKind::Network)
@@ -1507,8 +1514,9 @@ mod tests {
             network: true,
             gpu: true,
             battery: true,
+            ..Parts::default()
         };
-        let cells = bar_cells(parts, &snap, BarMode::Stacked);
+        let cells = bar_cells(parts.clone(), &snap, BarMode::Stacked);
         for pair in cells.windows(2) {
             assert!(
                 pair[0].x + pair[0].width + 10.0 <= pair[1].x + 0.01,
@@ -1516,7 +1524,7 @@ mod tests {
             );
         }
         // The network cell has a second line, so it sits above the label.
-        let vertical = bar_cells(parts, &snap, BarMode::Vertical);
+        let vertical = bar_cells(parts.clone(), &snap, BarMode::Vertical);
         for pair in vertical.windows(2) {
             assert!(pair[0].y + pair[0].height < pair[1].y);
         }
@@ -1543,8 +1551,9 @@ mod tests {
             network: true,
             gpu: true,
             battery: true,
+            ..Parts::default()
         };
-        let rows = detail_rows(parts, &snap);
+        let rows = detail_rows(parts.clone(), &snap);
         assert!(rows.contains(&("CPU use".to_string(), "12%".to_string())));
         assert!(rows.contains(&("Memory".to_string(), "8.0 GB / 16.0 GB".to_string())));
         assert!(rows.contains(&("Available".to_string(), "8.0 GB".to_string())));
@@ -1553,7 +1562,7 @@ mod tests {
         assert!(rows.contains(&("Upload".to_string(), "80.0 KB/s".to_string())));
         assert!(rows.contains(&("Downloaded".to_string(), "4.0 GB".to_string())));
         assert!(rows.contains(&("Uploaded".to_string(), "512 MB".to_string())));
-        let cores = detail_cores(parts, &snap);
+        let cores = detail_cores(parts.clone(), &snap);
         assert_eq!(cores.len(), 2);
         assert_eq!(cores[0], ("Core 1".to_string(), "10%".to_string()));
         assert_eq!(cores[1], ("Core 2".to_string(), "20%".to_string()));

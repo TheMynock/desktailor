@@ -203,6 +203,50 @@ pub struct PanelCfg {
     pub accent_launcher: bool,
     /// True: hover highlights on the bar's buttons use the accent color.
     pub accent_hover: bool,
+    /// The shape of each module on the bar.
+    pub module_style: ModuleStyle,
+    /// True: a thin line between modules.
+    pub dividers: bool,
+}
+
+/// The shape of the modules on the bar: plain, a rounded pill behind each
+/// module, or a short line under each module.
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ModuleStyle {
+    #[default]
+    Plain,
+    Pills,
+    Underline,
+}
+
+impl ModuleStyle {
+    /// The word the config file uses.
+    pub fn word(self) -> &'static str {
+        match self {
+            ModuleStyle::Plain => "plain",
+            ModuleStyle::Pills => "pills",
+            ModuleStyle::Underline => "underline",
+        }
+    }
+
+    /// The number ui/panel.slint draws.
+    pub fn code(self) -> i32 {
+        match self {
+            ModuleStyle::Plain => 0,
+            ModuleStyle::Pills => 1,
+            ModuleStyle::Underline => 2,
+        }
+    }
+
+    /// The style a choice in the settings window picks.
+    pub fn from_choice(value: i32) -> Self {
+        match value {
+            1 => ModuleStyle::Pills,
+            2 => ModuleStyle::Underline,
+            _ => ModuleStyle::Plain,
+        }
+    }
 }
 
 impl Default for PanelCfg {
@@ -232,6 +276,8 @@ impl Default for PanelCfg {
             accent_tasks: false,
             accent_launcher: false,
             accent_hover: false,
+            module_style: ModuleStyle::Plain,
+            dividers: false,
         }
     }
 }
@@ -451,6 +497,21 @@ pub struct DesktopsCfg {
     /// Names for the desktops, in Windows' order. An empty name shows the
     /// number instead.
     pub names: Vec<String>,
+    /// The frame under the module.
+    pub style: FrameStyle,
+    /// Color of the cell, empty for the bar's own color.
+    pub background: String,
+}
+
+/// The frame and background of a module cell with no other options of its own,
+/// from its `[bar.<module>]` table.
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct CellCfg {
+    /// The frame under the module.
+    pub style: FrameStyle,
+    /// Color of the cell, empty for the bar's own color.
+    pub background: String,
 }
 
 /// The gear button that opens the system panel.
@@ -535,6 +596,8 @@ impl ShowDesktopIcon {
 pub struct ShowDesktopCfg {
     /// What the button draws.
     pub icon: ShowDesktopIcon,
+    /// The frame under the module.
+    pub style: FrameStyle,
     /// Color of the cell, empty for the bar's own color.
     pub background: String,
 }
@@ -1419,6 +1482,8 @@ pub struct ClockCfg {
     pub format: ClockFormat,
     /// A pressed-in box behind the time, as the Windows 95 clock had.
     pub sunken: bool,
+    /// The frame under the clock.
+    pub style: FrameStyle,
     /// Where the date goes, if it shows at all.
     pub date: DateMode,
     /// Color of the clock cell, empty for the bar's own color.
@@ -1426,27 +1491,25 @@ pub struct ClockCfg {
 }
 
 /// The window title module: the name of the focused window.
-#[derive(Deserialize, Clone, Debug, Default)]
+#[derive(Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct TitleCfg {
-    /// Color of the title cell, empty for the bar's own color.
-    pub background: String,
-}
-
-/// A module that runs a command and shows the first line it prints.
-#[derive(Deserialize, Clone, Debug, Default)]
-#[serde(default)]
-pub struct CommandCfg {
-    /// The command line to run, as the Windows command prompt takes it.
-    pub command: String,
-    /// Run it again after this many seconds. 0 runs it only on a click.
-    pub interval: i32,
-    /// A word before the output.
-    pub label: String,
     /// The frame under the module.
     pub style: FrameStyle,
-    /// Color of the cell, empty for the bar's own color.
+    /// Color of the title cell, empty for the bar's own color.
     pub background: String,
+    /// Show the icon of the focused window beside its name.
+    pub show_icon: bool,
+}
+
+impl Default for TitleCfg {
+    fn default() -> Self {
+        Self {
+            style: FrameStyle::default(),
+            background: String::new(),
+            show_icon: true,
+        }
+    }
 }
 
 /// Where the media module gets the song and where its buttons go.
@@ -3390,7 +3453,6 @@ pub struct BarCfg {
     pub tray: TrayCfg,
     pub system: SystemCfg,
     pub title: TitleCfg,
-    pub command: CommandCfg,
     pub media: MediaCfg,
     pub volume: VolumeCfg,
     pub weather: WeatherCfg,
@@ -3398,6 +3460,13 @@ pub struct BarCfg {
     pub monitor: crate::monitor::Parts,
     pub desktops: DesktopsCfg,
     pub showdesktop: ShowDesktopCfg,
+    pub keyboard: CellCfg,
+    pub calendar: CellCfg,
+    pub recycle: CellCfg,
+    pub wallpaper: CellCfg,
+    pub stopwatch: CellCfg,
+    pub notes: CellCfg,
+    pub clipboard: CellCfg,
 }
 
 impl BarCfg {
@@ -3418,12 +3487,28 @@ impl BarCfg {
         match kind {
             "tray" => self.tray.style,
             "system" => self.system.style,
-            "command" => self.command.style,
             "media" => self.media.style,
             "volume" => self.volume.style,
             "weather" => self.weather.style,
             "pet" => self.pet.style,
-            "clock" if self.clock.sunken => FrameStyle::Sunken,
+            "title" => self.title.style,
+            "monitor" => self.monitor.style,
+            "desktops" => self.desktops.style,
+            "showdesktop" => self.showdesktop.style,
+            "keyboard" => self.keyboard.style,
+            "calendar" => self.calendar.style,
+            "recycle" => self.recycle.style,
+            "wallpaper" => self.wallpaper.style,
+            "stopwatch" => self.stopwatch.style,
+            "notes" => self.notes.style,
+            "clipboard" => self.clipboard.style,
+            "clock" => {
+                if self.clock.sunken {
+                    FrameStyle::Sunken
+                } else {
+                    self.clock.style
+                }
+            }
             _ => FrameStyle::Flat,
         }
     }
@@ -3440,12 +3525,20 @@ impl BarCfg {
             "clock" => self.clock.background.as_str(),
             "system" => self.system.background.as_str(),
             "title" => self.title.background.as_str(),
-            "command" => self.command.background.as_str(),
             "media" => self.media.background.as_str(),
             "volume" => self.volume.background.as_str(),
             "weather" => self.weather.background.as_str(),
             "pet" => self.pet.background.as_str(),
             "showdesktop" => self.showdesktop.background.as_str(),
+            "desktops" => self.desktops.background.as_str(),
+            "monitor" => self.monitor.background.as_str(),
+            "keyboard" => self.keyboard.background.as_str(),
+            "calendar" => self.calendar.background.as_str(),
+            "recycle" => self.recycle.background.as_str(),
+            "wallpaper" => self.wallpaper.background.as_str(),
+            "stopwatch" => self.stopwatch.background.as_str(),
+            "notes" => self.notes.background.as_str(),
+            "clipboard" => self.clipboard.background.as_str(),
             _ => return None,
         })
     }
@@ -3505,7 +3598,6 @@ impl BarCfg {
         self.tasks.spacing = self.tasks.spacing.clamp(0, 24);
         self.tasks.icon_size = self.tasks.icon_size.clamp(0, 32);
         self.tasks.quick_launch_width = self.tasks.quick_launch_width.clamp(0, 10_000);
-        self.command.interval = self.command.interval.clamp(0, 86_400);
         self.volume.steps = self.volume.steps.clamp(1, 10);
         if self.weather.city.trim().is_empty() {
             self.weather.city = WeatherCfg::default().city;
@@ -5535,6 +5627,8 @@ fn write_bar_look(
         ("transparency", toml_string(p.transparency.word())),
         ("classic", p.classic.to_string()),
         ("hide_native_taskbar", toml_string(taskbar)),
+        ("module_style", toml_string(p.module_style.word())),
+        ("dividers", p.dividers.to_string()),
     ];
     for (key, value) in values {
         text = set_bar_key_in(&text, to, "panel", key, &value)?;
@@ -5562,6 +5656,7 @@ fn write_bar_look(
         ("clock", "format", toml_string(clock)),
         ("clock", "date", toml_string(date)),
         ("clock", "sunken", src.clock.sunken.to_string()),
+        ("clock", "style", toml_string(src.clock.style.word())),
         ("clock", "background", toml_string(&src.clock.background)),
         ("tasks", "text", toml_string(text_mode)),
         ("tasks", "preview", toml_string(src.tasks.preview.word())),
@@ -5626,16 +5721,9 @@ fn write_bar_look(
         ("tray", "background", toml_string(&src.tray.background)),
         ("system", "style", toml_string(src.system.style.word())),
         ("system", "background", toml_string(&src.system.background)),
+        ("title", "style", toml_string(src.title.style.word())),
         ("title", "background", toml_string(&src.title.background)),
-        ("command", "command", toml_string(&src.command.command)),
-        ("command", "interval", src.command.interval.to_string()),
-        ("command", "label", toml_string(&src.command.label)),
-        ("command", "style", toml_string(src.command.style.word())),
-        (
-            "command",
-            "background",
-            toml_string(&src.command.background),
-        ),
+        ("title", "show_icon", src.title.show_icon.to_string()),
         ("media", "style", toml_string(src.media.style.word())),
         ("media", "background", toml_string(&src.media.background)),
         ("volume", "steps", src.volume.steps.to_string()),
@@ -5662,8 +5750,75 @@ fn write_bar_look(
         ),
         (
             "showdesktop",
+            "style",
+            toml_string(src.showdesktop.style.word()),
+        ),
+        (
+            "showdesktop",
             "background",
             toml_string(&src.showdesktop.background),
+        ),
+        ("monitor", "style", toml_string(src.monitor.style.word())),
+        (
+            "monitor",
+            "background",
+            toml_string(&src.monitor.background),
+        ),
+        ("desktops", "style", toml_string(src.desktops.style.word())),
+        (
+            "desktops",
+            "background",
+            toml_string(&src.desktops.background),
+        ),
+        ("keyboard", "style", toml_string(src.keyboard.style.word())),
+        (
+            "keyboard",
+            "background",
+            toml_string(&src.keyboard.background),
+        ),
+        ("calendar", "style", toml_string(src.calendar.style.word())),
+        (
+            "calendar",
+            "background",
+            toml_string(&src.calendar.background),
+        ),
+        ("recycle", "style", toml_string(src.recycle.style.word())),
+        (
+            "recycle",
+            "background",
+            toml_string(&src.recycle.background),
+        ),
+        (
+            "wallpaper",
+            "style",
+            toml_string(src.wallpaper.style.word()),
+        ),
+        (
+            "wallpaper",
+            "background",
+            toml_string(&src.wallpaper.background),
+        ),
+        (
+            "stopwatch",
+            "style",
+            toml_string(src.stopwatch.style.word()),
+        ),
+        (
+            "stopwatch",
+            "background",
+            toml_string(&src.stopwatch.background),
+        ),
+        ("notes", "style", toml_string(src.notes.style.word())),
+        ("notes", "background", toml_string(&src.notes.background)),
+        (
+            "clipboard",
+            "style",
+            toml_string(src.clipboard.style.word()),
+        ),
+        (
+            "clipboard",
+            "background",
+            toml_string(&src.clipboard.background),
         ),
     ];
     for (table, key, value) in modules {
@@ -9174,19 +9329,6 @@ mod tests {
         assert!(text.contains("[bar.clock]"), "{text}");
         assert!(!text.lines().any(|l| l.trim() == "[clock]"), "{text}");
         let _ = std::fs::remove_file(&path);
-    }
-
-    #[test]
-    fn a_command_table_is_read() {
-        let c = Config::parse(
-            "[[bar]]\n\n[bar.panel]\nname = \"One\"\n\n[bar.command]\n\
-             command = \"echo hi\"\ninterval = 999999\nlabel = \"Now\"\n",
-        )
-        .unwrap();
-        assert_eq!(c.bars[0].command.command, "echo hi");
-        assert_eq!(c.bars[0].command.label, "Now");
-        // One day is long enough for any command.
-        assert_eq!(c.bars[0].command.interval, 86_400);
     }
 
     #[test]

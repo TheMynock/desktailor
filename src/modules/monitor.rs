@@ -105,7 +105,7 @@ impl History {
 }
 
 pub struct MonitorModule {
-    parts: Rc<Cell<Parts>>,
+    parts: Rc<RefCell<Parts>>,
     mode: Rc<Cell<BarMode>>,
     history: Rc<RefCell<History>>,
     /// Where the bar put this module, in device pixels along its main axis.
@@ -123,7 +123,7 @@ pub struct MonitorModule {
 impl MonitorModule {
     pub fn new() -> Self {
         MonitorModule {
-            parts: Rc::new(Cell::new(Parts::default())),
+            parts: Rc::new(RefCell::new(Parts::default())),
             mode: Rc::new(Cell::new(BarMode::Stacked)),
             history: Rc::new(RefCell::new(History::default())),
             offset: Rc::new(Cell::new(0)),
@@ -220,7 +220,7 @@ impl Module for MonitorModule {
 
     fn configure(&mut self, cfg: &crate::config::BarCfg) {
         self.bar = crate::active_bar();
-        self.parts.set(cfg.monitor);
+        *self.parts.borrow_mut() = cfg.monitor.clone();
         let inset = if cfg.panel.classic { 1.0 } else { 4.0 };
         let content = (cfg.panel.thickness as f32 - 2.0 * inset).max(0.0);
         self.mode
@@ -229,14 +229,14 @@ impl Module for MonitorModule {
 
     fn preferred_size(&self, dpi: i32) -> Option<Size> {
         Some(Size::Fixed(monitor::preferred_size(
-            self.parts.get(),
+            self.parts.borrow().clone(),
             self.mode.get(),
             dpi,
         )))
     }
 
     fn on_bar(&self) -> bool {
-        monitor::has_content(self.parts.get())
+        monitor::has_content(self.parts.borrow().clone())
     }
 
     fn set_slot(&mut self, offset: i32, length: i32) {
@@ -261,7 +261,7 @@ impl Module for MonitorModule {
             let snapshot = monitor::sample();
             crate::popup::show_monitor(
                 bar,
-                parts.get(),
+                parts.borrow().clone(),
                 &snapshot,
                 offset.get(),
                 length.get(),
@@ -275,7 +275,7 @@ impl Module for MonitorModule {
         self.history.borrow_mut().push(&snapshot);
         show(
             ui,
-            self.parts.get(),
+            self.parts.borrow().clone(),
             &snapshot,
             self.mode.get(),
             &self.history.borrow(),
@@ -299,14 +299,14 @@ impl Module for MonitorModule {
                     history.borrow_mut().push(&snapshot);
                     show(
                         &ui,
-                        parts.get(),
+                        parts.borrow().clone(),
                         &snapshot,
                         mode.get(),
                         &history.borrow(),
                         &tip,
                     );
                     if crate::popup::monitor_open() {
-                        crate::popup::set_monitor(bar, parts.get(), &snapshot);
+                        crate::popup::set_monitor(bar, parts.borrow().clone(), &snapshot);
                     }
                 });
             });

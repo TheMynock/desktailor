@@ -2171,6 +2171,8 @@ fn push_values() {
     g.set_spacing(p.spacing);
     g.set_radius(p.radius);
     g.set_opacity(p.opacity);
+    g.set_bar_module_style(p.module_style.code());
+    g.set_bar_dividers(p.dividers);
     g.set_transparency(p.transparency.code());
     let (r, gr, b) = crate::config::parse_color(&p.background).unwrap_or((0x25, 0x2A, 0x30));
     g.set_background(slint::Color::from_rgb_u8(r, gr, b));
@@ -2521,6 +2523,7 @@ fn push_values() {
     g.set_clock_background(tint(&cfg.clock.background));
     g.set_system_background(tint(&cfg.system.background));
     g.set_title_background(tint(&cfg.title.background));
+    g.set_title_show_icon(cfg.title.show_icon);
     g.set_tray_style(cfg.tray.style.code());
     g.set_system_style(cfg.system.style.code());
     g.set_volume_steps(cfg.volume.steps);
@@ -2568,6 +2571,7 @@ fn push_values() {
     g.set_monitor_network(cfg.monitor.network);
     g.set_monitor_gpu(cfg.monitor.gpu);
     g.set_monitor_battery(cfg.monitor.battery);
+    fill_module_cell(&g, &cfg);
     // The layout the config came from: its row shows the Save button. The
     // Layouts page names the layout in use and marks unsaved changes.
     g.set_current_layout(crate::config::current_layout().unwrap_or_default().into());
@@ -4515,14 +4519,57 @@ fn refresh_lists() {
     let cfg = file_config();
     // The module, cursor and wallpaper pages build their content only when open.
     if let Some(s) = current_settings() {
-        match s.ui.global::<SettingsState>().get_page() {
+        let g = s.ui.global::<SettingsState>();
+        match g.get_page() {
             4 => fill_cursor_list(false),
             5 => fill_wallpaper(&cfg.wallpaper),
             6 => push_about(),
-            page if page >= 9 => fill_lists(&cfg),
+            page if page >= 9 => {
+                fill_lists(&cfg);
+                fill_module_cell(&g, &settings_bar_cfg(&cfg));
+            }
             _ => {}
         }
     }
+}
+
+/// Fill the shared Style and Background rows of the open module page. The
+/// rows show only for modules that have no rows of their own for these.
+fn fill_module_cell(g: &SettingsState, cfg: &BarCfg) {
+    let page = g.get_page();
+    if page < 9 {
+        return;
+    }
+    let kinds = g.get_module_kinds();
+    let Some(kind) = kinds.row_data(page as usize - 9) else {
+        return;
+    };
+    let kind = kind.as_str();
+    let own = matches!(
+        kind,
+        "launcher" | "tasks" | "clock" | "tray" | "system" | "volume" | "weather" | "pet" | "media"
+    );
+    let shared = matches!(
+        kind,
+        "title"
+            | "monitor"
+            | "desktops"
+            | "showdesktop"
+            | "keyboard"
+            | "calendar"
+            | "recycle"
+            | "stopwatch"
+            | "notes"
+            | "clipboard"
+    );
+    g.set_module_has_frame(shared && !own);
+    g.set_module_has_background(shared && kind != "title" && kind != "showdesktop");
+    g.set_module_style(cfg.frame(kind).code());
+    g.set_module_background(
+        crate::config::parse_color(cfg.module_background(kind).unwrap_or(""))
+            .map(|(r, gr, b)| slint::Color::from_rgb_u8(r, gr, b))
+            .unwrap_or_else(|| slint::Color::from_argb_u8(0, 0, 0, 0)),
+    );
 }
 
 /// True while the settings window is on screen.
@@ -5369,6 +5416,15 @@ fn titlebar_setup_save_over(index: i32) {
 
 /// A choice was picked: write the key and the word the config file uses.
 fn choose_option(key: &str, value: i32) {
+    if key == "module_style" {
+        let word = crate::config::ModuleStyle::from_choice(value).word();
+        write_panel_option("module_style", &format!("\"{word}\""));
+        return;
+    }
+    if key == "dividers" {
+        write_panel_option("dividers", if value == 0 { "false" } else { "true" });
+        return;
+    }
     // The title bar skin belongs to the program, not to a bar.
     if key == "titlebar.enabled" {
         let path = config_path();
@@ -5771,11 +5827,35 @@ fn choose_option(key: &str, value: i32) {
         write_media("source", &format!("\"{word}\""));
         return;
     }
+    if key == "title.show_icon" {
+        write_option(
+            "title",
+            "show_icon",
+            if value == 0 { "false" } else { "true" },
+        );
+        return;
+    }
     // A module's frame. The task list has a frame of its own, below.
     if let Some(section) = key.strip_suffix(".style") {
         if matches!(
             section,
-            "tray" | "system" | "volume" | "weather" | "pet" | "media"
+            "tray"
+                | "system"
+                | "volume"
+                | "weather"
+                | "pet"
+                | "media"
+                | "title"
+                | "monitor"
+                | "desktops"
+                | "showdesktop"
+                | "keyboard"
+                | "calendar"
+                | "recycle"
+                | "wallpaper"
+                | "stopwatch"
+                | "notes"
+                | "clipboard"
         ) {
             let word = match value {
                 1 => "\"raised\"",
@@ -6395,8 +6475,18 @@ fn opt(title: &str, page: &str, target: i32, words: &'static str) -> SearchOptio
 fn module_options(kind: &str) -> &'static [&'static str] {
     match kind {
         "clock" => &["Face", "Box", "Date", "Background"],
-        "clipboard" => &["Save recent items", "Recent items", "Pinned items"],
-        "stopwatch" => &["Sound", "Toast", "Snooze"],
+        "clipboard" => &[
+            "Save recent items",
+            "Recent items",
+            "Pinned items",
+            "Style",
+            "Background",
+        ],
+        "stopwatch" => &["Sound", "Toast", "Snooze", "Style", "Background"],
+        "keyboard" => &["Style", "Background"],
+        "calendar" => &["Style", "Background"],
+        "recycle" => &["Style", "Background"],
+        "notes" => &["Style", "Background"],
         "pet" => &["Kind", "Name", "Size", "Needs", "Style", "Background"],
         "launcher" => &[
             "App rows",
@@ -6423,7 +6513,7 @@ fn module_options(kind: &str) -> &'static [&'static str] {
             "Background",
         ],
         "system" => &["Style", "Background"],
-        "title" => &["Background"],
+        "title" => &["Show app icon", "Style", "Background"],
         "volume" => &["Wheel step", "Style", "Background"],
         "weather" => &[
             "City",
@@ -6435,9 +6525,18 @@ fn module_options(kind: &str) -> &'static [&'static str] {
             "Style",
             "Background",
         ],
-        "monitor" => &["CPU", "Memory", "Disk", "Network", "GPU", "Battery"],
-        "desktops" => &["Names"],
-        "showdesktop" => &["Icon", "Background"],
+        "monitor" => &[
+            "CPU",
+            "Memory",
+            "Disk",
+            "Network",
+            "GPU",
+            "Battery",
+            "Style",
+            "Background",
+        ],
+        "desktops" => &["Names", "Style", "Background"],
+        "showdesktop" => &["Icon", "Style", "Background"],
         "media" => &["Source", "Style", "Background"],
         "wallpaper" => &[
             "Screen",
@@ -6475,7 +6574,6 @@ fn module_words(kind: &str) -> &'static str {
         "stopwatch" => "timer countdown alarm sound toast snooze",
         "clipboard" => "copy paste cut text history pin pinned",
         "pet" => "virtual pet cat dog robot bunny fox panda penguin companion mood feed play trick needs size level game",
-        "command" => "command script",
         "showdesktop" => "desktop minimize windows show corner",
         _ => "",
     }
@@ -6567,6 +6665,13 @@ fn search_hits(g: &SettingsState, text: &str) -> Vec<SearchHit> {
         opt("Dock margin", "Bar", 1, "gap"),
         opt("End padding", "Bar", 1, "space"),
         opt("Item spacing", "Bar", 1, "gap"),
+        opt(
+            "Module style",
+            "Bar",
+            1,
+            "module pills underline shape background",
+        ),
+        opt("Dividers", "Bar", 1, "line separator between modules"),
         opt("Corners", "Bar", 1, "round radius"),
         opt("Opacity", "Bar", 1, "solid transparent"),
         opt("Transparency", "Bar", 1, "clear glass frosted"),
@@ -9852,7 +9957,7 @@ fn monitor_layout(
     let mut rows: Vec<MonitorRow> = Vec::new();
     let mut y = MONITOR_TOP;
     let mut last_group = "";
-    for (label, value) in crate::monitor::detail_rows(parts, snapshot) {
+    for (label, value) in crate::monitor::detail_rows(parts.clone(), snapshot) {
         let group = monitor_group(&label);
         let heading = if !group.is_empty() && group != last_group {
             last_group = group;
@@ -9874,7 +9979,7 @@ fn monitor_layout(
     }
     let mut cpus: Vec<MonitorRow> = Vec::new();
     let mut core_title_y = -100.0f32;
-    let cores = crate::monitor::detail_cores(parts, snapshot);
+    let cores = crate::monitor::detail_cores(parts.clone(), snapshot);
     if !cores.is_empty() {
         if !rows.is_empty() {
             y += 2;
@@ -9940,6 +10045,16 @@ fn monitor_layout(
     }
 }
 
+/// The monitor panel's window height in device pixels: the height its rows
+/// need, cut to the free space on the screen with a small margin. The rows
+/// scroll when they are taller than the window.
+fn monitor_window_height(logical_height: i32, scale: f32) -> i32 {
+    let mon = crate::monitor_rect();
+    let free = crate::free_rect(mon);
+    let room = ((free.bottom - free.top) as f32 / scale - 16.0).max(160.0);
+    ((logical_height as f32).min(room) * scale).round() as i32
+}
+
 /// Show the monitor detail panel for `bar` beside the module, which starts at
 /// `anchor` device pixels along the bar and is `length` pixels long.
 pub fn show_monitor(
@@ -9958,10 +10073,12 @@ pub fn show_monitor(
     let dpi = dpi.max(96);
     let scale = dpi as f32 / 96.0;
     let w = (MONITOR_W as f32 * scale).round() as i32;
-    let h = (layout.height as f32 * scale).round() as i32;
+    let h = monitor_window_height(layout.height, scale);
     m.ui.set_rows(ModelRc::new(slint::VecModel::from(layout.rows)));
     m.ui.set_cpus(ModelRc::new(slint::VecModel::from(layout.cpus)));
     m.ui.set_core_title_y(layout.core_title_y);
+    m.ui.set_content_height((layout.height - MONITOR_BUTTON).max(0) as f32);
+    m.ui.set_view_y(0.0);
     m.ui.on_task_manager(|| {
         if let Err(e) = std::process::Command::new("taskmgr.exe").spawn() {
             crate::warn!("monitor: could not open Task Manager: {e}");
@@ -9998,10 +10115,17 @@ pub fn set_monitor(bar: usize, parts: crate::monitor::Parts, snapshot: &crate::m
     let dpi = m.dpi.get().max(96);
     let scale = dpi as f32 / 96.0;
     let w = (MONITOR_W as f32 * scale).round() as i32;
-    let h = (layout.height as f32 * scale).round() as i32;
+    let h = monitor_window_height(layout.height, scale);
     m.ui.set_rows(ModelRc::new(slint::VecModel::from(layout.rows)));
     m.ui.set_cpus(ModelRc::new(slint::VecModel::from(layout.cpus)));
     m.ui.set_core_title_y(layout.core_title_y);
+    let content = (layout.height - MONITOR_BUTTON).max(0) as f32;
+    m.ui.set_content_height(content);
+    let view = (h as f32 / scale - 40.0).max(0.0);
+    let max_y = (content - view).max(0.0);
+    if m.ui.get_view_y() > max_y {
+        m.ui.set_view_y(max_y);
+    }
     if m.surface.size.get() != (w, h) {
         m.surface.resize(w, h, m.surface.dpi());
         let anchor = m.anchor.get();
@@ -10101,6 +10225,15 @@ unsafe extern "system" fn monitor_wnd_proc(
         }
         WM_RBUTTONDOWN => {
             hide_monitor();
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let notches = ((wparam.0 >> 16) as u16 as i16 as i32) / 120;
+            if notches != 0 {
+                m.ui.invoke_scroll_steps(notches);
+                surface.pump();
+                surface.paint_now();
+            }
             LRESULT(0)
         }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
