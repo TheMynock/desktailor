@@ -2348,8 +2348,8 @@ fn push_values() {
     // A page that no longer exists (a module was removed) goes back to the bar.
     // Page 0 is the program options, 1 the bar, 2 the layouts, 3 the title
     // bars, 4 the mouse cursors, 5 the wallpaper, 6 the about page, 7 the
-    // custom title bar, then one page per module.
-    if g.get_page() < 0 || g.get_page() > g.get_modules().row_count() as i32 + 7 {
+    // custom title bar, 8 the icons, then one page per module.
+    if g.get_page() < 0 || g.get_page() > g.get_modules().row_count() as i32 + 8 {
         g.set_page(1);
     }
     // The About page's version and update state.
@@ -2609,10 +2609,41 @@ fn push_values() {
     g.set_tasks_spacing(cfg.tasks.spacing);
     g.set_tasks_centered(if cfg.tasks.centered { 1 } else { 0 });
     g.set_tasks_group(if cfg.tasks.group { 1 } else { 0 });
+    // The size the task icons show now: the chosen size, or half the bar when
+    // the config leaves it automatic.
+    g.set_tasks_icon_size(cfg.tasks.icon_logical(cfg.panel.thickness).round() as i32);
+    g.set_tasks_only_screen(if cfg.tasks.only_this_screen { 1 } else { 0 });
+    // The icon style and where it applies sit in the top-level `[icons]`
+    // table. The preview and the looks that follow the bar use the colors of
+    // the chosen bar.
+    g.set_icons_style(all.icons.style.choice());
+    g.set_icons_follow_text(all.icons.follow_text);
+    g.set_icons_color(tint(&all.icons.color));
+    g.set_icons_dark(tint(&all.icons.dark));
+    g.set_icons_light(tint(&all.icons.light));
+    g.set_icons_contrast(all.icons.contrast.clamp(
+        crate::config::ICON_CONTRAST_MIN,
+        crate::config::ICON_CONTRAST_MAX,
+    ));
+    g.set_icons_presets(strings(
+        crate::config::ICON_PRESETS
+            .iter()
+            .map(|p| p.label.to_string()),
+    ));
+    g.set_icons_tasks(all.icons.tasks);
+    g.set_icons_tray(all.icons.tray);
+    g.set_icons_launcher(all.icons.launcher);
+    g.set_icons_launcher_button(all.icons.launcher_button);
+    let look = all.icons.look(&p.text_color, &p.background);
+    let px = (36.0 * s.ui.window().scale_factor()).round() as i32;
+    g.set_icons_preview(ModelRc::new(slint::VecModel::from(
+        crate::modules::icons::preview_icons(look, px),
+    )));
+    g.set_icons_preview_bg(slint::Color::from_rgb_u8(r, gr, b));
 
     // Long lists belong to their pages. Build them only while one is open.
     let page = g.get_page();
-    if page >= 8 {
+    if page >= 9 {
         fill_lists(&all);
     }
     if page == 5 {
@@ -4310,7 +4341,7 @@ fn open_module(kind: &str) {
     let kinds = g.get_module_kinds();
     for i in 0..kinds.row_count() {
         if kinds.row_data(i).is_some_and(|k| k.as_str() == kind) {
-            g.set_page(i as i32 + 8);
+            g.set_page(i as i32 + 9);
             refresh_lists();
             return;
         }
@@ -4488,7 +4519,7 @@ fn refresh_lists() {
             4 => fill_cursor_list(false),
             5 => fill_wallpaper(&cfg.wallpaper),
             6 => push_about(),
-            page if page >= 8 => fill_lists(&cfg),
+            page if page >= 9 => fill_lists(&cfg),
             _ => {}
         }
     }
@@ -4974,6 +5005,28 @@ fn write_media(key: &str, value: &str) {
     push_values();
 }
 
+/// Save one value of the shared icon settings, then show the values the file
+/// now holds. The task list and the tray follow.
+fn write_icons(key: &str, value: &str) {
+    let path = config_path();
+    if let Err(e) = crate::config::set_icons_value(&path, key, value) {
+        crate::warn!("settings: could not save the icon {key}: {e}");
+        return;
+    }
+    push_values();
+}
+
+/// Save several values of the shared icon settings in one write, such as a
+/// color preset, then show the values the file now holds.
+fn write_icons_many(values: &[(&str, &str)]) {
+    let path = config_path();
+    if let Err(e) = crate::config::set_icons_values(&path, values) {
+        crate::warn!("settings: could not save the icon settings: {e}");
+        return;
+    }
+    push_values();
+}
+
 /// Save one value of the shared timer and alarm notice settings, then show the
 /// values the file now holds.
 fn write_alerts(key: &str, value: &str) {
@@ -5120,6 +5173,17 @@ fn step_option(key: &str, delta: i32) {
         let next = (now + delta).clamp(1, 60);
         if next != now {
             write_alerts("snooze", &next.to_string());
+        }
+        return;
+    }
+    if key == "icons.contrast" {
+        let now = file_config().icons.contrast;
+        let next = (now + delta).clamp(
+            crate::config::ICON_CONTRAST_MIN,
+            crate::config::ICON_CONTRAST_MAX,
+        );
+        if next != now {
+            write_icons("contrast", &next.to_string());
         }
         return;
     }
@@ -5500,6 +5564,37 @@ fn choose_option(key: &str, value: i32) {
         save_wallpaper(&cfg);
         return;
     }
+    // Icon style and where it applies belong to the program, like the theme
+    // options above.
+    if key == "icons.style" {
+        let word = crate::config::IconStyle::from_choice(value).word();
+        write_icons("style", &format!("\"{word}\""));
+        return;
+    }
+    if key == "icons.tasks"
+        || key == "icons.tray"
+        || key == "icons.launcher"
+        || key == "icons.launcher_button"
+        || key == "icons.follow_text"
+    {
+        let field = match key {
+            "icons.tasks" => "tasks",
+            "icons.tray" => "tray",
+            "icons.launcher" => "launcher",
+            "icons.launcher_button" => "launcher_button",
+            _ => "follow_text",
+        };
+        write_icons(field, if value == 0 { "false" } else { "true" });
+        return;
+    }
+    if key == "icons.preset" {
+        if let Some(preset) = crate::config::ICON_PRESETS.get(value.max(0) as usize) {
+            let dark = format!("\"{}\"", preset.dark);
+            let light = format!("\"{}\"", preset.light);
+            write_icons_many(&[("follow_text", "false"), ("dark", &dark), ("light", &light)]);
+        }
+        return;
+    }
     // Module options: their own sections of the file.
     if key == "tasks.text" {
         write_option(
@@ -5543,6 +5638,19 @@ fn choose_option(key: &str, value: i32) {
     }
     if key == "tasks.group" {
         write_option("tasks", "group", if value == 0 { "false" } else { "true" });
+        return;
+    }
+    if key == "tasks.icon_size" {
+        let size = value.clamp(12, 32);
+        write_option("tasks", "icon_size", &size.to_string());
+        return;
+    }
+    if key == "tasks.only_this_screen" {
+        write_option(
+            "tasks",
+            "only_this_screen",
+            if value == 0 { "false" } else { "true" },
+        );
         return;
     }
     if key == "launcher.icon" {
@@ -5903,6 +6011,20 @@ fn pick_color(key: &str) {
         };
         if let Some(picked) = choose_color(s.surface.hwnd, &current) {
             write_titlebar_custom(field, &format!("\"{picked}\""));
+        }
+        s.surface.pump();
+        return;
+    }
+    if section == "icons" {
+        let icons = file_config().icons;
+        let current = match field {
+            "color" => icons.color,
+            "dark" => icons.dark,
+            "light" => icons.light,
+            _ => return,
+        };
+        if let Some(picked) = choose_color(s.surface.hwnd, &current) {
+            write_icons(field, &format!("\"{picked}\""));
         }
         s.surface.pump();
         return;
@@ -6300,6 +6422,9 @@ fn module_options(kind: &str) -> &'static [&'static str] {
             "Style",
             "Spacing",
             "Center icons",
+            "Group by app",
+            "Icon size",
+            "Only this screen",
             "Pinned task buttons",
             "Background",
         ],
@@ -6497,6 +6622,54 @@ fn search_hits(g: &SettingsState, text: &str) -> Vec<SearchHit> {
             5,
             "folder interval random order slideshow built-in include",
         ),
+        opt(
+            "Icon style",
+            "Icons",
+            8,
+            "icon greyscale grayscale gray grey black white monochrome single tint two color duo dark light contrast preset",
+        ),
+        opt(
+            "Greyscale icons",
+            "Icons",
+            8,
+            "icon black white gray grey monochrome desaturate",
+        ),
+        opt(
+            "Icon color",
+            "Icons",
+            8,
+            "icon single tint color shade follow text",
+        ),
+        opt(
+            "Two color icons",
+            "Icons",
+            8,
+            "icon two color duo duotone dark light contrast preset black white follow bar",
+        ),
+        opt(
+            "Task list icons",
+            "Icons",
+            8,
+            "icon greyscale gray single two color tasks",
+        ),
+        opt(
+            "Tray icons",
+            "Icons",
+            8,
+            "icon greyscale gray single two color tray",
+        ),
+        opt(
+            "Launcher panel icons",
+            "Icons",
+            8,
+            "icon greyscale gray single two color launcher panel start menu apps tiles",
+        ),
+        opt(
+            "Launcher button",
+            "Icons",
+            8,
+            "icon greyscale gray single two color launcher button start",
+        ),
     ];
     let kinds = g.get_module_kinds();
     for i in 0..kinds.row_count() {
@@ -6505,7 +6678,7 @@ fn search_hits(g: &SettingsState, text: &str) -> Vec<SearchHit> {
         };
         let kind = kind.as_str();
         let name = module_title(kind);
-        let target = i as i32 + 8;
+        let target = i as i32 + 9;
         let words = module_words(kind);
         // The page itself is a result too.
         options.push(opt(&name, &name, target, words));
@@ -6545,7 +6718,7 @@ fn open_search_hit(target: i32) {
         return;
     };
     let g = s.ui.global::<SettingsState>();
-    let last = g.get_modules().row_count() as i32 + 7;
+    let last = g.get_modules().row_count() as i32 + 8;
     g.set_page(target.clamp(0, last));
     g.set_search_text("".into());
     g.set_search_hits(ModelRc::new(slint::VecModel::from(Vec::<SearchHit>::new())));
@@ -10226,6 +10399,7 @@ pub fn hide_tray() {
         t.surface.hide();
         t.press.set(None);
     }
+    crate::tooltip::hide();
     crate::host::request_pump();
 }
 
@@ -11608,6 +11782,41 @@ fn tray_hit(t: &TrayOverflow, x: i32, y: i32) -> Option<usize> {
     (index < count).then_some(index)
 }
 
+/// Show the name of the hidden icon under the pointer, or hide the tip when
+/// no icon is there. The tip sits just above the icon, as on the bar.
+fn tray_tip(t: &TrayOverflow, hwnd: HWND, x: i32, y: i32) {
+    let Some(index) = tray_hit(t, x, y) else {
+        crate::tooltip::hide();
+        return;
+    };
+    let Some(item) = t.ui.get_items().row_data(index) else {
+        crate::tooltip::hide();
+        return;
+    };
+    let text = item.tip.as_str().trim().to_string();
+    if text.is_empty() {
+        crate::tooltip::hide();
+        return;
+    }
+    let scale = t.surface.dpi() as f32 / 96.0;
+    let margin = TRAY_MARGIN as f32 * scale;
+    let pitch = TRAY_PITCH as f32 * scale;
+    let cell = (TRAY_PITCH - 4) as f32 * scale;
+    let col = (index % TRAY_COLS as usize) as f32;
+    let row = (index / TRAY_COLS as usize) as f32;
+    let mut origin = POINT::default();
+    unsafe {
+        let _ = ClientToScreen(hwnd, &mut origin);
+    }
+    let anchor = crate::tooltip::Item {
+        x: origin.x + (margin + col * pitch).round() as i32,
+        y: origin.y + (margin + row * pitch).round() as i32,
+        width: cell.round() as i32,
+        height: cell.round() as i32,
+    };
+    crate::tooltip::show_near(&text, anchor);
+}
+
 fn tray_act(index: usize, act: TrayAct) {
     TRAY_ACTION.with(|action| {
         if let Some(action) = action.borrow().as_ref() {
@@ -11687,12 +11896,16 @@ unsafe extern "system" fn tray_wnd_proc(
                     tray_act(index, TrayAct::Restore);
                 }
             }
+            if surface.visible() {
+                tray_tip(&t, hwnd, x, y);
+            }
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
             let (x, y) = mouse_pos(lparam);
             match tray_hit(&t, x, y) {
                 Some(index) => {
+                    crate::tooltip::hide();
                     t.press.set(Some((index, x, y)));
                     SetCapture(hwnd);
                     surface.pointer_button(x, y, PointerEventButton::Left, true);
@@ -11725,6 +11938,7 @@ unsafe extern "system" fn tray_wnd_proc(
             let (x, y) = mouse_pos(lparam);
             match tray_hit(&t, x, y) {
                 Some(index) => {
+                    crate::tooltip::hide();
                     t.press_right.set(Some((index, x, y)));
                     SetCapture(hwnd);
                 }

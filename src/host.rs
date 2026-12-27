@@ -303,6 +303,37 @@ impl Drop for MemDib {
     }
 }
 
+/// The main color and edge color of the launcher button when an icon style
+/// applies. Color keeps the button's own colors.
+fn launcher_button_inks(look: config::IconLook, text_color: &str) -> (Color, Color) {
+    let white = Color::from_rgb_u8(255, 255, 255);
+    let text = config::parse_color(text_color).unwrap_or((255, 255, 255));
+    let floor = crate::modules::icons::TINT_FLOOR;
+    match look {
+        config::IconLook::Color => (white, Color::from_rgb_u8(0x40, 0x40, 0x40)),
+        config::IconLook::Greyscale => {
+            let l = (0.299 * text.0 as f32 + 0.587 * text.1 as f32 + 0.114 * text.2 as f32).round()
+                as u8;
+            let edge = (l as f32 * floor).round() as u8;
+            (
+                Color::from_rgb_u8(l, l, l),
+                Color::from_rgb_u8(edge, edge, edge),
+            )
+        }
+        config::IconLook::Tint(r, g, b) => {
+            let shade = |c: u8| (c as f32 * floor).round() as u8;
+            (
+                Color::from_rgb_u8(r, g, b),
+                Color::from_rgb_u8(shade(r), shade(g), shade(b)),
+            )
+        }
+        config::IconLook::Duo { dark, light, .. } => (
+            Color::from_rgb_u8(light.0, light.1, light.2),
+            Color::from_rgb_u8(dark.0, dark.1, dark.2),
+        ),
+    }
+}
+
 impl Host {
     pub fn new(hwnd: HWND, index: usize) -> Result<Rc<Host>, String> {
         init_platform()?;
@@ -533,9 +564,10 @@ impl Host {
         // pages too, while they are open.
         crate::popup::refresh_module_lists();
         self.ui.set_vertical(!cfg.panel.edge.is_horizontal());
-        // The task icons grow and shrink with the bar, within limits. Same rule
-        // as `icon_px` in src/modules/tasks.rs.
-        let icon = (cfg.panel.thickness as f32 * 0.5).clamp(12.0, 32.0);
+        // The task icons grow and shrink with the bar, within limits, or keep
+        // the size chosen in [bar.tasks]. Same rule as `icon_px` in
+        // src/modules/tasks.rs.
+        let icon = cfg.tasks.icon_logical(cfg.panel.thickness);
         self.ui.set_icon_size(icon);
         self.ui
             .set_tasks_raised(cfg.tasks.style == crate::config::TaskStyle::Raised);
@@ -544,6 +576,13 @@ impl Host {
         self.ui.set_launcher_icon(cfg.launcher.icon.code());
         self.ui.set_launcher_raised(cfg.launcher.raised);
         self.ui.set_launcher_orb(cfg.launcher.orb);
+        let icons_cfg = crate::current_config().icons;
+        let button_look = icons_cfg.look(&cfg.panel.text_color, &cfg.panel.background);
+        let (glyph, edge) = launcher_button_inks(button_look, &cfg.panel.text_color);
+        self.ui
+            .set_launcher_mono(icons_cfg.launcher_button && button_look != config::IconLook::Color);
+        self.ui.set_launcher_glyph(glyph);
+        self.ui.set_launcher_glyph_edge(edge);
         self.ui.set_clock_date(cfg.clock.date.code());
         self.ui.set_showdesktop_icon(cfg.showdesktop.icon.code());
         self.ui.set_corner_radius(cfg.panel.radius as f32);

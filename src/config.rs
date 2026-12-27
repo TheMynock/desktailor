@@ -387,6 +387,11 @@ pub struct TasksCfg {
     /// One button per program: the other windows of the program are listed
     /// in the button's menu.
     pub group: bool,
+    /// Size of the task icons, logical pixels (12 ... 32). 0 uses half the
+    /// bar's thickness. An icon never gets bigger than the bar.
+    pub icon_size: i32,
+    /// Show only the windows on the bar's own screen. Pinned apps still show.
+    pub only_this_screen: bool,
     /// Color behind the buttons, empty for the bar's own color.
     pub background: String,
 }
@@ -404,8 +409,25 @@ impl Default for TasksCfg {
             spacing: 4,
             centered: false,
             group: false,
+            icon_size: 0,
+            only_this_screen: false,
             background: String::new(),
         }
+    }
+}
+
+impl TasksCfg {
+    /// The task icon size in logical pixels for a bar `thickness` pixels
+    /// thick: the chosen size, or half the thickness when it is 0. The icon
+    /// never gets bigger than the bar, with room for the padding around it.
+    pub fn icon_logical(&self, thickness: i32) -> f32 {
+        let cap = (thickness as f32 - 8.0).clamp(12.0, 32.0);
+        let want = if self.icon_size > 0 {
+            self.icon_size as f32
+        } else {
+            thickness as f32 * 0.5
+        };
+        want.clamp(12.0, cap)
     }
 }
 
@@ -1986,6 +2008,239 @@ pub struct UpdateCfg {
     pub automatic: bool,
 }
 
+/// How the bar draws the icons that programs provide, from the top-level
+/// `[icons]` table. A layout with its own `[icons]` table brings those
+/// settings; one without it keeps the settings in use.
+#[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub struct IconsCfg {
+    /// "color" keeps the colors of the icons, "greyscale" draws them in
+    /// shades of gray, and "single" draws them in shades of one color.
+    pub style: IconStyle,
+    /// The color of the "single" style, "#RRGGBB". Used when `follow_text`
+    /// is false.
+    pub color: String,
+    /// The color of the dark parts in the "two" style, "#RRGGBB". Used when
+    /// `follow_text` is false.
+    pub dark: String,
+    /// The color of the light parts in the "two" style, "#RRGGBB". Used when
+    /// `follow_text` is false.
+    pub light: String,
+    /// How sharply the "two" style changes from the dark color to the light
+    /// color, 0 to 100. Each 20 points doubles the sharpness: 0 blends them
+    /// smoothly, 100 makes a hard cut.
+    pub contrast: i32,
+    /// True: the "single" style uses the text color of the bar, and the "two"
+    /// style uses the text and background colors of the bar.
+    pub follow_text: bool,
+    /// Apply the style to the task list icons.
+    pub tasks: bool,
+    /// Apply the style to the tray icons.
+    pub tray: bool,
+    /// Apply the style to the launcher panel icons.
+    pub launcher: bool,
+    /// Apply the style to the launcher button on the bar.
+    pub launcher_button: bool,
+}
+
+impl Default for IconsCfg {
+    fn default() -> Self {
+        IconsCfg {
+            style: IconStyle::Color,
+            color: "#FFFFFF".into(),
+            dark: "#000000".into(),
+            light: "#FFFFFF".into(),
+            contrast: 50,
+            follow_text: true,
+            tasks: false,
+            tray: false,
+            launcher: false,
+            launcher_button: false,
+        }
+    }
+}
+
+/// How one place draws its icons after the style and the bar's text color are
+/// taken into account.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IconLook {
+    /// The colors of the icons, as the programs draw them.
+    #[default]
+    Color,
+    /// Shades of gray: the color is removed, the light and dark parts stay.
+    Greyscale,
+    /// Shades of one color: the light and dark parts stay, in that color.
+    Tint(u8, u8, u8),
+    /// Two colors: dark parts take `dark`, light parts take `light`.
+    /// `contrast` sharpens the change from one to the other.
+    Duo {
+        dark: (u8, u8, u8),
+        light: (u8, u8, u8),
+        contrast: u8,
+    },
+}
+
+/// The limits of the two-color contrast slider.
+pub const ICON_CONTRAST_MIN: i32 = 0;
+pub const ICON_CONTRAST_MAX: i32 = 100;
+
+/// One built-in pair of colors for the two-color style.
+pub struct IconPreset {
+    pub label: &'static str,
+    pub dark: &'static str,
+    pub light: &'static str,
+}
+
+/// The built-in color pairs of the two-color style, in the order the
+/// settings presets list them.
+pub const ICON_PRESETS: [IconPreset; 3] = [
+    IconPreset {
+        label: "Black & White",
+        dark: "#000000",
+        light: "#FFFFFF",
+    },
+    IconPreset {
+        label: "White & Black",
+        dark: "#FFFFFF",
+        light: "#000000",
+    },
+    IconPreset {
+        label: "Charcoal & White",
+        dark: "#202020",
+        light: "#F5F5F5",
+    },
+];
+
+impl IconsCfg {
+    /// The look for icons of a bar with the text color `text_color` and the
+    /// background color `background`.
+    pub fn look(&self, text_color: &str, background: &str) -> IconLook {
+        match self.style {
+            IconStyle::Color => IconLook::Color,
+            IconStyle::Greyscale => IconLook::Greyscale,
+            IconStyle::Single => {
+                let rgb = if self.follow_text {
+                    parse_color(text_color)
+                } else {
+                    None
+                }
+                .or_else(|| parse_color(&self.color))
+                .unwrap_or((0xFF, 0xFF, 0xFF));
+                IconLook::Tint(rgb.0, rgb.1, rgb.2)
+            }
+            IconStyle::Two => {
+                let contrast = self.contrast.clamp(ICON_CONTRAST_MIN, ICON_CONTRAST_MAX) as u8;
+                let (dark, light) = if self.follow_text {
+                    let text = parse_color(text_color).unwrap_or((0xFF, 0xFF, 0xFF));
+                    let bg = parse_color(background).unwrap_or((0x25, 0x2A, 0x30));
+                    // Dark parts: a muted mix of the text color and the bar
+                    // color, so they stay visible on the bar. Light parts: the
+                    // text color.
+                    let mix = |t: u8, b: u8| ((t as u16 * 45 + b as u16 * 55) / 100) as u8;
+                    (
+                        (mix(text.0, bg.0), mix(text.1, bg.1), mix(text.2, bg.2)),
+                        text,
+                    )
+                } else {
+                    (
+                        parse_color(&self.dark).unwrap_or((0, 0, 0)),
+                        parse_color(&self.light).unwrap_or((0xFF, 0xFF, 0xFF)),
+                    )
+                };
+                IconLook::Duo {
+                    dark,
+                    light,
+                    contrast,
+                }
+            }
+        }
+    }
+
+    /// The look for the task list icons of a bar with the text color
+    /// `text_color` and the background color `background`. Color when the
+    /// task list box is off.
+    pub fn look_for_tasks(&self, text_color: &str, background: &str) -> IconLook {
+        if self.tasks {
+            self.look(text_color, background)
+        } else {
+            IconLook::Color
+        }
+    }
+
+    /// The look for the tray icons of a bar with the text color `text_color`
+    /// and the background color `background`. Color when the tray box is off.
+    pub fn look_for_tray(&self, text_color: &str, background: &str) -> IconLook {
+        if self.tray {
+            self.look(text_color, background)
+        } else {
+            IconLook::Color
+        }
+    }
+
+    /// The look for the launcher panel icons of a bar with the text color
+    /// `text_color` and the background color `background`. Color when the
+    /// launcher box is off.
+    pub fn look_for_launcher(&self, text_color: &str, background: &str) -> IconLook {
+        if self.launcher {
+            self.look(text_color, background)
+        } else {
+            IconLook::Color
+        }
+    }
+}
+
+/// The icon style the settings window picks: "color", "greyscale",
+/// "single" or "two".
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum IconStyle {
+    /// The colors of the icons, as the programs draw them.
+    #[default]
+    Color,
+    /// Shades of gray: the color is removed, the light and dark parts stay.
+    #[serde(alias = "gray", alias = "grayscale")]
+    Greyscale,
+    /// Shades of one color: the light and dark parts stay, in that color.
+    #[serde(alias = "tint", alias = "single_color", alias = "mono")]
+    Single,
+    /// Two colors: dark parts take one color, light parts take the other.
+    #[serde(alias = "two_color", alias = "duo", alias = "twotone")]
+    Two,
+}
+
+impl IconStyle {
+    /// The word the config file uses.
+    pub fn word(self) -> &'static str {
+        match self {
+            IconStyle::Color => "color",
+            IconStyle::Greyscale => "greyscale",
+            IconStyle::Single => "single",
+            IconStyle::Two => "two",
+        }
+    }
+
+    /// The style a choice on the Icons page picks: 0 Color, 1 Greyscale,
+    /// 2 Single color, 3 Two color.
+    pub fn from_choice(value: i32) -> Self {
+        match value {
+            1 => IconStyle::Greyscale,
+            2 => IconStyle::Single,
+            3 => IconStyle::Two,
+            _ => IconStyle::Color,
+        }
+    }
+
+    /// The choice on the Icons page that picks this style.
+    pub fn choice(self) -> i32 {
+        match self {
+            IconStyle::Color => 0,
+            IconStyle::Greyscale => 1,
+            IconStyle::Single => 2,
+            IconStyle::Two => 3,
+        }
+    }
+}
+
 /// Windows light and dark mode, from the top-level `[theme]` table.
 #[derive(Deserialize, Clone, Debug, Default)]
 #[serde(default)]
@@ -3139,6 +3394,7 @@ impl BarCfg {
             }
         }
         self.tasks.spacing = self.tasks.spacing.clamp(0, 24);
+        self.tasks.icon_size = self.tasks.icon_size.clamp(0, 32);
         self.tasks.quick_launch_width = self.tasks.quick_launch_width.clamp(0, 10_000);
         self.command.interval = self.command.interval.clamp(0, 86_400);
         self.volume.steps = self.volume.steps.clamp(1, 10);
@@ -3242,6 +3498,9 @@ pub struct Config {
     /// Automatic updates from GitHub releases, from the top-level `[update]`
     /// table.
     pub update: UpdateCfg,
+    /// The icon style and where it applies, from the top-level `[icons]`
+    /// table.
+    pub icons: IconsCfg,
     /// Timer and alarm notices, from the top-level `[alerts]` table.
     pub alerts: AlertsCfg,
     /// Windows light and dark mode, from the top-level `[theme]` table.
@@ -3356,6 +3615,14 @@ impl Config {
                 bar_cfg.panel.text_color = src.panel.text_color.clone();
                 changed = true;
             }
+        }
+        // A pair whose halves draw icons differently switches them with the
+        // bar: Gruvbox dark uses warm gray and cream, the light half dark gray
+        // and tan. A style the user chose stays.
+        let own_icons = self.icons == dark.icons || self.icons == light.icons;
+        if dark.icons != light.icons && own_icons && self.icons != bar.icons {
+            self.icons = bar.icons.clone();
+            changed = true;
         }
         if self.titlebar.skin != title.titlebar.skin {
             self.titlebar.skin = title.titlebar.skin;
@@ -4392,6 +4659,26 @@ pub fn set_update_value(path: &Path, key: &str, value: &str) -> Result<(), Strin
     write_config(path, &old, new)
 }
 
+/// Set one key in the shared top-level `[icons]` table, keeping the rest of
+/// the file. The settings window writes the icon style and where it applies
+/// here.
+pub fn set_icons_value(path: &Path, key: &str, value: &str) -> Result<(), String> {
+    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let new = set_table_key(&old, "icons", key, value)?;
+    write_config(path, &old, new)
+}
+
+/// Set several keys in the shared top-level `[icons]` table in one write. A
+/// preset sets the two colors and turns off `follow_text` together.
+pub fn set_icons_values(path: &Path, values: &[(&str, &str)]) -> Result<(), String> {
+    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let mut new = old.clone();
+    for (key, value) in values {
+        new = set_table_key(&new, "icons", key, value)?;
+    }
+    write_config(path, &old, new)
+}
+
 /// Keep the keys option when another layout becomes the config. It belongs to
 /// the whole program, like the weather, so a layout switch does not turn the
 /// Windows key back on.
@@ -4423,6 +4710,33 @@ fn keep_update(path: &Path, old: &UpdateCfg) -> Result<(), String> {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let new = set_table_key(&text, "update", "automatic", &old.automatic.to_string())?;
     write_config(path, &text, new)
+}
+
+/// Keep the icon style and where it applies when another layout becomes the
+/// config and the layout has no `[icons]` table of its own.
+fn keep_icons(path: &Path, old: &IconsCfg) -> Result<(), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let mut new = set_table_key(&text, "icons", "style", &toml_string(old.style.word()))?;
+    new = set_table_key(&new, "icons", "color", &toml_string(&old.color))?;
+    new = set_table_key(&new, "icons", "dark", &toml_string(&old.dark))?;
+    new = set_table_key(&new, "icons", "light", &toml_string(&old.light))?;
+    new = set_table_key(&new, "icons", "contrast", &old.contrast.to_string())?;
+    new = set_table_key(&new, "icons", "follow_text", &old.follow_text.to_string())?;
+    new = set_table_key(&new, "icons", "tasks", &old.tasks.to_string())?;
+    new = set_table_key(&new, "icons", "tray", &old.tray.to_string())?;
+    new = set_table_key(&new, "icons", "launcher", &old.launcher.to_string())?;
+    new = set_table_key(
+        &new,
+        "icons",
+        "launcher_button",
+        &old.launcher_button.to_string(),
+    )?;
+    write_config(path, &text, new)
+}
+
+/// True when the text has a top-level `[header]` table.
+fn has_table(text: &str, header: &str) -> bool {
+    text.lines().any(|line| line.trim() == header)
 }
 
 /// Set the Windows mode options in the shared top-level `[theme]` table: the
@@ -4515,6 +4829,23 @@ pub fn set_pair_side(path: &Path, system_light: bool, apps_light: bool) -> Resul
     }
     if before.wallpaper != after.wallpaper {
         new = wallpaper_keys(new, &after.wallpaper)?;
+    }
+    if before.icons != after.icons {
+        let pairs = [
+            ("style", toml_string(after.icons.style.word())),
+            ("color", toml_string(&after.icons.color)),
+            ("dark", toml_string(&after.icons.dark)),
+            ("light", toml_string(&after.icons.light)),
+            ("contrast", after.icons.contrast.to_string()),
+            ("follow_text", after.icons.follow_text.to_string()),
+            ("tasks", after.icons.tasks.to_string()),
+            ("tray", after.icons.tray.to_string()),
+            ("launcher", after.icons.launcher.to_string()),
+            ("launcher_button", after.icons.launcher_button.to_string()),
+        ];
+        for (key, value) in pairs {
+            new = set_table_key(&new, "icons", key, &value)?;
+        }
     }
     write_config(path, &old, new)?;
     Ok(true)
@@ -5135,6 +5466,12 @@ fn write_bar_look(
         ("tasks", "spacing", src.tasks.spacing.to_string()),
         ("tasks", "centered", src.tasks.centered.to_string()),
         ("tasks", "group", src.tasks.group.to_string()),
+        ("tasks", "icon_size", src.tasks.icon_size.to_string()),
+        (
+            "tasks",
+            "only_this_screen",
+            src.tasks.only_this_screen.to_string(),
+        ),
         ("tasks", "background", toml_string(&src.tasks.background)),
         ("launcher", "label", toml_string(&src.launcher.label)),
         ("launcher", "icon", toml_string(src.launcher.icon.word())),
@@ -5874,6 +6211,9 @@ pub fn load_layout(name: &str) -> Result<String, String> {
     // blacklist is shared with the other layouts. The wallpaper and the mouse
     // pointer set belong to the layout too, so they come from the saved file.
     let old = Config::load(&config_path()).ok();
+    // A layout with its own `[icons]` table brings its icon style. An older
+    // layout without one keeps the style in use.
+    let keep_old_icons = !has_table(&text, "[icons]");
     invalidate_config_cache();
     std::fs::write(config_path(), text).map_err(|e| e.to_string())?;
     if let Some(old) = old {
@@ -5897,6 +6237,11 @@ pub fn load_layout(name: &str) -> Result<String, String> {
         }
         if let Err(e) = keep_update(&config_path(), &old.update) {
             crate::warn!("could not keep the update option: {e}");
+        }
+        if keep_old_icons {
+            if let Err(e) = keep_icons(&config_path(), &old.icons) {
+                crate::warn!("could not keep the icon settings: {e}");
+            }
         }
         if let Err(e) = keep_alerts(&config_path(), &old.alerts) {
             crate::warn!("could not keep the alert settings: {e}");
@@ -6096,6 +6441,9 @@ pub fn load_builtin(index: usize) -> Result<String, String> {
     let old = Config::load(&config_path()).ok();
     let follow = old.as_ref().is_some_and(|o| o.theme.follow_windows);
     let old_theme = old.as_ref().map(|o| o.theme.clone());
+    // A built-in with its own `[icons]` table brings its icon style; the
+    // others keep the style in use.
+    let keep_old_icons = !has_table(base, "[icons]");
     invalidate_config_cache();
     std::fs::write(config_path(), base).map_err(|e| e.to_string())?;
     // A built-in is a starting point, not a saved layout.
@@ -6111,6 +6459,9 @@ pub fn load_builtin(index: usize) -> Result<String, String> {
         let _ = keep_clipboard(&path, &old.clipboard);
         let _ = keep_keys(&path, &old.keys);
         let _ = keep_update(&path, &old.update);
+        if keep_old_icons {
+            let _ = keep_icons(&path, &old.icons);
+        }
         let _ = keep_alerts(&path, &old.alerts);
         let _ = keep_titlebar_blacklist(&path, &old.titlebar.blacklist);
     }
@@ -6867,6 +7218,40 @@ mod tests {
         // A layout that is not a pair does not switch.
         std::fs::write(&path, "[[bar]]\n").unwrap();
         assert!(!set_pair_side(&path, true, true).unwrap());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn gruvbox_pair_switches_icon_colors_with_windows_mode() {
+        let pair = builtin_pair("Gruvbox").expect("no Gruvbox pair");
+        let text = pair.dark.replace(
+            "[theme]\n",
+            "[theme]\nfollow_windows = true\npair = \"Gruvbox\"\n",
+        );
+        let path = temp_config("officiumsera_test_pair_icons.toml", &text);
+        let c = Config::load(&path).unwrap();
+        assert_eq!(c.icons.style, IconStyle::Two);
+        assert_eq!(c.icons.dark, "#7C6F64");
+        assert_eq!(c.icons.light, "#FBF1C7");
+        // Light Windows mode writes the light half's icon colors.
+        assert!(set_pair_side(&path, true, true).unwrap());
+        let c = Config::load(&path).unwrap();
+        assert_eq!(c.icons.style, IconStyle::Two);
+        assert_eq!(c.icons.dark, "#3C3836");
+        assert_eq!(c.icons.light, "#D5C4A1");
+        assert!(c.icons.tasks && c.icons.tray && c.icons.launcher && c.icons.launcher_button);
+        // Already on the light half: nothing to write.
+        assert!(!set_pair_side(&path, true, true).unwrap());
+        // Back to dark Windows mode brings the dark half's icon colors back.
+        assert!(set_pair_side(&path, false, false).unwrap());
+        let c = Config::load(&path).unwrap();
+        assert_eq!(c.icons.dark, "#7C6F64");
+        assert_eq!(c.icons.light, "#FBF1C7");
+        // A custom icon color stays when the Windows mode changes.
+        set_icons_value(&path, "dark", "\"#112233\"").unwrap();
+        let _ = set_pair_side(&path, true, true);
+        let c = Config::load(&path).unwrap();
+        assert_eq!(c.icons.dark, "#112233");
         let _ = std::fs::remove_file(&path);
     }
 
@@ -7865,6 +8250,93 @@ mod tests {
         assert_eq!(c.clipboard.items, 6);
         assert_eq!(c.clipboard.pins, 4);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn builtin_icon_styles_fit_their_layouts() {
+        let layout = |name: &str| {
+            BUILTIN_LAYOUTS
+                .iter()
+                .find(|(n, _)| *n == name)
+                .unwrap_or_else(|| panic!("no {name} layout"))
+                .1
+        };
+        let next = Config::parse(layout("NeXTSTEP")).unwrap();
+        assert_eq!(next.icons.style, IconStyle::Greyscale);
+        assert!(next.icons.tasks && next.icons.tray);
+        let console = Config::parse(layout("Console")).unwrap();
+        assert_eq!(console.icons.style, IconStyle::Two);
+        assert!(!console.icons.follow_text && console.icons.tasks && console.icons.tray);
+        assert_eq!(console.icons.dark, "#202020");
+        assert_eq!(console.icons.light, "#F5F5F5");
+        for name in ["Minimal", "Ink"] {
+            let cfg = Config::parse(layout(name)).unwrap();
+            assert_eq!(cfg.icons.style, IconStyle::Two, "{name}");
+            assert!(cfg.icons.follow_text, "{name}");
+            assert!(cfg.icons.tasks && cfg.icons.tray, "{name}");
+        }
+        let gruvbox_light = builtin_pair("Gruvbox").unwrap().light;
+        for (name, text) in [
+            ("Gruvbox", layout("Gruvbox")),
+            ("Gruvbox Light", gruvbox_light),
+            ("Dracula", layout("Dracula")),
+        ] {
+            let cfg = Config::parse(text).unwrap();
+            assert_eq!(cfg.icons.style, IconStyle::Two, "{name}");
+            assert!(!cfg.icons.follow_text, "{name}");
+            assert!(
+                cfg.icons.tasks
+                    && cfg.icons.tray
+                    && cfg.icons.launcher
+                    && cfg.icons.launcher_button,
+                "{name}"
+            );
+        }
+        let win11 = Config::parse(layout("Windows 11")).unwrap();
+        assert_eq!(win11.icons.style, IconStyle::Color);
+        assert!(!win11.icons.tasks && !win11.icons.tray);
+    }
+
+    #[test]
+    fn a_layout_without_an_icons_table_keeps_the_current_style() {
+        let next = BUILTIN_LAYOUTS
+            .iter()
+            .find(|(n, _)| *n == "NeXTSTEP")
+            .unwrap()
+            .1;
+        let win11 = BUILTIN_LAYOUTS
+            .iter()
+            .find(|(n, _)| *n == "Windows 11")
+            .unwrap()
+            .1;
+        assert!(has_table(next, "[icons]"));
+        assert!(!has_table(win11, "[icons]"));
+        let path = temp_config("officiumsera_test_icons_keep.toml", "[[bar]]\n");
+        let old = IconsCfg {
+            style: IconStyle::Two,
+            launcher: true,
+            launcher_button: true,
+            ..IconsCfg::default()
+        };
+        keep_icons(&path, &old).unwrap();
+        let c = Config::load(&path).unwrap();
+        assert_eq!(c.icons.style, IconStyle::Two);
+        assert!(c.icons.launcher && c.icons.launcher_button);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn task_icon_size_follows_the_bar_and_never_passes_it() {
+        let mut tasks = TasksCfg::default();
+        assert_eq!(tasks.icon_logical(48), 24.0);
+        assert_eq!(tasks.icon_logical(32), 16.0);
+        tasks.icon_size = 32;
+        assert_eq!(tasks.icon_logical(48), 32.0);
+        // A 32 px bar keeps 8 px for the button around the icon.
+        assert_eq!(tasks.icon_logical(32), 24.0);
+        tasks.icon_size = 20;
+        assert_eq!(tasks.icon_logical(32), 20.0);
+        assert_eq!(tasks.icon_logical(120), 20.0);
     }
 
     #[test]

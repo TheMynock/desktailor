@@ -10,6 +10,17 @@ accent = "#BD93F9"
 enabled = true
 skin = "dracula"
 
+# Icons in two colors from the Dracula palette: purple-gray and pale white.
+[icons]
+style = "two"
+follow_text = false
+dark = "#6272A4"
+light = "#F8F8F2"
+tasks = true
+tray = true
+launcher = true
+launcher_button = true
+
 [[bar]]
 
 [bar.panel]

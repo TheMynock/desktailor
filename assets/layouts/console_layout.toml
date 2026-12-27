@@ -7,6 +7,15 @@ accent = "#42D66E"
 enabled = true
 skin = "win10_dark"
 
+# Two colors: Charcoal & White fits the terminal look.
+[icons]
+style = "two"
+follow_text = false
+dark = "#202020"
+light = "#F5F5F5"
+tasks = true
+tray = true
+
 [[bar]]
 
 [bar.panel]

@@ -16,6 +16,7 @@
 //!   does, so its own menu appears.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Once;
 
@@ -30,6 +31,7 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::{icons, Module};
+use crate::config::IconLook;
 use crate::layout::Size;
 use crate::ui::{PanelWindow, TrayItem, TrayState};
 
@@ -741,6 +743,13 @@ pub struct TrayModule {
     slot_length: i32,
     vertical: bool,
     dpi: i32,
+    /// The look the tray icons are drawn in now.
+    look: IconLook,
+    /// Redraw jobs the icon worker still holds, by number: the icon each one
+    /// belongs to.
+    pending: HashMap<u64, (isize, u32)>,
+    /// The number of the next redraw job.
+    redraw_seq: u64,
     /// The bar's UI, for the chevron's drop highlight. Set in `start`.
     ui: Option<slint::Weak<PanelWindow>>,
 }
@@ -781,6 +790,9 @@ impl TrayModule {
             slot_length: 0,
             vertical: false,
             dpi: 96,
+            look: IconLook::Color,
+            pending: HashMap::new(),
+            redraw_seq: 0,
             ui: None,
         }
     }
@@ -901,6 +913,29 @@ impl Module for TrayModule {
         st.order = cfg.tray.order.clone();
         st.hidden_keys = cfg.tray.hidden.clone();
         reconcile(&mut st);
+        // The icon style belongs to the program: a change draws every tray
+        // icon again from the handle the program gave us. Single color takes
+        // the text color of the bar, and two color takes its text and
+        // background colors. The worker draws them, so the bar and the mouse
+        // do not stop while a new style is drawn.
+        let look = crate::current_config()
+            .icons
+            .look_for_tray(&cfg.panel.text_color, &cfg.panel.background);
+        if self.look != look {
+            self.look = look;
+            for icon in st.icons.iter().chain(st.hidden.iter()) {
+                let key = self.redraw_seq;
+                self.redraw_seq += 1;
+                self.pending.insert(key, (icon.hwnd, icon.id));
+                icons::tray_redraw_async(
+                    key,
+                    icon.handle,
+                    HWND(icon.hwnd as *mut _),
+                    self.px,
+                    icon.update,
+                );
+            }
+        }
         // A drag in progress owns the order until it is let go. Re-sorting now
         // would leave the drag holding a different icon.
         if st.drag.is_none() {
@@ -1289,7 +1324,7 @@ impl Module for TrayModule {
                     key: UPDATE_KEY.into(),
                     system: true,
                     update: true,
-                    image: icons::update_icon(self.px),
+                    image: icons::update_icon(self.px, self.look),
                 });
             }
             changed = true;
@@ -1314,8 +1349,12 @@ impl Module for TrayModule {
                         // do it for a new handle.
                         if notice.icon != 0 && notice.icon != icon.handle {
                             icon.handle = notice.icon;
-                            let (image, own) =
-                                icons::tray_icon(notice.icon, HWND(notice.hwnd as *mut _), self.px);
+                            let (image, own) = icons::tray_icon(
+                                notice.icon,
+                                HWND(notice.hwnd as *mut _),
+                                self.px,
+                                self.look,
+                            );
                             // A picture that cannot be read must not replace a
                             // good one with a stand-in.
                             if let Some(image) = image {
@@ -1337,8 +1376,12 @@ impl Module for TrayModule {
                         if system {
                             continue;
                         }
-                        let (image, own) =
-                            icons::tray_icon(notice.icon, HWND(notice.hwnd as *mut _), self.px);
+                        let (image, own) = icons::tray_icon(
+                            notice.icon,
+                            HWND(notice.hwnd as *mut _),
+                            self.px,
+                            self.look,
+                        );
                         // A stand-in picture that cannot do anything is worse
                         // than no icon.
                         if !own && notice.callback == 0 {
@@ -1390,6 +1433,26 @@ impl Module for TrayModule {
                     }
                 }
                 _ => {} // focus, balloons: nothing to show
+            }
+        }
+
+        // Icons the worker drew again in a new style. A result that cannot be
+        // read must not replace a good picture with a stand-in.
+        let keys: Vec<u64> = self.pending.keys().copied().collect();
+        for key in keys {
+            let Some((image, own)) = icons::tray_redraw_result(key, self.look) else {
+                continue;
+            };
+            let Some((hwnd, id)) = self.pending.remove(&key) else {
+                continue;
+            };
+            if let Some(icon) = find_mut(&mut st, hwnd, id) {
+                if let Some(image) = image {
+                    if own || icon.image.is_none() {
+                        icon.image = Some(image);
+                        changed = true;
+                    }
+                }
             }
         }
 

@@ -20,7 +20,7 @@ pub mod clipboard;
 mod clock;
 pub mod command;
 mod desktops;
-mod icons;
+pub(crate) mod icons;
 pub mod keyboard;
 pub mod launcher;
 pub mod media;

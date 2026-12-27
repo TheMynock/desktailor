@@ -7,12 +7,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
+use std::os::windows::ffi::OsStrExt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Mutex, OnceLock};
 
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
-use windows::core::{HSTRING, PWSTR};
+use windows::core::{HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, BOOL, FALSE, HANDLE, HWND, LPARAM, SIZE, TRUE, WPARAM,
 };
@@ -23,9 +24,11 @@ use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Shell::{
-    IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY,
+    IShellItemImageFactory, SHCreateItemFromParsingName, SHDefExtractIconW, SIIGBF_ICONONLY,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
+
+use crate::config::IconLook;
 
 /// Ask the window for its icon, falling back to its window class.
 fn find_icon(hwnd: HWND) -> Option<HICON> {
@@ -125,15 +128,64 @@ fn uwp_icon_raw(frame: HWND, px: i32) -> Option<RawIcon> {
     shell_image_raw(&format!("shell:AppsFolder\\{aumid}"), px)
 }
 
-/// Ask the shell for an item's image (the same source Alt-Tab and the Start
-/// menu use). Works for anything with a shell parsing name.
-pub fn shell_image(parsing_name: &str, px: i32) -> Option<Image> {
-    shell_image_raw(parsing_name, px).map(|raw| raw.to_image())
+/// The icon file and index a launcher path points at: the path itself, or
+/// the icon file and index a shortcut names. A shortcut with its own icon
+/// location keeps that icon; one without uses its program's first icon.
+fn icon_file(name: &str) -> Option<(std::path::PathBuf, i32)> {
+    let path = std::path::Path::new(name);
+    let ext = path.extension()?.to_string_lossy().to_ascii_lowercase();
+    if ext == "lnk" {
+        let (file, index) = crate::apps::shortcut_icon(path)?;
+        return has_icon_resource(&file).then_some((file, index));
+    }
+    has_icon_resource(path).then(|| (path.to_path_buf(), 0))
 }
 
-/// The same lookup as `shell_image`, as plain pixels that can cross threads.
-/// A Slint image cannot leave the thread that made it.
+/// True for the files `SHDefExtractIconW` can take an icon from.
+fn has_icon_resource(path: &std::path::Path) -> bool {
+    path.extension().is_some_and(|ext| {
+        matches!(
+            ext.to_string_lossy().to_ascii_lowercase().as_str(),
+            "exe" | "dll" | "ico" | "cpl"
+        )
+    })
+}
+
+/// Extract an icon straight from its program file. The shell keeps every icon
+/// it hands out at 256 x 256 for as long as the process lives, so a file with
+/// its own icon is read here instead. Returns `None` when the file has no icon
+/// resource; the caller then asks the shell.
+fn file_icon_raw(name: &str, px: i32) -> Option<RawIcon> {
+    let (path, index) = icon_file(name)?;
+    if !path.is_file() {
+        return None;
+    }
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let size = px.clamp(8, 256) as u32;
+    let n = (size & 0xFFFF) | ((size & 0xFFFF) << 16);
+    unsafe {
+        let mut hicon = HICON::default();
+        let result = SHDefExtractIconW(PCWSTR(wide.as_ptr()), index, 0, Some(&mut hicon), None, n);
+        if result.is_err() || hicon.0.is_null() {
+            return None;
+        }
+        let raw = hicon_to_raw(hicon, px);
+        let _ = DestroyIcon(hicon);
+        raw
+    }
+}
+
+/// Ask the shell for an item's image as plain pixels that can cross threads
+/// (the same source Alt-Tab and the Start menu use). Works for anything with
+/// a shell parsing name. A Slint image cannot leave the thread that made it.
 fn shell_image_raw(parsing_name: &str, px: i32) -> Option<RawIcon> {
+    if let Some(raw) = file_icon_raw(parsing_name, px) {
+        return Some(raw);
+    }
     unsafe {
         let name = HSTRING::from(parsing_name);
         let factory: IShellItemImageFactory =
@@ -157,21 +209,85 @@ struct RawIcon {
 }
 
 impl RawIcon {
-    fn to_image(&self) -> Image {
+    fn to_image(&self, look: IconLook) -> Image {
         let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(self.width, self.height);
         for (dst, p) in buf
             .make_mut_slice()
             .iter_mut()
             .zip(self.pixels.as_chunks::<4>().0)
         {
-            *dst = Rgba8Pixel {
-                r: p[0],
-                g: p[1],
-                b: p[2],
-                a: p[3],
-            };
+            *dst = pixel(p[0], p[1], p[2], p[3], look);
         }
         Image::from_rgba8_premultiplied(buf)
+    }
+}
+
+/// The brightness of a premultiplied pixel, never more than its alpha.
+fn luma(r: u8, g: u8, b: u8, a: u8) -> u8 {
+    (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32)
+        .round()
+        .min(a as f32) as u8
+}
+
+/// The lightest shade of the single color that dark parts get: black parts
+/// become 40 percent of the color, not black.
+pub(crate) const TINT_FLOOR: f32 = 0.40;
+
+/// One premultiplied pixel in the chosen look. Greyscale and single color
+/// keep the brightness of the color, so the light and dark parts of the icon
+/// stay; the alpha stays as it was. Single color draws the brightness in
+/// shades of the chosen color: white parts become the color, and dark parts
+/// become a darker shade of it. Two color draws dark parts in the dark color
+/// and light parts in the light color.
+fn pixel(r: u8, g: u8, b: u8, a: u8, look: IconLook) -> Rgba8Pixel {
+    match look {
+        IconLook::Color => Rgba8Pixel { r, g, b, a },
+        IconLook::Greyscale => {
+            let l = luma(r, g, b, a);
+            Rgba8Pixel {
+                r: l,
+                g: l,
+                b: l,
+                a,
+            }
+        }
+        IconLook::Tint(tr, tg, tb) => {
+            let l = luma(r, g, b, a) as f32 / 255.0;
+            let k = TINT_FLOOR + (1.0 - TINT_FLOOR) * l;
+            let shade = |c: u8| ((c as f32 * k).round() as u8).min(a);
+            Rgba8Pixel {
+                r: shade(tr),
+                g: shade(tg),
+                b: shade(tb),
+                a,
+            }
+        }
+        IconLook::Duo {
+            dark,
+            light,
+            contrast,
+        } => {
+            // Where the pixel sits between dark and light, from its brightness.
+            let t = if a == 0 {
+                0.0
+            } else {
+                luma(r, g, b, a) as f32 / a as f32
+            };
+            // Contrast sharpens the step around the middle: each 20 points
+            // doubles it, so 0 blends smoothly and 100 makes a hard cut.
+            let k = 2.0f32.powf(contrast as f32 / 20.0);
+            let t = ((t - 0.5) * k + 0.5).clamp(0.0, 1.0);
+            let alpha = a as f32 / 255.0;
+            let mix = |d: u8, l: u8| {
+                (((d as f32 * (1.0 - t) + l as f32 * t) * alpha).round() as u8).min(a)
+            };
+            Rgba8Pixel {
+                r: mix(dark.0, light.0),
+                g: mix(dark.1, light.1),
+                b: mix(dark.2, light.2),
+                a,
+            }
+        }
     }
 }
 
@@ -187,6 +303,14 @@ enum IconJob {
         hwnd: isize,
         px: i32,
         last_try: bool,
+    },
+    /// A tray icon drawn again in a new style, keyed by the caller's number.
+    Tray {
+        key: u64,
+        hicon: isize,
+        hwnd: isize,
+        px: i32,
+        update: bool,
     },
 }
 
@@ -212,6 +336,9 @@ struct ShellIcons {
     window_asked: HashSet<u64>,
     /// Window tokens that went away; their late answers are dropped.
     dropped: HashSet<u64>,
+    /// Finished tray redraws: the raw icon, and whether it is the icon the
+    /// program gave (a `false` means it is a stand-in).
+    tray_done: HashMap<u64, (Option<RawIcon>, bool)>,
     tx: Option<Sender<IconJob>>,
 }
 
@@ -228,14 +355,29 @@ fn shell_icons() -> &'static Mutex<ShellIcons> {
             windows: HashMap::new(),
             window_asked: HashSet::new(),
             dropped: HashSet::new(),
+            tray_done: HashMap::new(),
             tx: None,
         })
     })
 }
 
-/// The cache key of a shell item: its name and the size asked for.
-fn shell_key(parsing_name: &str, px: i32) -> String {
-    format!("{px}|{parsing_name}")
+/// The cache key of a shell item: its name, the size asked for and the look
+/// it is drawn in.
+fn shell_key(parsing_name: &str, px: i32, look: IconLook) -> String {
+    let look = match look {
+        IconLook::Color => "c".to_string(),
+        IconLook::Greyscale => "g".to_string(),
+        IconLook::Tint(r, g, b) => format!("t{r:02x}{g:02x}{b:02x}"),
+        IconLook::Duo {
+            dark,
+            light,
+            contrast,
+        } => format!(
+            "d{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{contrast}",
+            dark.0, dark.1, dark.2, light.0, light.1, light.2
+        ),
+    };
+    format!("{px}|{look}|{parsing_name}")
 }
 
 /// Put one job on the worker, starting the worker the first time.
@@ -257,12 +399,13 @@ fn send_job(cache: &mut ShellIcons, job: IconJob) {
 
 /// Ask the worker thread for the icon of a shell item, without waiting.
 /// Returns the icon when it is ready, or `None` while it loads. The worker
-/// wakes the bar with `host::request_pump()` when a batch is done.
-pub fn shell_image_async(parsing_name: &str, px: i32) -> Option<Image> {
-    let key = shell_key(parsing_name, px);
+/// wakes the bar with `host::request_pump()` when a batch is done. `look`
+/// changes the colors of the result.
+pub fn shell_image_async(parsing_name: &str, px: i32, look: IconLook) -> Option<Image> {
+    let key = shell_key(parsing_name, px, look);
     let mut cache = shell_icons().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(found) = cache.done.get(&key) {
-        return found.as_ref().map(|raw| raw.to_image());
+        return found.as_ref().map(|raw| raw.to_image(look));
     }
     if cache.asked.insert(key.clone()) {
         send_job(
@@ -278,23 +421,30 @@ pub fn shell_image_async(parsing_name: &str, px: i32) -> Option<Image> {
 }
 
 /// The finished lookup for a shell item, or `None` while it is still running.
-pub fn shell_image_result(parsing_name: &str, px: i32) -> Option<Option<Image>> {
-    let key = shell_key(parsing_name, px);
+/// `look` changes the colors of the result.
+pub fn shell_image_result(parsing_name: &str, px: i32, look: IconLook) -> Option<Option<Image>> {
+    let key = shell_key(parsing_name, px, look);
     let cache = shell_icons().lock().unwrap_or_else(|e| e.into_inner());
     cache
         .done
         .get(&key)
-        .map(|done| done.as_ref().map(|raw| raw.to_image()))
+        .map(|done| done.as_ref().map(|raw| raw.to_image(look)))
 }
 
 /// Ask the worker thread for the icon of a window, without waiting. `token`
 /// is a number that is unique to that window, so a late answer for a closed
 /// window can never land on a new one that reuses the same handle.
-pub fn window_icon_async(token: u64, hwnd: HWND, px: i32, last_try: bool) -> WindowIcon {
+pub fn window_icon_async(
+    token: u64,
+    hwnd: HWND,
+    px: i32,
+    last_try: bool,
+    look: IconLook,
+) -> WindowIcon {
     let mut cache = shell_icons().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(result) = cache.windows.remove(&token) {
         return match result {
-            Some(raw) => WindowIcon::Ready(raw.to_image()),
+            Some(raw) => WindowIcon::Ready(raw.to_image(look)),
             None => WindowIcon::Failed,
         };
     }
@@ -310,6 +460,34 @@ pub fn window_icon_async(token: u64, hwnd: HWND, px: i32, last_try: bool) -> Win
         );
     }
     WindowIcon::Pending
+}
+
+/// Ask the worker to draw a tray icon again, away from the bar's thread, so a
+/// style change does not stop the bar and the mouse. `key` is the caller's
+/// number for this icon. `update` draws the bar's own Windows Update icon.
+pub fn tray_redraw_async(key: u64, hicon: isize, hwnd: HWND, px: i32, update: bool) {
+    let mut cache = shell_icons().lock().unwrap_or_else(|e| e.into_inner());
+    cache.tray_done.remove(&key);
+    send_job(
+        &mut cache,
+        IconJob::Tray {
+            key,
+            hicon,
+            hwnd: hwnd.0 as isize,
+            px,
+            update,
+        },
+    );
+}
+
+/// The finished tray redraw for `key`, or `None` while the worker still draws
+/// it. `look` changes the colors of the result.
+pub fn tray_redraw_result(key: u64, look: IconLook) -> Option<(Option<Image>, bool)> {
+    let mut cache = shell_icons().lock().unwrap_or_else(|e| e.into_inner());
+    cache
+        .tray_done
+        .remove(&key)
+        .map(|(raw, own)| (raw.map(|raw| raw.to_image(look)), own))
 }
 
 /// The window closed: throw away its icon and any late answer for it.
@@ -356,6 +534,7 @@ fn shell_icon_worker(rx: mpsc::Receiver<IconJob>) {
         }
         let mut shell_loaded = Vec::new();
         let mut window_loaded = Vec::new();
+        let mut tray_loaded = Vec::new();
         for job in batch {
             match job {
                 IconJob::Shell { key, name, px } => {
@@ -370,6 +549,20 @@ fn shell_icon_worker(rx: mpsc::Receiver<IconJob>) {
                     let image = window_icon_raw(HWND(hwnd as *mut c_void), px, last_try);
                     window_loaded.push((token, image));
                 }
+                IconJob::Tray {
+                    key,
+                    hicon,
+                    hwnd,
+                    px,
+                    update,
+                } => {
+                    let result = if update {
+                        (update_raw(px), true)
+                    } else {
+                        tray_raw(hicon, HWND(hwnd as *mut c_void), px)
+                    };
+                    tray_loaded.push((key, result));
+                }
             }
         }
         if let Ok(mut cache) = shell_icons().lock() {
@@ -382,6 +575,9 @@ fn shell_icon_worker(rx: mpsc::Receiver<IconJob>) {
                     continue;
                 }
                 cache.windows.insert(token, image);
+            }
+            for (key, result) in tray_loaded {
+                cache.tray_done.insert(key, result);
             }
         }
         SHELL_ICON_VERSION.fetch_add(1, Ordering::Release);
@@ -449,21 +645,27 @@ fn hbitmap_to_raw(hbm: HBITMAP) -> Option<RawIcon> {
     }
 }
 
-/// A tray icon from a notification message. The handle belongs to the app that
-/// added the icon, so drawing it can fail here; then the program's own icon is
-/// used instead, and a generic icon after that.
+/// A tray icon from a notification message, as plain pixels. The handle
+/// belongs to the app that added the icon, so drawing it can fail here; then
+/// the program's own icon is used instead, and a generic icon after that.
 ///
 /// The program's icon is a good fallback, but the window's own icon is not: for
 /// a helper window it is often something else entirely (a keyboard, a folder).
-/// Answers with the picture, and whether it is the icon from the message (a
+/// Answers with the picture and whether it is the icon from the message (a
 /// `false` means the picture is a stand-in).
-pub fn tray_icon(hicon: isize, hwnd: HWND, px: i32) -> (Option<Image>, bool) {
+fn tray_raw(hicon: isize, hwnd: HWND, px: i32) -> (Option<RawIcon>, bool) {
     if hicon != 0 {
-        if let Some(image) = hicon_to_image(HICON(hicon as *mut c_void), px) {
-            return (Some(image), true);
+        if let Some(raw) = hicon_to_raw(HICON(hicon as *mut c_void), px) {
+            return (Some(raw), true);
         }
     }
-    (program_icon(hwnd, px).or_else(|| default_icon(px)), false)
+    (program_raw(hwnd, px).or_else(|| default_raw(px)), false)
+}
+
+/// A tray icon from a notification message, drawn in `look`.
+pub fn tray_icon(hicon: isize, hwnd: HWND, px: i32, look: IconLook) -> (Option<Image>, bool) {
+    let (raw, own) = tray_raw(hicon, hwnd, px);
+    (raw.map(|raw| raw.to_image(look)), own)
 }
 
 /// The icon of the program that owns `hwnd`.
@@ -494,24 +696,27 @@ pub fn program_path(hwnd: HWND) -> Option<String> {
     }
 }
 
-fn program_icon(hwnd: HWND, px: i32) -> Option<Image> {
-    shell_image(&program_path(hwnd)?, px)
+fn program_raw(hwnd: HWND, px: i32) -> Option<RawIcon> {
+    shell_image_raw(&program_path(hwnd)?, px)
+}
+
+fn default_raw(px: i32) -> Option<RawIcon> {
+    let hicon = unsafe { LoadIconW(None, IDI_APPLICATION).ok()? };
+    hicon_to_raw(hicon, px)
 }
 
 /// Generic application icon, used when a window has none.
-pub fn default_icon(px: i32) -> Option<Image> {
-    let hicon = unsafe { LoadIconW(None, IDI_APPLICATION).ok()? };
-    hicon_to_image(hicon, px)
+pub fn default_icon(px: i32, look: IconLook) -> Option<Image> {
+    default_raw(px).map(|raw| raw.to_image(look))
 }
 
 /// The Windows Update icon for the tray: a blue circle with two white arrows
-/// in a ring. Windows shows its own update icon in Explorer's tray, which is
-/// not a normal tray icon, so the bar draws one when an update waits for a
-/// restart.
-pub fn update_icon(px: i32) -> Option<Image> {
+/// in a ring, as plain pixels. Windows shows its own update icon in Explorer's
+/// tray, which is not a normal tray icon, so the bar draws one when an update
+/// waits for a restart.
+fn update_raw(px: i32) -> Option<RawIcon> {
     let n = px.max(8) as u32;
-    let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(n, n);
-    let pixels = buf.make_mut_slice();
+    let mut pixels = vec![0u8; (n as usize) * (n as usize) * 4];
     let c = n as f32 / 2.0;
     let r = c - 0.5;
     let blue = [0x0f, 0x6c, 0xbd];
@@ -563,19 +768,271 @@ pub fn update_icon(px: i32) -> Option<Image> {
             if ink {
                 col = white;
             }
-            pixels[(y * n + x) as usize] = Rgba8Pixel {
-                r: col[0],
-                g: col[1],
-                b: col[2],
-                a: 255,
-            };
+            let at = ((y * n + x) as usize) * 4;
+            pixels[at] = col[0];
+            pixels[at + 1] = col[1];
+            pixels[at + 2] = col[2];
+            pixels[at + 3] = 255;
         }
     }
-    Some(Image::from_rgba8_premultiplied(buf))
+    Some(RawIcon {
+        width: n,
+        height: n,
+        pixels,
+    })
 }
 
-fn hicon_to_image(hicon: HICON, px: i32) -> Option<Image> {
-    hicon_to_raw(hicon, px).map(|raw| raw.to_image())
+/// The Windows Update icon for the tray, drawn in `look`.
+pub fn update_icon(px: i32, look: IconLook) -> Option<Image> {
+    update_raw(px).map(|raw| raw.to_image(look))
+}
+
+/// Two sample icons drawn in `look`, for the preview on the Icons page: a
+/// colored picture and a grid of colored tiles. Each shows how the style
+/// changes its colors.
+pub fn preview_icons(look: IconLook, px: i32) -> Vec<Image> {
+    let n = px.clamp(8, 128);
+    vec![
+        sample_icon(n, sample_landscape).to_image(look),
+        sample_icon(n, sample_tiles).to_image(look),
+    ]
+}
+
+/// One sample icon of `px` x `px` pixels, drawn by `f` on a 32 x 32 grid with
+/// four samples per pixel, so the edges are soft.
+fn sample_icon(px: i32, f: impl Fn(f32, f32) -> Option<[u8; 3]>) -> RawIcon {
+    let n = px as usize;
+    let scale = 32.0 / px as f32;
+    let mut pixels = Vec::with_capacity(n * n * 4);
+    for y in 0..n {
+        for x in 0..n {
+            let (mut r, mut g, mut b, mut hits) = (0u32, 0u32, 0u32, 0u32);
+            for (ox, oy) in [(0.25f32, 0.25f32), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
+                let nx = (x as f32 + ox) * scale;
+                let ny = (y as f32 + oy) * scale;
+                if let Some(c) = f(nx, ny) {
+                    r += c[0] as u32;
+                    g += c[1] as u32;
+                    b += c[2] as u32;
+                    hits += 1;
+                }
+            }
+            if hits == 0 {
+                pixels.extend_from_slice(&[0, 0, 0, 0]);
+                continue;
+            }
+            let a = (hits * 255 / 4) as u8;
+            let rr = (r / hits) as u8;
+            let gg = (g / hits) as u8;
+            let bb = (b / hits) as u8;
+            pixels.extend_from_slice(&[rr.min(a), gg.min(a), bb.min(a), a]);
+        }
+    }
+    RawIcon {
+        width: n as u32,
+        height: n as u32,
+        pixels,
+    }
+}
+
+/// True when the point is inside a box with rounded corners, in the 32 x 32
+/// grid of a sample icon.
+fn in_round_box(x: f32, y: f32, x0: f32, y0: f32, x1: f32, y1: f32, r: f32) -> bool {
+    if x < x0 || x > x1 || y < y0 || y > y1 {
+        return false;
+    }
+    let cx = x.clamp(x0 + r, x1 - r);
+    let cy = y.clamp(y0 + r, y1 - r);
+    let (dx, dy) = (x - cx, y - cy);
+    dx * dx + dy * dy <= r * r
+}
+
+/// A little picture: blue sky, a yellow sun and two green hills.
+fn sample_landscape(nx: f32, ny: f32) -> Option<[u8; 3]> {
+    if !in_round_box(nx, ny, 1.0, 1.0, 31.0, 31.0, 6.0) {
+        return None;
+    }
+    let (dx, dy) = (nx - 21.5, ny - 10.0);
+    if dx * dx + dy * dy <= 4.5 * 4.5 {
+        return Some([0xFF, 0xD3, 0x4D]);
+    }
+    let (bx, by) = (nx - 24.0, ny - 34.0);
+    if bx * bx + by * by <= 11.5 * 11.5 {
+        return Some([0x1F, 0x7A, 0x3C]);
+    }
+    let (fx, fy) = (nx - 9.0, ny - 36.0);
+    if fx * fx + fy * fy <= 16.0 * 16.0 {
+        return Some([0x4C, 0xC0, 0x5A]);
+    }
+    let t = ((ny - 1.0) / 30.0).clamp(0.0, 1.0);
+    let mix = |a: [u8; 3], b: [u8; 3]| -> [u8; 3] {
+        [0, 1, 2].map(|i| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * t).round() as u8)
+    };
+    Some(mix([0x7C, 0xC4, 0xF7], [0x1E, 0x5E, 0xB8]))
+}
+
+/// Four colored tiles on a dark square.
+fn sample_tiles(nx: f32, ny: f32) -> Option<[u8; 3]> {
+    if !in_round_box(nx, ny, 1.0, 1.0, 31.0, 31.0, 6.0) {
+        return None;
+    }
+    let tile = |ox: f32, oy: f32| in_round_box(nx, ny, ox, oy, ox + 9.0, oy + 9.0, 2.0);
+    if tile(7.0, 7.0) {
+        return Some([0xF2, 0x7B, 0x2C]);
+    }
+    if tile(16.0, 7.0) {
+        return Some([0x4F, 0xC3, 0xF7]);
+    }
+    if tile(7.0, 16.0) {
+        return Some([0xF5, 0xD1, 0x4A]);
+    }
+    if tile(16.0, 16.0) {
+        return Some([0xFF, 0xFF, 0xFF]);
+    }
+    Some([0x2E, 0x3A, 0x52])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_color_draws_shades_of_the_color() {
+        // Opaque white: the full color.
+        let white = pixel(255, 255, 255, 255, IconLook::Tint(0x30, 0x60, 0x90));
+        assert_eq!(
+            (white.r, white.g, white.b, white.a),
+            (0x30, 0x60, 0x90, 255)
+        );
+        // Black: a dark shade of the color, not black.
+        let black = pixel(0, 0, 0, 255, IconLook::Tint(0x30, 0x60, 0x90));
+        assert_eq!((black.r, black.g, black.b), (19, 38, 58));
+        // A darker gray sits between black and white.
+        let dim = pixel(100, 100, 100, 255, IconLook::Tint(0x30, 0x60, 0x90));
+        assert!(dim.r > black.r && dim.r < white.r);
+        assert!(dim.b > black.b && dim.b < white.b);
+        // A faint edge stays premultiplied: no channel passes the alpha.
+        let faint = pixel(200, 200, 200, 200, IconLook::Tint(0x30, 0x60, 0x90));
+        assert_eq!(faint.a, 200);
+        assert!(faint.r <= 200 && faint.g <= 200 && faint.b <= 200);
+        let edge = pixel(10, 10, 10, 4, IconLook::Tint(0xFF, 0xFF, 0xFF));
+        assert!(edge.r <= edge.a && edge.g <= edge.a && edge.b <= edge.a);
+    }
+
+    #[test]
+    fn two_color_draws_dark_and_light_parts_in_the_two_colors() {
+        let look = IconLook::Duo {
+            dark: (0x10, 0x20, 0x30),
+            light: (0xE0, 0xD0, 0xC0),
+            contrast: 50,
+        };
+        let dark = pixel(0, 0, 0, 255, look);
+        assert_eq!((dark.r, dark.g, dark.b, dark.a), (0x10, 0x20, 0x30, 255));
+        let light = pixel(255, 255, 255, 255, look);
+        assert_eq!(
+            (light.r, light.g, light.b, light.a),
+            (0xE0, 0xD0, 0xC0, 255)
+        );
+        // A mid gray sits between the two.
+        let mid = pixel(128, 128, 128, 255, look);
+        assert!(mid.r > dark.r && mid.r < light.r);
+        // Faint pixels keep their alpha and stay premultiplied.
+        let edge = pixel(200, 200, 200, 100, look);
+        assert_eq!(edge.a, 100);
+        assert!(edge.r <= 100 && edge.g <= 100 && edge.b <= 100);
+    }
+
+    #[test]
+    fn two_color_contrast_splits_the_middle() {
+        let gray = pixel(
+            100,
+            100,
+            100,
+            255,
+            IconLook::Duo {
+                dark: (0, 0, 0),
+                light: (255, 255, 255),
+                contrast: 0,
+            },
+        );
+        // No contrast: the brightness passes through as a blend.
+        assert!((gray.r as i32 - 100).abs() <= 2);
+        let split = pixel(
+            100,
+            100,
+            100,
+            255,
+            IconLook::Duo {
+                dark: (0, 0, 0),
+                light: (255, 255, 255),
+                contrast: 100,
+            },
+        );
+        // Full contrast: a darker pixel goes all the way to the dark color.
+        assert_eq!(split.r, 0);
+        // Half contrast keeps a visible blend for a pixel near the middle,
+        // while the same pixel stays near its brightness at zero contrast.
+        let half = pixel(
+            115,
+            115,
+            115,
+            255,
+            IconLook::Duo {
+                dark: (0, 0, 0),
+                light: (255, 255, 255),
+                contrast: 50,
+            },
+        );
+        let plain = pixel(
+            115,
+            115,
+            115,
+            255,
+            IconLook::Duo {
+                dark: (0, 0, 0),
+                light: (255, 255, 255),
+                contrast: 0,
+            },
+        );
+        assert!((plain.r as i32 - 115).abs() <= 2);
+        assert!(half.r > 30 && half.r < 80, "half contrast: {}", half.r);
+        let bright = pixel(
+            160,
+            160,
+            160,
+            255,
+            IconLook::Duo {
+                dark: (0, 0, 0),
+                light: (255, 255, 255),
+                contrast: 100,
+            },
+        );
+        assert_eq!(bright.r, 255);
+    }
+
+    #[test]
+    fn preview_draws_both_samples_in_the_look() {
+        let color = preview_icons(IconLook::Color, 32);
+        let grey = preview_icons(IconLook::Greyscale, 32);
+        let tint = preview_icons(IconLook::Tint(0xE0, 0x40, 0x40), 32);
+        assert_eq!(color.len(), 2);
+        assert_eq!(grey.len(), 2);
+        assert_eq!(tint.len(), 2);
+        let pixels = |img: &Image| -> Vec<u8> {
+            img.to_rgba8()
+                .expect("premultiplied RGBA image")
+                .as_bytes()
+                .to_vec()
+        };
+        // Color keeps different channels apart; grey keeps them equal.
+        let c = pixels(&color[0]);
+        let g = pixels(&grey[0]);
+        assert!(c.chunks(4).any(|p| p[0] != p[2]));
+        assert!(g.chunks(4).all(|p| p[0] == p[1] && p[1] == p[2]));
+        // Single color has a red stronger than blue on the lit parts.
+        let t = pixels(&tint[0]);
+        assert!(t.chunks(4).any(|p| p[3] > 128 && p[0] > p[2]));
+    }
 }
 
 /// Draw an icon at `px` x `px`, as premultiplied RGBA pixels.

@@ -141,6 +141,23 @@ windows_key = true
 [update]
 automatic = false
 
+# How the bar draws the icons that programs provide. "color" keeps their own
+# colors; "greyscale" draws them in shades of gray. The last five keys pick
+# where the style applies: tasks, tray, launcher (the open launcher panel) and
+# launcher_button (the button on the bar). A saved layout with its own
+# [icons] table brings its own style. The Icons page writes these.
+[icons]
+style = "color"           # "color" | "greyscale" | "single" | "two"
+color = "#FFFFFF"         # color of "single", used when follow_text is false
+dark = "#000000"          # color of the dark parts in "two"
+light = "#FFFFFF"         # color of the light parts in "two"
+contrast = 50             # "two": each 20 points doubles the sharpness
+follow_text = true        # "single" uses the bar's text color, "two" uses its text and background colors
+tasks = false
+tray = false
+launcher = false
+launcher_button = false
+
 # Windows light and dark mode. The Default layout has a dark and a light look;
 # when follow_windows is true it switches between them with the Windows mode.
 # `pair` names the paired layout this layout is based on. `windows_mode` is the
@@ -330,6 +347,12 @@ centered = false
 # true: one button per program. The other windows of the program are listed
 # at the top of the button's right-click menu.
 group = false
+# Size of the task icons in logical pixels (12 ... 32). 0 uses half the bar's
+# thickness. An icon never gets bigger than the bar.
+icon_size = 0
+# true: this bar's task list shows only windows on the bar's screen. Pinned
+# apps still show. A bar on another screen has its own setting.
+only_this_screen = false
 
 # The system tray. Its `order` and `hidden` lists are in [tray] at the top of
 # this file.

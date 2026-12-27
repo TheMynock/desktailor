@@ -8,6 +8,13 @@ accent = "#4CC2FF"
 enabled = true
 skin = "slate"
 
+# Icons in two colors taken from the bar's text and background.
+[icons]
+style = "two"
+follow_text = true
+tasks = true
+tray = true
+
 [[bar]]
 
 [bar.panel]

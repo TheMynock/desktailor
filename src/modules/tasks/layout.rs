@@ -29,7 +29,7 @@ pub(super) struct Metrics {
 /// bar is active, so a refresh passes its own bar's config here.
 pub(super) fn metrics_in(cfg: &BarCfg, split: Option<usize>) -> Metrics {
     let thickness = cfg.panel.thickness as f32;
-    let icon = (thickness * 0.5).clamp(ICON_MIN, ICON_MAX);
+    let icon = cfg.tasks.icon_logical(cfg.panel.thickness);
     Metrics {
         icon_w: (icon + ICON_PAD).clamp(ICON_W_MIN, ICON_W_MAX),
         // Same rule as `icon_px` and as the module height in host.rs, and the

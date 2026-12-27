@@ -22,8 +22,11 @@ use std::time::Duration;
 
 use slint::{ComponentHandle, Image, ModelRc, Timer, TimerMode, VecModel};
 use windows::core::PWSTR;
-use windows::Win32::Foundation::{CloseHandle, BOOL, HMODULE, HWND, LPARAM, TRUE, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, BOOL, HMODULE, HWND, LPARAM, RECT, TRUE, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+};
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
@@ -34,17 +37,13 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::{icons, Module};
 use crate::apps::{self, App};
-use crate::config::{self, BarCfg, Mode, TaskPreview, TasksText};
+use crate::config::{self, BarCfg, IconLook, Mode, TaskPreview, TasksText};
 use crate::layout::Size;
 use crate::ui::{PanelWindow, TaskEntry, TaskItem, TasksState};
 use layout::*;
 
 mod layout;
 
-/// Task icons follow the bar's thickness: half of it, within these limits,
-/// in logical pixels. The same numbers are in host.rs and panel.slint.
-const ICON_MIN: f32 = 12.0;
-const ICON_MAX: f32 = 32.0;
 /// Give up looking for a window's own icon after this many tries.
 const MAX_ICON_ATTEMPTS: u8 = 5;
 
@@ -144,6 +143,8 @@ struct State {
     default_icon: Option<Image>,
     /// The icon worker version this bar last looked at.
     icon_version: u64,
+    /// The look the task icons are drawn in now.
+    look: IconLook,
     /// Length the centred task list asked for last, logical pixels.
     centered_need: i32,
     /// With `group` on: the other windows behind each grouped button.
@@ -242,6 +243,18 @@ impl Module for TasksModule {
         }
         // The icons themselves load on the worker thread in `refresh`.
         if pins_changed || px_changed {
+            st.pinned_icons.clear();
+        }
+        // The icon style belongs to the program: a change draws every task
+        // icon again. Single color takes the text color of the bar, and two
+        // color takes its text and background colors.
+        let icons_cfg = crate::current_config().icons;
+        let look = icons_cfg.look_for_tasks(&cfg.panel.text_color, &cfg.panel.background);
+        let look_changed = st.look != look;
+        st.look = look;
+        if look_changed {
+            st.icons.clear();
+            st.default_icon = None;
             st.pinned_icons.clear();
         }
         drop(st);
@@ -699,8 +712,26 @@ fn enumerate() -> Vec<isize> {
 // ----------------------------------------------------------- refresh -------
 
 fn icon_px_for(cfg: &BarCfg) -> i32 {
-    let thickness = cfg.panel.thickness as f32;
-    (thickness * 0.5).clamp(ICON_MIN, ICON_MAX) as i32 * dpi() / 96
+    (cfg.tasks.icon_logical(cfg.panel.thickness) * dpi() as f32 / 96.0).round() as i32
+}
+
+fn same_rect(a: RECT, b: RECT) -> bool {
+    a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom
+}
+
+/// True when the window sits on the screen `screen`.
+fn window_on_screen(hwnd: HWND, screen: RECT) -> bool {
+    unsafe {
+        let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(mon, &mut info).as_bool() {
+            return true;
+        }
+        same_rect(info.rcMonitor, screen)
+    }
 }
 
 /// Path of the program that owns a window. Fails for elevated processes.
@@ -741,7 +772,13 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
         let st = state.borrow();
         (st.cfg.clone(), st.icon_version != icon_version)
     };
-    let current = enumerate();
+    let mut current = enumerate();
+    // A bar can show only the windows on its own screen.
+    if cfg.tasks.only_this_screen {
+        let bar_index = state.borrow().bar;
+        let screen = crate::monitor_of_bar(&crate::current_config(), bar_index);
+        current.retain(|h| window_on_screen(HWND(*h as *mut c_void), screen));
+    }
     let (fg, fg_root) = unsafe {
         let fg = GetForegroundWindow();
         (fg, GetAncestor(fg, GA_ROOTOWNER))
@@ -762,6 +799,7 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
         centered,
         quick,
         ql_width,
+        look,
     ) = {
         let mut st = state.borrow_mut();
         let scale = dpi() as f32 / 96.0;
@@ -779,6 +817,7 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
             st.cfg.tasks.centered,
             st.cfg.tasks.quick_launch,
             st.cfg.tasks.quick_launch_width.max(0) as f32,
+            st.look,
         )
     };
 
@@ -813,14 +852,14 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
 
     let px = icon_px_for(&cfg);
     let fallback = default_icon
-        .get_or_insert_with(|| icons::default_icon(px).unwrap_or_default())
+        .get_or_insert_with(|| icons::default_icon(px, look).unwrap_or_default())
         .clone();
     // Pinned icons come from the icon worker too. A loaded icon shows at once;
     // while one loads, or when the shell has none, the default shows.
     let pinned_icons: Vec<Image> = pinned
         .iter()
         .map(|app| {
-            icons::shell_image_async(&app.path.to_string_lossy(), px)
+            icons::shell_image_async(&app.path.to_string_lossy(), px, look)
                 .unwrap_or_else(|| fallback.clone())
         })
         .collect();
@@ -839,7 +878,7 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
         let slot = icon_cache.entry(e.hwnd).or_default();
         if slot.image.is_none() && slot.attempts < MAX_ICON_ATTEMPTS {
             let last_try = slot.attempts + 1 >= MAX_ICON_ATTEMPTS;
-            match icons::window_icon_async(e.icon_token, hwnd, px, last_try) {
+            match icons::window_icon_async(e.icon_token, hwnd, px, last_try, look) {
                 icons::WindowIcon::Ready(image) => {
                     slot.image = Some(image);
                     icons_added = true;
@@ -1503,6 +1542,18 @@ fn activate_window(hwnd: HWND) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screen_match_compares_every_edge() {
+        let a = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        assert!(same_rect(a, a));
+        assert!(!same_rect(a, RECT { right: 2560, ..a }));
+    }
 
     fn row(running: bool) -> Row {
         Row {

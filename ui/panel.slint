@@ -801,6 +801,11 @@ component LauncherModule inherits Rectangle {
     in property <string> label: "";
     // 0 = nine dots, 1 = a flag of four panes.
     in property <int> icon: 0;
+    // An icon style applies to the button: the shape uses `glyph`, and any
+    // outline uses `glyph-edge`.
+    in property <bool> mono: false;
+    in property <color> glyph: #ffffff;
+    in property <color> glyph-edge: #404040;
     // A raised button behind the icon and the word.
     in property <bool> raised: false;
     in property <color> bar-background: #252a30;
@@ -871,7 +876,7 @@ component LauncherModule inherits Rectangle {
                 width: 6px;
                 height: 6px;
                 border-radius: 2px;
-                background: PanelTheme.outline;
+                background: root.mono ? root.glyph-edge : PanelTheme.outline;
             }
             for dot in 9 : Rectangle {
                 x: Math.mod(dot, 3) * 6px + 1px;
@@ -879,7 +884,7 @@ component LauncherModule inherits Rectangle {
                 width: 4px;
                 height: 4px;
                 border-radius: 1px;
-                background: #ffffff;
+                background: root.mono ? root.glyph : #ffffff;
             }
         }
 
@@ -904,14 +909,14 @@ component LauncherModule inherits Rectangle {
             width: root.orb ? 18px : 22px;
             height: root.orb ? 16px : 20px;
 
-            if root.icon == 1 : Rectangle { x: 0px; y: 3px; width: 10px; height: 8px; border-radius: 1px; background: #d0453c; }
-            if root.icon == 1 : Rectangle { x: 12px; y: 0px; width: 10px; height: 8px; border-radius: 1px; background: #3f9a4a; }
-            if root.icon == 1 : Rectangle { x: 0px; y: 13px; width: 10px; height: 8px; border-radius: 1px; background: #3b6ed0; }
-            if root.icon == 1 : Rectangle { x: 12px; y: 10px; width: 10px; height: 8px; border-radius: 1px; background: #e0b32c; }
-            if root.icon == 5 : Rectangle { x: 0px; y: 2px; width: 8px; height: 6px; background: #2b7cd3; }
-            if root.icon == 5 : Rectangle { x: 9px; y: 0px; width: 8px; height: 6px; background: #2b7cd3; }
-            if root.icon == 5 : Rectangle { x: 0px; y: 9px; width: 8px; height: 6px; background: #2b7cd3; }
-            if root.icon == 5 : Rectangle { x: 9px; y: 7px; width: 8px; height: 6px; background: #2b7cd3; }
+            if root.icon == 1 : Rectangle { x: 0px; y: 3px; width: 10px; height: 8px; border-radius: 1px; background: root.mono ? root.glyph : #d0453c; }
+            if root.icon == 1 : Rectangle { x: 12px; y: 0px; width: 10px; height: 8px; border-radius: 1px; background: root.mono ? root.glyph : #3f9a4a; }
+            if root.icon == 1 : Rectangle { x: 0px; y: 13px; width: 10px; height: 8px; border-radius: 1px; background: root.mono ? root.glyph : #3b6ed0; }
+            if root.icon == 1 : Rectangle { x: 12px; y: 10px; width: 10px; height: 8px; border-radius: 1px; background: root.mono ? root.glyph : #e0b32c; }
+            if root.icon == 5 : Rectangle { x: 0px; y: 2px; width: 8px; height: 6px; background: root.mono ? root.glyph : #2b7cd3; }
+            if root.icon == 5 : Rectangle { x: 9px; y: 0px; width: 8px; height: 6px; background: root.mono ? root.glyph : #2b7cd3; }
+            if root.icon == 5 : Rectangle { x: 0px; y: 9px; width: 8px; height: 6px; background: root.mono ? root.glyph : #2b7cd3; }
+            if root.icon == 5 : Rectangle { x: 9px; y: 7px; width: 8px; height: 6px; background: root.mono ? root.glyph : #2b7cd3; }
         }
 
         // The flag inside the orb, small enough to stay well within it.
@@ -921,10 +926,10 @@ component LauncherModule inherits Rectangle {
             width: 17px;
             height: 16px;
 
-            Rectangle { x: 0px; y: 1px; width: 8px; height: 6px; border-radius: 1px; background: #d0453c; }
-            Rectangle { x: 9px; y: 0px; width: 8px; height: 6px; border-radius: 1px; background: #3f9a4a; }
-            Rectangle { x: 0px; y: 9px; width: 8px; height: 6px; border-radius: 1px; background: #3b6ed0; }
-            Rectangle { x: 9px; y: 8px; width: 8px; height: 6px; border-radius: 1px; background: #e0b32c; }
+            Rectangle { x: 0px; y: 1px; width: 8px; height: 6px; border-radius: 1px; background: root.mono ? root.glyph : #d0453c; }
+            Rectangle { x: 9px; y: 0px; width: 8px; height: 6px; border-radius: 1px; background: root.mono ? root.glyph : #3f9a4a; }
+            Rectangle { x: 0px; y: 9px; width: 8px; height: 6px; border-radius: 1px; background: root.mono ? root.glyph : #3b6ed0; }
+            Rectangle { x: 9px; y: 8px; width: 8px; height: 6px; border-radius: 1px; background: root.mono ? root.glyph : #e0b32c; }
         }
 
         // A rainbow apple: one shape with vertical colour bands, and a leaf.
@@ -936,7 +941,7 @@ component LauncherModule inherits Rectangle {
             viewbox-width: 24;
             viewbox-height: 28;
             commands: "M 12 7 C 8 4 3 7 3 14 C 3 21 8 27 12 27 C 16 27 21 21 21 14 C 21 7 16 4 12 7 Z";
-            fill: @linear-gradient(90deg,
+            fill: root.mono ? root.glyph : @linear-gradient(90deg,
                 #61bb46 0%, #61bb46 16%,
                 #fdb827 16%, #fdb827 32%,
                 #f5821f 32%, #f5821f 48%,
@@ -952,7 +957,7 @@ component LauncherModule inherits Rectangle {
             viewbox-width: 8;
             viewbox-height: 6;
             commands: "M 1 5 C 3 0 7 0 7 1 C 6 4 3 6 1 5 Z";
-            fill: #4c9a2a;
+            fill: root.mono ? root.glyph : #4c9a2a;
         }
 
         // A solid apple, in the bar's text colour. macOS shows one black
@@ -965,7 +970,7 @@ component LauncherModule inherits Rectangle {
             viewbox-width: 24;
             viewbox-height: 28;
             commands: "M 12 7 C 8 4 3 7 3 14 C 3 21 8 27 12 27 C 16 27 21 21 21 14 C 21 7 16 4 12 7 Z";
-            fill: PanelTheme.text;
+            fill: root.mono ? root.glyph : PanelTheme.text;
         }
         if root.icon == 3 : Path {
             x: root.vertical ? (parent.width - 19px) / 2 + 6px : 19px;
@@ -975,7 +980,7 @@ component LauncherModule inherits Rectangle {
             viewbox-width: 8;
             viewbox-height: 6;
             commands: "M 1 5 C 3 0 7 0 7 1 C 6 4 3 6 1 5 Z";
-            fill: PanelTheme.text;
+            fill: root.mono ? root.glyph : PanelTheme.text;
         }
 
         // A magnifying glass, for an Applications button. Every white part
@@ -995,7 +1000,7 @@ component LauncherModule inherits Rectangle {
                 height: 16px;
                 border-radius: 8px;
                 border-width: 4px;
-                border-color: PanelTheme.outline;
+                border-color: root.mono ? root.glyph-edge : PanelTheme.outline;
                 background: transparent;
             }
             Rectangle {
@@ -1005,7 +1010,7 @@ component LauncherModule inherits Rectangle {
                 height: 13px;
                 border-radius: 6.5px;
                 border-width: 2px;
-                border-color: #ffffff;
+                border-color: root.mono ? root.glyph : #ffffff;
                 background: transparent;
             }
             // The handle: the dark line first, so a dark edge shows on both
@@ -1014,7 +1019,7 @@ component LauncherModule inherits Rectangle {
                 viewbox-width: 22;
                 viewbox-height: 22;
                 commands: "M 12 12 L 19 19";
-                stroke: PanelTheme.outline;
+                stroke: root.mono ? root.glyph-edge : PanelTheme.outline;
                 stroke-width: 5px;
                 stroke-line-cap: round;
             }
@@ -1022,7 +1027,7 @@ component LauncherModule inherits Rectangle {
                 viewbox-width: 22;
                 viewbox-height: 22;
                 commands: "M 12 12 L 19 19";
-                stroke: #ffffff;
+                stroke: root.mono ? root.glyph : #ffffff;
                 stroke-width: 2px;
                 stroke-line-cap: round;
             }
@@ -5895,6 +5900,11 @@ export component PanelWindow inherits Window {
     in property <int> launcher-icon: 0;
     in property <bool> launcher-raised: false;
     in property <bool> launcher-orb: false;
+    // Icon style on the launcher button: the shape color, its edge, and
+    // whether the style is on.
+    in property <bool> launcher-mono: false;
+    in property <color> launcher-glyph: #ffffff;
+    in property <color> launcher-glyph-edge: #404040;
     // 0 no date, 1 the date below the time, 2 beside it.
     in property <int> clock-date: 1;
     // `[bar.panel] radius`: round corners, in logical pixels.
@@ -6373,6 +6383,9 @@ export component PanelWindow inherits Window {
             vertical: root.vertical;
             label: root.launcher-label;
             icon: root.launcher-icon;
+            mono: root.launcher-mono;
+            glyph: root.launcher-glyph;
+            glyph-edge: root.launcher-glyph-edge;
             raised: root.launcher-raised;
             orb: root.launcher-orb;
             bar-background: root.bar-background;

@@ -9,6 +9,17 @@ accent = "#AF3A03"
 enabled = true
 skin = "gruvbox_light"
 
+# Icons in two colors from the Gruvbox palette: dark warm gray and tan.
+[icons]
+style = "two"
+follow_text = false
+dark = "#3C3836"
+light = "#D5C4A1"
+tasks = true
+tray = true
+launcher = true
+launcher_button = true
+
 [[bar]]
 
 [bar.panel]

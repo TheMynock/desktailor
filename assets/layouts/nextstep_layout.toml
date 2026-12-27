@@ -8,6 +8,12 @@ accent = "#4A78A8"
 enabled = true
 skin = "nextstep"
 
+# NeXTSTEP drew its icons in shades of gray.
+[icons]
+style = "greyscale"
+tasks = true
+tray = true
+
 [[bar]]
 
 [bar.panel]

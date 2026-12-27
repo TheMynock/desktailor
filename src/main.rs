@@ -2388,8 +2388,23 @@ unsafe fn handle_message(
 }
 
 fn main() -> windows::core::Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    // The taskbar guard helpers: the second step that starts the guard on its
+    // own, and the guard that waits for this program and restores the taskbar.
+    if args.get(1).map(String::as_str) == Some("--taskbar-guard-spawn") {
+        if let Some(pid) = args.get(2).and_then(|p| p.parse::<u32>().ok()) {
+            taskbar::guard_spawn(pid);
+        }
+        return Ok(());
+    }
+    if args.get(1).map(String::as_str) == Some("--taskbar-guard") {
+        if let Some(pid) = args.get(2).and_then(|p| p.parse::<u32>().ok()) {
+            taskbar::guard_wait(pid);
+        }
+        return Ok(());
+    }
     // `officiumsera --restore-taskbar`: emergency repair, then exit.
-    if std::env::args().any(|a| a == "--restore-taskbar") {
+    if args.iter().any(|a| a == "--restore-taskbar") {
         let recovered = taskbar::recover_stale_state();
         taskbar::set_tray_windows_visible(true);
         taskbar::undo_stale_autohide();
@@ -2406,7 +2421,7 @@ fn main() -> windows::core::Result<()> {
 
     // `officiumsera --restore-titlebars`: put the system caption and border
     // sizes back after a bad exit, then exit.
-    if std::env::args().any(|a| a == "--restore-titlebars") {
+    if args.iter().any(|a| a == "--restore-titlebars") {
         if titlebar::restore_metrics() {
             println!("Restored the window title bar sizes.");
         } else {

@@ -202,7 +202,7 @@ export global SettingsState {
     in property <[string]> module-kinds: [];
     // 0 = program options, 1 = the bar, 2 = layouts, 3 = title bars,
     // 4 = mouse cursors, 5 = wallpaper, 6 = about, 7 = the custom title
-    // bar, 8 and up = the module pages in sidebar order.
+    // bar, 8 = the icons, 9 and up = the module pages in sidebar order.
     in-out property <int> page: 1;
     // The About page: the program name and version, and the update state.
     in property <string> app-name: "Desktailor";
@@ -308,6 +308,28 @@ export global SettingsState {
     in property <int> tasks-centered: 0;
     // 1 = one task button per program.
     in property <int> tasks-group: 0;
+    // Size the task icons show now, logical pixels.
+    in property <int> tasks-icon-size: 24;
+    // 1 = the task list shows only windows on the bar's screen.
+    in property <int> tasks-only-screen: 0;
+    // The Icons page: 0 = color, 1 = greyscale, 2 = single color, 3 = two
+    // color, and where the style applies. Single color follows the bar's text
+    // color, or uses the chosen color. Two color follows the bar's colors, or
+    // uses the chosen dark and light colors. The preview shows two sample icons
+    // on the bar color.
+    in property <int> icons-style: 0;
+    in property <bool> icons-follow-text: true;
+    in property <color> icons-color: #ffffff;
+    in property <color> icons-dark: #000000;
+    in property <color> icons-light: #ffffff;
+    in property <int> icons-contrast: 50;
+    in property <[string]> icons-presets: [];
+    in property <bool> icons-tasks: false;
+    in property <bool> icons-tray: false;
+    in property <bool> icons-launcher: false;
+    in property <bool> icons-launcher-button: false;
+    in property <[image]> icons-preview: [];
+    in property <color> icons-preview-bg: #252a30;
     // The Show Desktop module: 0 none, 1 window, 2 monitor, 3 overlap,
     // 4 desktop, 5 classic, and its own colour.
     in property <int> showdesktop-icon: 1;
@@ -562,6 +584,91 @@ component Stepper inherits Rectangle {
                 font-size: 15px;
             }
             plus-ta := TouchArea { clicked => { root.plus(); } }
+        }
+    }
+}
+
+// A number dragged along a track, between low and high, with the value beside
+// it. The value saves when the mouse button is let go, so a drag does not
+// write the config file for every pixel it passes.
+component Slider inherits Rectangle {
+    in property <int> value: 0;
+    in property <int> low: 0;
+    in property <int> high: 100;
+    // Text after the number, such as " px".
+    in property <string> suffix: "";
+    callback changed(int);
+
+    height: 26px;
+    property <length> track-w: root.width - 52px;
+    property <bool> dragging: false;
+    // Where the pointer is on the track while dragging, 0 to 1.
+    property <float> drag-t: 0;
+    // The number under the pointer while dragging, else the saved value.
+    property <int> shown: root.dragging
+        ? Math.round(root.low + root.drag-t * (root.high - root.low))
+        : root.value;
+    property <float> t: Math.clamp(
+        (root.shown - root.low) / Math.max(1, root.high - root.low),
+        0,
+        1
+    );
+
+    Rectangle {
+        x: 0px;
+        y: (parent.height - self.height) / 2;
+        width: root.track-w;
+        height: 4px;
+        border-radius: 2px;
+        background: PopupTheme.faint;
+
+        Rectangle {
+            width: parent.width * root.t;
+            height: 100%;
+            border-radius: 2px;
+            background: PopupTheme.accent;
+        }
+    }
+
+    Rectangle {
+        x: (root.track-w - self.width) * root.t;
+        y: (parent.height - self.height) / 2;
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        background: PopupTheme.text;
+    }
+
+    Text {
+        x: root.track-w + 8px;
+        y: 0px;
+        width: parent.width - root.track-w - 8px;
+        height: parent.height;
+        text: "\{root.shown}\{root.suffix}";
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        color: PopupTheme.text;
+        font-size: 12px;
+    }
+
+    TouchArea {
+        x: 0px;
+        y: 0px;
+        width: root.track-w + 8px;
+        height: parent.height;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                root.drag-t = Math.clamp((self.mouse-x - 6px) / Math.max(1px, root.track-w - 12px), 0, 1);
+                root.dragging = true;
+            } else if (event.kind == PointerEventKind.up && root.dragging) {
+                root.changed(Math.round(root.low + root.drag-t * (root.high - root.low)));
+                root.dragging = false;
+            }
+        }
+        moved => {
+            if (self.pressed && root.dragging) {
+                root.drag-t = Math.clamp((self.mouse-x - 6px) / Math.max(1px, root.track-w - 12px), 0, 1);
+            }
         }
     }
 }
@@ -2633,6 +2740,11 @@ export component SettingsWindow inherits Window {
                     selected: SettingsState.page == 5;
                     clicked => { SettingsState.page = 5; SettingsState.search-text = ""; SettingsState.search-changed(""); SettingsState.refresh-lists(); }
                 }
+                SideRow {
+                    label: "Icons";
+                    selected: SettingsState.page == 8;
+                    clicked => { SettingsState.page = 8; SettingsState.search-text = ""; SettingsState.search-changed(""); SettingsState.refresh-lists(); }
+                }
                 Text {
                     text: "Bars";
                     height: 26px;
@@ -2696,8 +2808,8 @@ export component SettingsWindow inherits Window {
                 }
                 for kind[i] in SettingsState.module-kinds : SideRow {
                     label: SettingsState.modules[i];
-                    selected: SettingsState.page == i + 8 && SettingsState.page >= 8;
-                    clicked => { SettingsState.page = i + 8; SettingsState.search-text = ""; SettingsState.search-changed(""); SettingsState.refresh-lists(); }
+                    selected: SettingsState.page == i + 9 && SettingsState.page >= 9;
+                    clicked => { SettingsState.page = i + 9; SettingsState.search-text = ""; SettingsState.search-changed(""); SettingsState.refresh-lists(); }
                 }
             }
         }
@@ -5124,10 +5236,259 @@ export component SettingsWindow inherits Window {
     }
     }
 
+    // The Icons page: one style for the icons that programs provide, and the
+    // places where it applies. It works without a bar module.
+    if SettingsState.page == 8 && SettingsState.search-text == "" : Rectangle {
+        x: 150px;
+        y: 0px;
+        width: parent.width - 150px;
+        height: parent.height;
+        background: transparent;
+
+    icons-view := Flickable {
+        content-y <=> SettingsState.page-scroll-y;
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        interactive: false;
+        content-width: self.width;
+        content-height: icons-page.preferred-height + 16px;
+
+    icons-page := VerticalLayout {
+        padding: 12px;
+        spacing: 2px;
+        alignment: start;
+
+        PageTitle { text: "Icons"; }
+
+        Text {
+            text: "Change how the bar draws the icons that programs provide. The style works for every bar, and each place below uses it only while its box is on.";
+            color: PopupTheme.dim;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+
+        SubTitle { text: "Preview"; }
+
+        Rectangle {
+            height: 52px;
+            border-radius: 6px;
+            background: SettingsState.icons-preview-bg;
+
+            for img[i] in SettingsState.icons-preview : Image {
+                x: 10px + i * 44px;
+                y: 8px;
+                width: 36px;
+                height: 36px;
+                source: img;
+            }
+        }
+        Text {
+            text: "Two sample icons drawn in the chosen style on the color of the bar.";
+            color: PopupTheme.dim;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+
+        SettingRow {
+            label: "Style";
+            help: "Color shows the icon as the program draws it. Greyscale keeps the light and dark parts of each icon and removes its color. Single color keeps the light and dark parts and draws them in shades of one color. Two color keeps the light and dark parts and draws them in two colors: a dark color and a light color.";
+            help-id: 4074;
+            // Two rows of buttons need more height than one line.
+            height: 58px;
+            PickGrid {
+                x: 150px;
+                width: 250px;
+                cols: 2;
+                options: ["Color", "Greyscale", "Single color", "Two color"];
+                selected: SettingsState.icons-style;
+                picked(v) => { SettingsState.choose("icons.style", v); }
+            }
+        }
+
+        if SettingsState.icons-style == 2 : SettingRow {
+            label: "Color";
+            help: "Single color draws the light and dark parts of each icon in shades of one color. Follow the bar text color uses the color of the words on the bar, so the icons match the clock and the window titles. Turn it off to pick a color of your own.";
+            help-id: 4077;
+            Check {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                text: "Follow the bar text color";
+                checked: SettingsState.icons-follow-text;
+                toggled(v) => { SettingsState.choose("icons.follow_text", v ? 1 : 0); }
+            }
+        }
+
+        if SettingsState.icons-style == 2 && !SettingsState.icons-follow-text : SettingRow {
+            label: "Icon color";
+            help: "The color the single-color style uses. A click opens Windows' color picker.";
+            help-id: 4078;
+            Swatch {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                height: 26px;
+                value: SettingsState.icons-color;
+                key: "icons.color";
+            }
+        }
+
+        if SettingsState.icons-style == 3 : SettingRow {
+            label: "Colors";
+            help: "Two color draws the dark parts of each icon in one color and the light parts in the other. Follow the bar colors uses the bar's text color for the light parts, and a muted mix of the text and bar colors for the dark parts, so the icons match the bar. Turn it off to pick the two colors yourself.";
+            help-id: 4079;
+            Check {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                text: "Follow the bar colors";
+                checked: SettingsState.icons-follow-text;
+                toggled(v) => { SettingsState.choose("icons.follow_text", v ? 1 : 0); }
+            }
+        }
+
+        if SettingsState.icons-style == 3 : SettingRow {
+            label: "Presets";
+            help: "A preset sets both colors at once and turns off Follow the bar colors. Black & White uses pure black and white. White & Black turns the two around. Charcoal & White uses a soft dark gray and a soft white.";
+            help-id: 4082;
+            // Two columns so every preset name reads in full.
+            height: 58px;
+            PickGrid {
+                x: 150px;
+                width: 250px;
+                cols: 2;
+                options: SettingsState.icons-presets;
+                selected: -1;
+                picked(v) => { SettingsState.choose("icons.preset", v); }
+            }
+        }
+
+        // The two color boxes sit below the presets, so the rows above them
+        // keep their place when Follow the bar colors is turned off.
+        if SettingsState.icons-style == 3 && !SettingsState.icons-follow-text : SettingRow {
+            label: "Dark color";
+            help: "The color of the dark parts of each icon. A click opens Windows' color picker.";
+            help-id: 4080;
+            Swatch {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                height: 26px;
+                value: SettingsState.icons-dark;
+                key: "icons.dark";
+            }
+        }
+        if SettingsState.icons-style == 3 && !SettingsState.icons-follow-text : SettingRow {
+            label: "Light color";
+            help: "The color of the light parts of each icon. A click opens Windows' color picker.";
+            help-id: 4081;
+            Swatch {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                height: 26px;
+                value: SettingsState.icons-light;
+                key: "icons.light";
+            }
+        }
+
+        if SettingsState.icons-style == 3 : SettingRow {
+            label: "Contrast";
+            help: "How sharply the icon changes from the dark color to the light color, 0 to 100. Each 20 points doubles the sharpness. 0 blends the two colors smoothly; 100 makes a hard cut.";
+            help-id: 4083;
+            Stepper {
+                x: 150px;
+                width: 250px;
+                y: 1px;
+                value: SettingsState.icons-contrast;
+                minus => { SettingsState.step("icons.contrast", -5); }
+                plus => { SettingsState.step("icons.contrast", 5); }
+            }
+        }
+
+        SubTitle { text: "Apply to"; }
+
+        SettingRow {
+            label: "Tasks";
+            help: "Draw the icons in the task list in the chosen style. The task thumbnails and the menus keep their color.";
+            help-id: 4075;
+            Check {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                text: "Task list icons";
+                checked: SettingsState.icons-tasks;
+                toggled(v) => { SettingsState.choose("icons.tasks", v ? 1 : 0); }
+            }
+        }
+        SettingRow {
+            label: "Tray";
+            help: "Draw the icons in the system tray in the chosen style. The hidden icons in the tray popup use the same style.";
+            help-id: 4076;
+            Check {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                text: "Tray icons";
+                checked: SettingsState.icons-tray;
+                toggled(v) => { SettingsState.choose("icons.tray", v ? 1 : 0); }
+            }
+        }
+        SettingRow {
+            label: "Launcher";
+            help: "Draw the icons in the open launcher panel in the chosen style: pinned tiles, recent items, shortcuts, the app list and search results.";
+            help-id: 4084;
+            Check {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                text: "Launcher panel icons";
+                checked: SettingsState.icons-launcher;
+                toggled(v) => { SettingsState.choose("icons.launcher", v ? 1 : 0); }
+            }
+        }
+        SettingRow {
+            label: "Button";
+            help: "Draw the launcher button on the bar in the chosen style. Single color draws its shape in the chosen color. Two color draws the shape in the light color and its outline in the dark color.";
+            help-id: 4085;
+            Check {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                text: "Launcher button";
+                checked: SettingsState.icons-launcher-button;
+                toggled(v) => { SettingsState.choose("icons.launcher_button", v ? 1 : 0); }
+            }
+        }
+
+        Text {
+            text: "Task thumbnails are window pictures, and menus have no icons, so they keep their own colors.";
+            color: PopupTheme.dim;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+    }
+    }
+
+    if icons-view.content-height > icons-view.height : PageScroll {
+        x: parent.width - 12px;
+        y: 0px;
+        width: 12px;
+        height: parent.height;
+        content-height: icons-view.content-height;
+        page-height: icons-view.height;
+        viewport-y <=> SettingsState.page-scroll-y;
+        dragging <=> SettingsState.page-scroll-drag;
+        scroll-lines(lines) => { SettingsState.scroll-page(lines); }
+    }
+    }
+
     // ------------------------------------------------------- module pages ----
     // One page per module in use. The sidebar picks the page; the module's own
     // options are the ones the config file holds now.
-    if SettingsState.page >= 8 && SettingsState.page <= SettingsState.module-kinds.length + 7 && SettingsState.search-text == "" : Rectangle {
+    if SettingsState.page >= 9 && SettingsState.page <= SettingsState.module-kinds.length + 8 && SettingsState.search-text == "" : Rectangle {
         x: 150px;
         y: 0px;
         width: parent.width - 150px;
@@ -5152,7 +5513,7 @@ export component SettingsWindow inherits Window {
             alignment: start;
 
             PageTitle {
-                text: SettingsState.modules[SettingsState.page - 8];
+                text: SettingsState.modules[SettingsState.page - 9];
             }
 
             SettingRow {
@@ -5170,7 +5531,7 @@ export component SettingsWindow inherits Window {
             }
 
             // Clock: the face.
-            if SettingsState.module-kinds[SettingsState.page - 8] == "clock" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "clock" : SettingRow {
                 label: "Face";
                 help: "12h shows am/pm beside the time. 24h shows the hours from 0 to 23.";
                 help-id: 4020;
@@ -5183,7 +5544,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("clock.format", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "clock" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "clock" : SettingRow {
                 label: "Date";
                 help: "Below puts the date on a second line. Beside puts it on the same line, with a small gap.";
                 help-id: 4022;
@@ -5196,7 +5557,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("clock.date", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "clock" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "clock" : SettingRow {
                 label: "Box";
                 help: "Sunken draws a pressed-in box behind the time, as the Windows 95 clock sat.";
                 help-id: 4021;
@@ -5209,7 +5570,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("clock.sunken", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "clock" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "clock" : SettingRow {
                 label: "Background";
                 Swatch {
                     x: 150px;
@@ -5222,7 +5583,7 @@ export component SettingsWindow inherits Window {
             }
 
             // Launcher: how many rows the automatic app list shows.
-            if SettingsState.module-kinds[SettingsState.page - 8] == "launcher" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "launcher" : SettingRow {
                 label: "App rows";
                 help: "The automatic layout shows this many app rows before it scrolls. A custom layout uses the section sizes you set.";
                 help-id: 4023;
@@ -5240,7 +5601,7 @@ export component SettingsWindow inherits Window {
             // to show it there, drag a chip off the panel to hide it, and
             // drag or resize the blocks on the panel. The ? tooltips of the
             // chips show what each section does.
-            if SettingsState.module-kinds[SettingsState.page - 8] == "launcher" : VerticalLayout {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "launcher" : VerticalLayout {
                 spacing: 4px;
 
                 SubTitle { text: "Panel layout"; }
@@ -5394,7 +5755,7 @@ export component SettingsWindow inherits Window {
                     }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "launcher" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "launcher" : SettingRow {
                 label: "Section outline";
                 help: "Draws a line around each section of the open list. The line is light on a dark panel and dark on a light one, so it shows on any panel color.";
                 help-id: 4041;
@@ -5409,7 +5770,7 @@ export component SettingsWindow inherits Window {
             }
 
             // The launcher button itself: a word, a picture, an edge.
-            if SettingsState.module-kinds[SettingsState.page - 8] == "launcher" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "launcher" : SettingRow {
                 label: "Button word";
                 help: "A word beside the icon, as \"Start\". Press Enter to save it. The button grows to fit the word. Leave it empty for an icon only.";
                 help-id: 4025;
@@ -5435,7 +5796,7 @@ export component SettingsWindow inherits Window {
                     }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "launcher" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "launcher" : SettingRow {
                 label: "Icon";
                 help: "Flag draws four panes that look like a small waving flag.";
                 help-id: 4026;
@@ -5448,7 +5809,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("launcher.icon", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "launcher" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "launcher" : SettingRow {
                 label: "Circle";
                 Pick {
                     x: 150px;
@@ -5459,7 +5820,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("launcher.orb", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "launcher" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "launcher" : SettingRow {
                 label: "Button";
                 help: "Raised puts a light and dark edge around the button.";
                 help-id: 4027;
@@ -5472,7 +5833,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("launcher.raised", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "launcher" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "launcher" : SettingRow {
                 label: "Background";
                 Swatch {
                     x: 150px;
@@ -5486,7 +5847,7 @@ export component SettingsWindow inherits Window {
 
             // Pinned apps, the apps that can still be pinned, and the
             // categories of your own.
-            if SettingsState.module-kinds[SettingsState.page - 8] == "launcher" : VerticalLayout {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "launcher" : VerticalLayout {
                 spacing: 2px;
 
                 SubTitle { text: "Pinned apps"; }
@@ -5569,7 +5930,7 @@ export component SettingsWindow inherits Window {
 
             // The tray icons: each one can be hidden or shown.
             // The frame under the icons, like the other modules.
-            if SettingsState.module-kinds[SettingsState.page - 8] == "tray" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "tray" : SettingRow {
                 label: "Style";
                 Pick {
                     x: 150px;
@@ -5580,7 +5941,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("tray.style", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "tray" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "tray" : SettingRow {
                 label: "Background";
                 Swatch {
                     x: 150px;
@@ -5591,7 +5952,7 @@ export component SettingsWindow inherits Window {
                     key: "tray.background";
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "tray" : VerticalLayout {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "tray" : VerticalLayout {
                 spacing: 2px;
 
                 Text {
@@ -5615,7 +5976,7 @@ export component SettingsWindow inherits Window {
             }
 
             // How the task buttons look.
-            if SettingsState.module-kinds[SettingsState.page - 8] == "tasks" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "tasks" : SettingRow {
                 label: "Text";
                 help: "The task list shows one button per open window. Right-click a button to pin its program, so it stays at the front. Running apps shows a word for each window; Icons only shows the icon alone.";
                 help-id: 4030;
@@ -5628,7 +5989,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("tasks.text", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "tasks" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "tasks" : SettingRow {
                 label: "Preview";
                 Pick {
                     x: 150px;
@@ -5639,7 +6000,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("tasks.preview", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "tasks" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "tasks" : SettingRow {
                 label: "Quick Launch";
                 Pick {
                     x: 150px;
@@ -5650,7 +6011,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("tasks.quick_launch", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "tasks" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "tasks" : SettingRow {
                 label: "Style";
                 Pick {
                     x: 150px;
@@ -5661,7 +6022,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("tasks.style", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "tasks" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "tasks" : SettingRow {
                 label: "Background";
                 Swatch {
                     x: 150px;
@@ -5672,7 +6033,7 @@ export component SettingsWindow inherits Window {
                     key: "tasks.background";
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "tasks" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "tasks" : SettingRow {
                 label: "Spacing";
                 Stepper {
                     x: 150px;
@@ -5683,7 +6044,7 @@ export component SettingsWindow inherits Window {
                     plus => { SettingsState.step("tasks.spacing", 2); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "tasks" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "tasks" : SettingRow {
                 label: "Center icons";
                 Pick {
                     x: 150px;
@@ -5694,7 +6055,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("tasks.centered", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "tasks" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "tasks" : SettingRow {
                 label: "Group by app";
                 help: "One button per program. The other windows of the program are listed at the top of the button's right-click menu. Shift-click a button to open a new window of its program.";
                 help-id: 4068;
@@ -5707,9 +6068,38 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("tasks.group", v); }
                 }
             }
+            if SettingsState.module-kinds[SettingsState.page - 9] == "tasks" : SettingRow {
+                label: "Icon size";
+                help: "Drag to set the size of the task icons. The right end is the largest size that fits on this bar. Pinned apps and running windows use the same size.";
+                help-id: 4086;
+                Slider {
+                    x: 150px;
+                    width: 250px;
+                    y: 1px;
+                    low: 12;
+                    // The top end is the largest icon the bar can hold.
+                    high: Math.min(32, Math.max(12, SettingsState.thickness - 8));
+                    value: SettingsState.tasks-icon-size;
+                    suffix: " px";
+                    changed(v) => { SettingsState.choose("tasks.icon_size", v); }
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 9] == "tasks" : SettingRow {
+                label: "Only this screen";
+                help: "When on, this bar's task list shows only the windows on the bar's screen. Pinned apps still show. A bar on another screen can have its own setting.";
+                help-id: 4087;
+                Pick {
+                    x: 150px;
+                    width: 250px;
+                    y: 1px;
+                    options: ["Off", "On"];
+                    selected: SettingsState.tasks-only-screen;
+                    picked(v) => { SettingsState.choose("tasks.only_this_screen", v); }
+                }
+            }
 
             // The task buttons pinned to the front of the list.
-            if SettingsState.module-kinds[SettingsState.page - 8] == "tasks" : VerticalLayout {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "tasks" : VerticalLayout {
                 spacing: 2px;
 
                 SubTitle { text: "Pinned task buttons"; }
@@ -5727,7 +6117,7 @@ export component SettingsWindow inherits Window {
                 }
             }
 
-            if SettingsState.module-kinds[SettingsState.page - 8] == "desktops" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "desktops" : SettingRow {
                 label: "Names";
                 help: "Names for the virtual desktops, in Windows' order, separated by commas. Leave one empty to show its number. Press Enter to save.";
                 help-id: 4031;
@@ -5752,7 +6142,7 @@ export component SettingsWindow inherits Window {
                     }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "system" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "system" : SettingRow {
                 label: "Style";
                 help: "The gear opens the system panel: network, Bluetooth, power, the settings window and the bar's own shutdown.";
                 help-id: 4032;
@@ -5765,7 +6155,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("system.style", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "system" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "system" : SettingRow {
                 label: "Background";
                 Swatch {
                     x: 150px;
@@ -5778,7 +6168,7 @@ export component SettingsWindow inherits Window {
             }
             // Show Desktop: the picture of the button, in two rows of three so
             // every name is readable, and its own colour.
-            if SettingsState.module-kinds[SettingsState.page - 8] == "showdesktop" : Rectangle {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "showdesktop" : Rectangle {
                 height: 56px;
                 width: 100%;
 
@@ -5801,14 +6191,14 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("showdesktop.icon", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "showdesktop" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "showdesktop" : Text {
                 height: 44px;
                 text: "None hides the button and leaves a thin, invisible click target at the end of the bar. A click hides every window; a second click brings them back. The other choices draw a visible Show Desktop button.";
                 color: PopupTheme.dim;
                 font-size: 11px;
                 wrap: word-wrap;
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "showdesktop" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "showdesktop" : SettingRow {
                 label: "Background";
                 Swatch {
                     x: 150px;
@@ -5823,7 +6213,7 @@ export component SettingsWindow inherits Window {
             // Every module can have a colour of its own. The swatch opens
             // Windows' colour picker; the bar's colour shows through when the
             // module has none.
-            if SettingsState.module-kinds[SettingsState.page - 8] == "title" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "title" : SettingRow {
                 label: "Background";
                 Swatch {
                     x: 150px;
@@ -5834,7 +6224,7 @@ export component SettingsWindow inherits Window {
                     key: "title.background";
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "title" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "title" : Text {
                 height: 44px;
                 text: "Shows the name of the focused window. A real menu bar belongs to the program that owns the window, so Windows gives no way to copy it.";
                 color: PopupTheme.dim;
@@ -5843,7 +6233,7 @@ export component SettingsWindow inherits Window {
             }
 
             // Volume: the wheel step, the frame and the colour.
-            if SettingsState.module-kinds[SettingsState.page - 8] == "volume" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "volume" : SettingRow {
                 label: "Wheel step";
                 help: "How many percent one notch of the mouse wheel changes. The wheel works over any bar that shows this module.";
                 help-id: 4033;
@@ -5856,7 +6246,7 @@ export component SettingsWindow inherits Window {
                     plus => { SettingsState.step("volume.steps", 1); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "volume" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "volume" : SettingRow {
                 label: "Style";
                 help: "Sunken draws a pressed-in box behind the speaker, raised a box above the bar. A click on the speaker mutes the sound, and turns the speaker red. A side bar shows the number beside the speaker, or below it when the bar is thin.";
                 help-id: 4034;
@@ -5869,7 +6259,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("volume.style", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "volume" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "volume" : SettingRow {
                 label: "Background";
                 Swatch {
                     x: 150px;
@@ -5882,7 +6272,7 @@ export component SettingsWindow inherits Window {
             }
 
             // Weather: the city, the units and the colour.
-            if SettingsState.module-kinds[SettingsState.page - 8] == "weather" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "weather" : SettingRow {
                 label: "City";
                 help: "A city name, or a zip code in the United States. Press Enter to save it. Every weather module on every bar shows this place.";
                 help-id: 4035;
@@ -5910,7 +6300,7 @@ export component SettingsWindow inherits Window {
             }
             // The places the user saved: one click uses one, and the module's
             // right-click menu lists them too.
-            if SettingsState.module-kinds[SettingsState.page - 8] == "weather" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "weather" : SettingRow {
                 label: "Location";
                 help: "Use my location finds the place from the network connection through ipinfo.io, which needs no key. It replaces the city above, and the tooltip and panel show the place it found.";
                 help-id: 4067;
@@ -5923,7 +6313,7 @@ export component SettingsWindow inherits Window {
                     toggled(v) => { SettingsState.choose("weather.auto_location", v ? 1 : 0); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "weather" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "weather" : SettingRow {
                 label: "Saved places";
                 help: "Save this place to keep it for later. Saved places show in the module's right-click menu. Changing the place changes it on every weather module.";
                 help-id: 4036;
@@ -5950,7 +6340,7 @@ export component SettingsWindow inherits Window {
                     }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "weather" : VerticalLayout {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "weather" : VerticalLayout {
                 spacing: 2px;
 
                 if SettingsState.weather-locations.length == 0 : Text {
@@ -5968,7 +6358,7 @@ export component SettingsWindow inherits Window {
                     hit2 => { SettingsState.forget-weather-location(i); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "weather" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "weather" : SettingRow {
                 label: "Provider";
                 help: "Auto uses the National Weather Service for places in the United States and Open-Meteo everywhere else. The National Weather Service covers the United States only. Both need no key.";
                 help-id: 4051;
@@ -5981,7 +6371,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("weather.provider", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "weather" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "weather" : SettingRow {
                 label: "Units";
                 help: "Imperial is Fahrenheit and miles per hour. Metric is Celsius and kilometers per hour. Both weather services need no key.";
                 help-id: 4037;
@@ -5994,7 +6384,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("weather.units", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "weather" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "weather" : SettingRow {
                 label: "Refresh";
                 help: "The weather reads itself again after this time. The right-click menu of the module has \"Refresh now\".";
                 help-id: 4038;
@@ -6007,7 +6397,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("weather.refresh", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "weather" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "weather" : SettingRow {
                 label: "Alerts";
                 help: "Severe weather alerts come from the National Weather Service and cover places in the United States only. When an alert is active, a red mark with ! shows on the weather module. Click the mark to read the alert. Open-Meteo does not give alerts.";
                 help-id: 4052;
@@ -6020,7 +6410,7 @@ export component SettingsWindow inherits Window {
                     toggled(v) => { SettingsState.choose("weather.alerts", v ? 1 : 0); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "weather" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "weather" : SettingRow {
                 label: "Style";
                 Pick {
                     x: 150px;
@@ -6031,7 +6421,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("weather.style", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "weather" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "weather" : SettingRow {
                 label: "Background";
                 Swatch {
                     x: 150px;
@@ -6044,7 +6434,7 @@ export component SettingsWindow inherits Window {
             }
 
             // System monitor: which parts show on the bar and in the panel.
-            if SettingsState.module-kinds[SettingsState.page - 8] == "monitor" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "monitor" : SettingRow {
                 label: "CPU";
                 help: "Choose the parts to show on the bar. A click on the module opens the detail panel. Battery shows only on a laptop. GPU needs Windows' GPU performance counters; it shows -- when Windows reports none. Temperature shows only when your PC's firmware reports a thermal zone; many desktop PCs do not.";
                 help-id: 4039;
@@ -6057,7 +6447,7 @@ export component SettingsWindow inherits Window {
                     toggled(v) => { SettingsState.choose("monitor.cpu", v ? 1 : 0); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "monitor" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "monitor" : SettingRow {
                 label: "Memory";
                 Check {
                     x: 150px;
@@ -6068,7 +6458,7 @@ export component SettingsWindow inherits Window {
                     toggled(v) => { SettingsState.choose("monitor.memory", v ? 1 : 0); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "monitor" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "monitor" : SettingRow {
                 label: "Disk";
                 Check {
                     x: 150px;
@@ -6079,7 +6469,7 @@ export component SettingsWindow inherits Window {
                     toggled(v) => { SettingsState.choose("monitor.disk", v ? 1 : 0); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "monitor" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "monitor" : SettingRow {
                 label: "Network";
                 Check {
                     x: 150px;
@@ -6090,7 +6480,7 @@ export component SettingsWindow inherits Window {
                     toggled(v) => { SettingsState.choose("monitor.network", v ? 1 : 0); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "monitor" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "monitor" : SettingRow {
                 label: "GPU";
                 Check {
                     x: 150px;
@@ -6101,7 +6491,7 @@ export component SettingsWindow inherits Window {
                     toggled(v) => { SettingsState.choose("monitor.gpu", v ? 1 : 0); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "monitor" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "monitor" : SettingRow {
                 label: "Battery";
                 Check {
                     x: 150px;
@@ -6114,14 +6504,14 @@ export component SettingsWindow inherits Window {
             }
 
             // Media: the bar's own music player or the Windows media session.
-            if SettingsState.module-kinds[SettingsState.page - 8] == "media" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "media" : Text {
                 height: 72px;
                 text: "Plays audio files from its own playlist (MP3, FLAC, WAV, OGG and M4A), or controls the Windows media session: a radio page in a browser, or another player that shows in the Windows media card. Every media module, on every bar, follows this source and shows the same song. With the bar's own player, a click on the module opens the playlist.";
                 color: PopupTheme.dim;
                 font-size: 11px;
                 wrap: word-wrap;
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "media" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "media" : SettingRow {
                 label: "Source";
                 Pick {
                     x: 150px;
@@ -6132,7 +6522,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("media.source", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "media" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "media" : SettingRow {
                 label: "Style";
                 Pick {
                     x: 150px;
@@ -6143,7 +6533,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("media.style", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "media" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "media" : SettingRow {
                 label: "Background";
                 Swatch {
                     x: 150px;
@@ -6158,7 +6548,7 @@ export component SettingsWindow inherits Window {
             // Virtual pet: its name, its frame and its colour.
             // Virtual pet: what kind of pet it is. The shared `[pet]` table
             // keeps it, so every bar shows the same pet.
-            if SettingsState.module-kinds[SettingsState.page - 8] == "pet" : Rectangle {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "pet" : Rectangle {
                 height: 86px;
                 width: 100%;
 
@@ -6213,7 +6603,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("pet.kind", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "pet" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "pet" : SettingRow {
                 label: "Name";
                 help: "The pet's name, shown in its menu and in its mood line. Press Enter to save it. Every pet module on every bar shows the same pet.";
                 help-id: 4053;
@@ -6239,7 +6629,7 @@ export component SettingsWindow inherits Window {
                     }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "pet" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "pet" : SettingRow {
                 label: "Size";
                 help: "How big the pet draws on the bar: small, normal or large. The bar's own height still sets the most room it has.";
                 help-id: 4069;
@@ -6252,7 +6642,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("pet.size", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "pet" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "pet" : SettingRow {
                 label: "Needs";
                 help: "Turn the pet into a small game: fullness and joy fall over time. Play and tricks spend energy; Nap (or trying an action without enough energy) makes the pet sleep, and its energy comes back while it sleeps until it wakes at full energy. Feeding, petting, play and tricks earn XP, and XP raises its level; a level-up shows a message on the screen. When the pet is too tired for an action, it falls asleep instead and the action adds no XP. While it sleeps the other buttons are greyed out; press Wake to wake it early. In game mode a click on the pet opens a panel with its meters and buttons. Saved in pet_state.json beside the config file.";
                 help-id: 4070;
@@ -6265,7 +6655,7 @@ export component SettingsWindow inherits Window {
                     toggled(v) => { SettingsState.choose("pet.needs", v ? 1 : 0); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "pet" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "pet" : SettingRow {
                 label: "Style";
                 Pick {
                     x: 150px;
@@ -6276,7 +6666,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("pet.style", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "pet" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "pet" : SettingRow {
                 label: "Background";
                 Swatch {
                     x: 150px;
@@ -6290,14 +6680,14 @@ export component SettingsWindow inherits Window {
 
             // Clipboard: how many recent items it keeps, how many can be
             // pinned, and whether recent items are saved.
-            if SettingsState.module-kinds[SettingsState.page - 8] == "clipboard" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "clipboard" : Text {
                 height: 56px;
                 text: "Keeps the last items you copy or cut: text, copied files and pictures. Click the bar button to open the list, then click an item to copy it back. Pinned items stay until you unpin them. Text that a program marks as private, as password managers do, is left out.";
                 color: PopupTheme.dim;
                 font-size: 11px;
                 wrap: word-wrap;
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "clipboard" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "clipboard" : SettingRow {
                 label: "Save recent items";
                 help: "When on, recent items are saved between restarts. Pinned items are always saved. Pictures are saved as files in the clipboard_images folder in the config folder.";
                 help-id: 4054;
@@ -6310,7 +6700,7 @@ export component SettingsWindow inherits Window {
                     toggled(v) => { SettingsState.choose("clipboard.save_recent", v ? 1 : 0); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "clipboard" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "clipboard" : SettingRow {
                 label: "Recent items";
                 help: "The menu keeps this many recent items. The oldest drops off the list.";
                 help-id: 4049;
@@ -6323,7 +6713,7 @@ export component SettingsWindow inherits Window {
                     plus => { SettingsState.step("clipboard.items", 1); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "clipboard" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "clipboard" : SettingRow {
                 label: "Pinned items";
                 help: "The menu can hold this many pinned items. A new pin beyond the limit drops the oldest pin.";
                 help-id: 4050;
@@ -6339,14 +6729,14 @@ export component SettingsWindow inherits Window {
 
             // Stopwatch and timer: how a finished timer or alarm tells you,
             // and how long a snoozed alarm waits.
-            if SettingsState.module-kinds[SettingsState.page - 8] == "stopwatch" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "stopwatch" : Text {
                 height: 44px;
                 text: "Times a countdown or a stopwatch. A click on the bar button opens the timer window with lap times and quick timer buttons. When a timer or a clock alarm is done, it tells you in a message box or in a small toast.";
                 color: PopupTheme.dim;
                 font-size: 11px;
                 wrap: word-wrap;
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "stopwatch" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "stopwatch" : SettingRow {
                 label: "Sound";
                 help: "When on, the Windows notification sound plays when a timer or an alarm is done.";
                 help-id: 4055;
@@ -6359,7 +6749,7 @@ export component SettingsWindow inherits Window {
                     toggled(v) => { SettingsState.choose("alerts.sound", v ? 1 : 0); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "stopwatch" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "stopwatch" : SettingRow {
                 label: "Toast";
                 help: "When on, a finished timer or alarm shows a small toast in the corner of the screen. The toast does not take focus and closes by itself after 12 seconds. When off, a message box shows instead.";
                 help-id: 4056;
@@ -6372,7 +6762,7 @@ export component SettingsWindow inherits Window {
                     toggled(v) => { SettingsState.choose("alerts.toast", v ? 1 : 0); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 8] == "stopwatch" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 9] == "stopwatch" : SettingRow {
                 label: "Snooze";
                 help: "The Snooze button on an alarm toast rings the alarm again after this many minutes (1 to 60).";
                 help-id: 4057;

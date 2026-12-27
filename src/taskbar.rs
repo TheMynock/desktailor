@@ -10,13 +10,18 @@
 //! `taskbar_state.txt`. If that file exists at startup, a previous run died
 //! without restoring, and `recover_stale_state` puts everything back.
 
+use std::os::windows::process::CommandExt;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
-use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::System::Threading::{
+    GetCurrentProcessId, OpenProcess, WaitForSingleObject, CREATE_NEW_PROCESS_GROUP,
+    CREATE_NO_WINDOW, INFINITE, PROCESS_SYNCHRONIZE,
+};
 use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -30,6 +35,8 @@ static ORIGINAL_STATE: AtomicUsize = AtomicUsize::new(usize::MAX);
 /// True while mode == Full; the event hook only acts when this is set.
 static HIDE_FULL: AtomicBool = AtomicBool::new(false);
 static HOOK: AtomicIsize = AtomicIsize::new(0);
+/// True once this run has started its taskbar guard process.
+static GUARD_STARTED: AtomicBool = AtomicBool::new(false);
 
 fn state_file() -> std::path::PathBuf {
     config_dir().join("taskbar_state.txt")
@@ -145,6 +152,28 @@ fn set_state(state: usize) {
     }
 }
 
+/// The saved state text: the taskbar state, then the process id that wrote
+/// it on the next line. A guard from an earlier run checks the owner, so a
+/// new run's save is never put back under it.
+fn state_text_for(state: usize, pid: u32) -> String {
+    format!("{state}\n{pid}")
+}
+
+fn state_text(state: usize) -> String {
+    state_text_for(state, std::process::id())
+}
+
+/// The saved state and the process that wrote it. `None` when the text is not
+/// a saved state. Files from older builds hold only the state.
+fn parse_saved_state(text: &str) -> Option<(usize, Option<u32>)> {
+    let mut lines = text.lines();
+    let state = lines.next()?.trim().parse::<usize>().ok()?;
+    let owner = lines
+        .next()
+        .and_then(|line| line.trim().parse::<u32>().ok());
+    Some((state, owner))
+}
+
 /// Remember the pre-change state once, in memory and on disk.
 fn record_original() {
     let current = get_state();
@@ -153,7 +182,117 @@ fn record_original() {
         .is_ok()
     {
         let _ = std::fs::create_dir_all(config_dir());
-        let _ = std::fs::write(state_file(), current.to_string());
+        let _ = std::fs::write(state_file(), state_text(current));
+        ensure_guard();
+    }
+}
+
+/// Start a helper of this same program with `args`, without a window.
+fn spawn_helper(args: &[&str]) -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    Command::new(exe)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW.0 | CREATE_NEW_PROCESS_GROUP.0)
+        .spawn()
+        .is_ok()
+}
+
+/// Start the small guard process that puts the taskbar back if this program
+/// ends without restoring it. It waits for this process and reads the saved
+/// state file, so a crash, a kill or "End task" still restores the taskbar.
+fn ensure_guard() {
+    if GUARD_STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    // An intermediate process starts the guard and exits at once, so the guard
+    // is not in this program's process tree and "End process tree" misses it.
+    let pid = std::process::id().to_string();
+    if !spawn_helper(&["--taskbar-guard-spawn", &pid]) {
+        // Try again on the next apply instead of giving up for this run.
+        GUARD_STARTED.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Start the guard on its own and exit at once.
+pub fn guard_spawn(pid: u32) {
+    let pid = pid.to_string();
+    let _ = spawn_helper(&["--taskbar-guard", &pid]);
+}
+
+/// Try to open the program so the guard can wait for it to end. `Ok(None)`
+/// means the program has already ended; `Err(())` means it is still there and
+/// cannot be watched.
+fn open_to_wait(pid: u32) -> Result<Option<HANDLE>, ()> {
+    for attempt in 0..50 {
+        match unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) } {
+            Ok(process) => return Ok(Some(process)),
+            Err(e) => {
+                let code = e.code().0 as u32 & 0xFFFF;
+                // ERROR_INVALID_PARAMETER: no process has this id.
+                if code == 87 {
+                    return Ok(None);
+                }
+                // ERROR_ACCESS_DENIED or a lasting error: leave the saved
+                // state for the next start to repair.
+                if code == 5 || attempt == 49 {
+                    return Err(());
+                }
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    Err(())
+}
+
+/// The guard process: wait for the program to end, then put the taskbar back
+/// if the state file still says it was changed. It keeps trying for ten
+/// minutes while Explorer is down.
+///
+/// This is a separate helper program made from the same file, run with
+/// `--taskbar-guard <pid>`.
+pub fn guard_wait(pid: u32) {
+    match open_to_wait(pid) {
+        Ok(Some(process)) => unsafe {
+            let _ = WaitForSingleObject(process, INFINITE);
+            let _ = CloseHandle(process);
+        },
+        // The program ended before the guard could open it: check the file.
+        Ok(None) => {}
+        Err(()) => return,
+    }
+    for attempt in 0..600 {
+        let Ok(text) = std::fs::read_to_string(state_file()) else {
+            // A clean exit removed the file: nothing to put back.
+            return;
+        };
+        let Some((original, owner)) = parse_saved_state(&text) else {
+            let _ = std::fs::remove_file(state_file());
+            return;
+        };
+        // A later run wrote the file; it puts the taskbar back itself.
+        if owner.is_some_and(|owner| owner != pid) {
+            return;
+        }
+        set_tray_windows_visible(true);
+        // Explorer may be down: the taskbar window is missing then, and the
+        // request would go nowhere. Keep the file and try again.
+        if !primary_taskbar().0.is_null() {
+            set_state(original & !ABS_AUTOHIDE);
+            if get_state() & ABS_AUTOHIDE == 0 {
+                let _ = std::fs::remove_file(state_file());
+                let _ = std::fs::remove_file(autohide_file());
+                return;
+            }
+        }
+        if attempt == 599 {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
     }
 }
 
@@ -353,9 +492,26 @@ pub fn recover_stale_state() -> bool {
         return false;
     };
     set_tray_windows_visible(true);
-    if let Ok(original) = text.trim().parse::<usize>() {
+    if let Some((original, _)) = parse_saved_state(&text) {
         set_state(original);
     }
     let _ = std::fs::remove_file(state_file());
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_saved_state, state_text_for};
+
+    #[test]
+    fn saved_state_names_its_owner() {
+        assert_eq!(
+            parse_saved_state(&state_text_for(2, 1234)),
+            Some((2, Some(1234)))
+        );
+        // A file from an older build holds only the state.
+        assert_eq!(parse_saved_state("2\r\n"), Some((2, None)));
+        assert_eq!(parse_saved_state(""), None);
+        assert_eq!(parse_saved_state("not a number"), None);
+    }
 }

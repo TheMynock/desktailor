@@ -17,7 +17,7 @@ use windows::Win32::UI::HiDpi::GetDpiForSystem;
 
 use super::{icons, Module};
 use crate::apps::{self, App};
-use crate::config::BarCfg;
+use crate::config::{BarCfg, IconLook};
 use crate::layout::Size;
 use crate::ui::{AppItem, LauncherState, PanelWindow};
 
@@ -289,6 +289,8 @@ struct State {
     /// Goes up with every search, so an old answer is dropped.
     search_seq: u64,
     icons: HashMap<(PathBuf, i32), Image>,
+    /// The look the panel icons are drawn in now.
+    look: IconLook,
     open: bool,
     max_rows: i32,
     /// True after the first config: later reloads change only what moved.
@@ -332,12 +334,12 @@ fn icon_for(state: &mut State, path: &Path, px: i32) -> Image {
         return img.clone();
     }
     let name = path.to_string_lossy();
-    if let Some(img) = icons::shell_image_async(&name, px) {
+    if let Some(img) = icons::shell_image_async(&name, px, state.look) {
         state.icons.insert(key, img.clone());
         return img;
     }
     // The shell had no picture for it: keep the blank and do not ask again.
-    if let Some(None) = icons::shell_image_result(&name, px) {
+    if let Some(None) = icons::shell_image_result(&name, px, state.look) {
         return Image::default();
     }
     state.requested_icons.insert(key);
@@ -1057,11 +1059,12 @@ fn fill_icons(state: &Rc<RefCell<State>>) {
         return;
     }
     st.icon_version = seen;
+    let look = st.look;
     let mut changed = false;
     let asked: Vec<(PathBuf, i32)> = st.requested_icons.iter().cloned().collect();
     for (path, px) in asked {
         let name = path.to_string_lossy();
-        if let Some(done) = icons::shell_image_result(&name, px) {
+        if let Some(done) = icons::shell_image_result(&name, px, look) {
             if let Some(img) = done {
                 st.icons.insert((path.clone(), px), img);
                 changed = true;
@@ -1103,7 +1106,8 @@ fn fill_icons(state: &Rc<RefCell<State>>) {
         };
         let mut icon = st.icons.get(&(path.clone(), list_px)).cloned();
         if icon.is_none() {
-            if let Some(new_icon) = icons::shell_image_async(&path.to_string_lossy(), list_px) {
+            if let Some(new_icon) = icons::shell_image_async(&path.to_string_lossy(), list_px, look)
+            {
                 st.icons.insert((path.clone(), list_px), new_icon.clone());
                 icon = Some(new_icon);
             }
@@ -1725,14 +1729,27 @@ impl Module for LauncherModule {
     }
 
     fn configure(&mut self, cfg: &BarCfg) {
+        let new_look = crate::current_config()
+            .icons
+            .look_for_launcher(&cfg.panel.text_color, &cfg.panel.background);
         let mut st = self.state.borrow_mut();
+        // A new icon style drops the old pictures, so every place asks the
+        // worker for the icon in the new look.
+        let look_changed = st.look != new_look;
+        if look_changed {
+            st.look = new_look;
+            st.icons.clear();
+            st.requested_icons.clear();
+            st.row_icons.clear();
+        }
         // Only the parts that changed are built again. A pin change must not
         // re-read the Recent folder or rebuild the whole app list: that made a
         // pin on the bar stutter while the list was open.
         let first = !st.configured;
-        let pins_changed = first || st.cfg.launcher.pinned != cfg.launcher.pinned;
-        let recent_changed = first || st.cfg.launcher.recent != cfg.launcher.recent;
-        let shortcuts_changed = first || st.cfg.launcher.shortcuts != cfg.launcher.shortcuts;
+        let pins_changed = first || look_changed || st.cfg.launcher.pinned != cfg.launcher.pinned;
+        let recent_changed = first || look_changed || st.cfg.launcher.recent != cfg.launcher.recent;
+        let shortcuts_changed =
+            first || look_changed || st.cfg.launcher.shortcuts != cfg.launcher.shortcuts;
         let old = &st.cfg.launcher;
         let panel_changed = !first
             && (old.show_user != cfg.launcher.show_user
@@ -1786,6 +1803,9 @@ impl Module for LauncherModule {
             if open {
                 crate::popup::refresh();
             }
+        }
+        if ready && look_changed {
+            update_list(&self.state);
         }
         if ready && open && panel_changed {
             show_list(&self.state);
@@ -1847,7 +1867,8 @@ impl Module for LauncherModule {
                     // Settings pages all show the Settings app's own icon.
                     let px = icon_px(LIST_ICON_LOGICAL);
                     let exe = settings_exe();
-                    let exe_icon = icons::shell_image_async(&exe.to_string_lossy(), px);
+                    let look = st.look;
+                    let exe_icon = icons::shell_image_async(&exe.to_string_lossy(), px, look);
                     for hit in &hits {
                         if hit.kind == crate::search::Kind::Setting {
                             match &exe_icon {
@@ -1903,13 +1924,14 @@ mod tests {
         if !Path::new(name).exists() {
             return;
         }
-        let _ = icons::shell_image_async(name, 20);
+        let _ = icons::shell_image_async(name, 20, crate::config::IconLook::Color);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while icons::shell_image_result(name, 20).is_none() && std::time::Instant::now() < deadline
+        while icons::shell_image_result(name, 20, crate::config::IconLook::Color).is_none()
+            && std::time::Instant::now() < deadline
         {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        assert!(icons::shell_image_result(name, 20).is_some());
+        assert!(icons::shell_image_result(name, 20, crate::config::IconLook::Color).is_some());
     }
 
     #[test]

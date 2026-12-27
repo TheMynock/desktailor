@@ -380,9 +380,9 @@ pub fn listed(list: &[String], path: &Path) -> bool {
     list.iter().any(|entry| entry_matches(entry, path))
 }
 
-/// The program a shortcut starts. `None` when the path is not a shortcut or
-/// does not name a program (a document, a folder, ...).
-pub fn target(link: &Path) -> Option<PathBuf> {
+/// Open a shortcut file for reading. `None` when the path is not a shortcut
+/// or Windows cannot read it.
+fn open_link(link: &Path) -> Option<IShellLinkW> {
     if !link
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
@@ -394,11 +394,42 @@ pub fn target(link: &Path) -> Option<PathBuf> {
         let file: IPersistFile = shell.cast().ok()?;
         file.Load(&HSTRING::from(link.as_os_str()), STGM_READ)
             .ok()?;
+        Some(shell)
+    }
+}
+
+/// The program a loaded shortcut starts, if it names one.
+unsafe fn link_target(shell: &IShellLinkW) -> Option<PathBuf> {
+    let mut buf = [0u16; 1024];
+    shell.GetPath(&mut buf, std::ptr::null_mut(), 0).ok()?;
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let text = String::from_utf16_lossy(&buf[..end]).trim().to_string();
+    (!text.is_empty()).then(|| PathBuf::from(text))
+}
+
+/// The program a shortcut starts. `None` when the path is not a shortcut or
+/// does not name a program (a document, a folder, ...).
+pub fn target(link: &Path) -> Option<PathBuf> {
+    let shell = open_link(link)?;
+    unsafe { link_target(&shell) }
+}
+
+/// The icon file and icon index a shortcut shows: its own icon location when
+/// it names one, else the program it starts at index 0. `None` for a path that
+/// is not a shortcut.
+pub fn shortcut_icon(link: &Path) -> Option<(PathBuf, i32)> {
+    let shell = open_link(link)?;
+    unsafe {
         let mut buf = [0u16; 1024];
-        shell.GetPath(&mut buf, std::ptr::null_mut(), 0).ok()?;
-        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-        let text = String::from_utf16_lossy(&buf[..end]).trim().to_string();
-        (!text.is_empty()).then(|| PathBuf::from(text))
+        let mut index = 0i32;
+        if shell.GetIconLocation(&mut buf, &mut index).is_ok() {
+            let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            let text = String::from_utf16_lossy(&buf[..end]).trim().to_string();
+            if !text.is_empty() {
+                return Some((PathBuf::from(text), index));
+            }
+        }
+        Some((link_target(&shell)?, 0))
     }
 }
 
