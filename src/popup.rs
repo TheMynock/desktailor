@@ -39,8 +39,9 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::apps;
 use crate::config::{
-    config_path, BarCfg, Config, Edge, ItemCfg, LauncherLayout, LauncherRect, Mode, SizeSpec,
-    TaskbarMode, WallpaperCfg, WallpaperMode, WallpaperMonitorCfg, WallpaperStyle, LAUNCHER_CELL,
+    config_path, BarCfg, Config, Edge, ItemCfg, LauncherLayout, LauncherRect, Mode, ScheduleEntry,
+    SizeSpec, TaskbarMode, WallpaperCfg, WallpaperMode, WallpaperMonitorCfg, WallpaperStyle,
+    LAUNCHER_CELL,
     LAUNCHER_GRID_COLS, LAUNCHER_GRID_ROWS, LAUNCHER_SECTIONS,
 };
 use crate::player::FailAction;
@@ -1007,6 +1008,24 @@ pub fn init() {
         }
     };
     let values = ui.global::<SettingsState>();
+    // The new schedule time starts on the next full hour, with the layout in
+    // use, on the 12-hour clock.
+    let targets = crate::schedule::targets();
+    let draft = crate::schedule::default_target()
+        .and_then(|d| targets.iter().position(|t| *t == d))
+        .unwrap_or(0);
+    values.set_schedule_draft(draft as i32);
+    values.set_schedule_draft_label(
+        targets
+            .get(draft)
+            .map(|t| t.layout.clone())
+            .unwrap_or_default()
+            .into(),
+    );
+    values.set_schedule_hour(crate::schedule::next_hour().0 as i32);
+    values.set_schedule_minute(0);
+    values.set_schedule_hour_options(strings((1..=12).map(|h| h.to_string())));
+    values.set_schedule_minute_options(strings((0..60).map(|m| format!("{m:02}"))));
     values.on_step(|key, delta| step_option(&key, delta));
     values.on_choose(|key, value| choose_option(&key, value));
     values.on_switch_windows_mode(switch_windows_mode);
@@ -1062,6 +1081,12 @@ pub fn init() {
     values.on_remove_layout(layout_file_remove);
     values.on_load_builtin(layout_builtin);
     values.on_set_layout_mode(layout_mode);
+    values.on_schedule_add(schedule_add);
+    values.on_schedule_remove(schedule_remove);
+    values.on_schedule_set_layout(schedule_set_layout);
+    values.on_schedule_begin_edit(schedule_begin_edit);
+    values.on_schedule_set_time(schedule_set_time);
+    values.on_schedule_set_mode(schedule_set_mode);
     values.on_export_pack(export_pack);
     values.on_import_pack(import_pack);
     values.on_set_weather_city(|text| weather_city(&text));
@@ -1785,6 +1810,8 @@ pub fn init() {
     ui.on_brightness_changed(crate::brightness::set);
     ui.on_toggle_outputs(toggle_cc_outputs);
     ui.on_choose_output(choose_cc_output);
+    ui.on_hover_control(show_cc_tip);
+    ui.on_unhover_control(crate::tooltip::hide);
     ui.on_wallpaper_prev(crate::modules::wallpaper::menu_prev);
     ui.on_wallpaper_next(crate::modules::wallpaper::menu_next);
     ui.on_wallpaper_random(crate::modules::wallpaper::menu_random);
@@ -2362,6 +2389,12 @@ fn push_values() {
     g.set_autostart(if crate::autostart::enabled() { 1 } else { 0 });
     // The Windows key choice is the program's own too.
     g.set_windows_key(all.keys.windows_key);
+    // The mouse wheel and volume display options belong to the program, not
+    // to a bar.
+    g.set_volume_enabled(all.volume.enabled);
+    g.set_volume_steps(all.volume.steps);
+    g.set_volume_osd(all.volume.osd);
+    g.set_volume_osd_position(crate::config::volume_osd_index(&all.volume.osd_position));
     g.set_update_auto(all.update.automatic);
     g.set_follow_windows(all.theme.follow_windows);
     g.set_windows_mode(if crate::theme::system_light() { 1 } else { 0 });
@@ -2481,6 +2514,33 @@ fn push_values() {
             }
         },
     )));
+    // The time-of-day schedule: the rows, the layout choices for the picker,
+    // and the 12-hour clock choices for a new time.
+    let schedule_targets = crate::schedule::targets();
+    g.set_schedule_layouts(strings(
+        schedule_targets.iter().map(|t| t.layout.clone()),
+    ));
+    let draft = g.get_schedule_draft().max(0) as usize;
+    let draft = if draft < schedule_targets.len() { draft } else { 0 };
+    g.set_schedule_draft(draft as i32);
+    g.set_schedule_draft_label(
+        schedule_targets
+            .get(draft)
+            .map(|t| t.layout.clone())
+            .unwrap_or_default()
+            .into(),
+    );
+    let rows = crate::schedule::ui_rows();
+    let row_count = rows.len() as i32;
+    g.set_schedule_rows(slint::ModelRc::new(slint::VecModel::from(rows)));
+    // A saved change closes the open editor. A row that is gone closes its
+    // layout grid too.
+    g.set_schedule_edit(-1);
+    g.set_schedule_edit_menu(0);
+    let layout_open = g.get_schedule_layout_open();
+    if layout_open != -2 && (layout_open < -1 || layout_open >= row_count) {
+        g.set_schedule_layout_open(-1);
+    }
 
     // The sidebar: the bar's name, then one row per module in use. The label
     // says which bar the module is on, so two bars read apart.
@@ -2510,8 +2570,8 @@ fn push_values() {
     // A page that no longer exists (a module was removed) goes back to the bar.
     // Page 0 is the program options, 1 the bar, 2 the layouts, 3 the title
     // bars, 4 the mouse cursors, 5 the wallpaper, 6 the about page, 7 the
-    // custom title bar, 8 the icons, then one page per module.
-    if g.get_page() < 0 || g.get_page() > g.get_modules().row_count() as i32 + 8 {
+    // custom title bar, 8 the icons, 9 the schedule, then one page per module.
+    if g.get_page() < 0 || g.get_page() > g.get_modules().row_count() as i32 + 9 {
         g.set_page(1);
     }
     // The About page's version and update state.
@@ -2686,7 +2746,6 @@ fn push_values() {
     g.set_title_show_icon(cfg.title.show_icon);
     g.set_tray_style(cfg.tray.style.code());
     g.set_system_style(cfg.system.style.code());
-    g.set_volume_steps(cfg.volume.steps);
     g.set_volume_style(cfg.volume.style.code());
     g.set_volume_background(tint(&cfg.volume.background));
     g.set_media_source(cfg.media.source.choice());
@@ -2807,7 +2866,7 @@ fn push_values() {
 
     // Long lists belong to their pages. Build them only while one is open.
     let page = g.get_page();
-    if page >= 9 {
+    if page >= 10 {
         fill_lists(&all);
     }
     if page == 5 {
@@ -4386,7 +4445,7 @@ fn layout_load(index: i32) {
 /// Put Windows in the mode a layout is for when it is not there yet: dark for
 /// a dark look, light for a light look. A paired layout has no mode of its own
 /// and follows Windows.
-fn apply_layout_windows_mode(name: &str, light: bool) {
+pub(crate) fn apply_layout_windows_mode(name: &str, light: bool) {
     if crate::theme::system_light() == light && crate::theme::apps_light() == light {
         return;
     }
@@ -4411,6 +4470,127 @@ fn layout_builtin(index: i32) {
         }
         Err(e) => note(&format!("Could not load the layout: {e}")),
     }
+}
+
+/// Save the time-of-day schedule and show the rows the file now holds.
+fn save_schedule_rows(rows: &[ScheduleEntry]) {
+    let path = config_path();
+    let result = crate::config::set_schedule(&path, rows);
+    push_values();
+    if let Err(e) = result {
+        note(&format!("Could not save the schedule: {e}"));
+    }
+}
+
+/// Add a schedule row from the clock-like add row: hour (0..23), minute
+/// (0..59), the place of the layout in the layout list, and the mode choice
+/// (0 dark, 1 light, 2 Windows, 3 layout).
+fn schedule_add(hour: i32, minute: i32, target: i32, mode: i32) {
+    let targets = crate::schedule::targets();
+    let Some(pick) = targets
+        .get(target.max(0) as usize)
+        .cloned()
+        .or_else(crate::schedule::default_target)
+    else {
+        return;
+    };
+    let time = crate::config::format_schedule_time(
+        hour.clamp(0, 23) as u8,
+        minute.clamp(0, 59) as u8,
+    );
+    let mut rows = file_config().schedule;
+    rows.push(ScheduleEntry {
+        time,
+        layout: pick.layout,
+        builtin: pick.builtin,
+        mode: crate::config::schedule_mode_word(mode).to_string(),
+    });
+    save_schedule_rows(&rows);
+}
+
+/// Give one schedule row a Windows mode choice: 0 dark, 1 light, 2 Windows
+/// (the mode Windows has now), 3 layout (the mode the layout asks for).
+fn schedule_set_mode(index: i32, mode: i32) {
+    let mut rows = file_config().schedule;
+    let i = index.max(0) as usize;
+    let Some(row) = rows.get_mut(i) else {
+        return;
+    };
+    row.mode = crate::config::schedule_mode_word(mode).to_string();
+    save_schedule_rows(&rows);
+}
+
+fn schedule_remove(index: i32) {
+    let mut rows = file_config().schedule;
+    let index = index.max(0) as usize;
+    if index >= rows.len() {
+        return;
+    }
+    rows.remove(index);
+    save_schedule_rows(&rows);
+}
+
+/// Open the time editor of one schedule row with its time filled in, or
+/// close it when it is already open.
+fn schedule_begin_edit(index: i32) {
+    let Some(s) = current_settings() else {
+        return;
+    };
+    let g = s.ui.global::<SettingsState>();
+    if g.get_schedule_edit() == index {
+        g.set_schedule_edit(-1);
+        g.set_schedule_edit_menu(0);
+        if s.surface.visible() {
+            s.surface.pump();
+        }
+        return;
+    }
+    let rows = file_config().schedule;
+    let Some(row) = rows.get(index.max(0) as usize) else {
+        return;
+    };
+    let Some((h, m)) = crate::config::parse_schedule_time(&row.time) else {
+        return;
+    };
+    g.set_schedule_edit(index);
+    g.set_schedule_edit_hour(h as i32);
+    g.set_schedule_edit_minute(m as i32);
+    g.set_schedule_edit_menu(0);
+    g.set_schedule_layout_open(-1);
+    if s.surface.visible() {
+        s.surface.pump();
+    }
+}
+
+/// Set the time of one schedule row from its time editor. The rows sort
+/// again by time after the save.
+fn schedule_set_time(index: i32, hour: i32, minute: i32) {
+    let mut rows = file_config().schedule;
+    let i = index.max(0) as usize;
+    let Some(row) = rows.get_mut(i) else {
+        return;
+    };
+    row.time = crate::config::format_schedule_time(
+        hour.clamp(0, 23) as u8,
+        minute.clamp(0, 59) as u8,
+    );
+    save_schedule_rows(&rows);
+}
+
+/// Give one schedule row the layout at `target` in the layout list.
+fn schedule_set_layout(index: i32, target: i32) {
+    let mut rows = file_config().schedule;
+    let i = index.max(0) as usize;
+    let targets = crate::schedule::targets();
+    let Some(pick) = targets.get(target.max(0) as usize).cloned() else {
+        return;
+    };
+    let Some(row) = rows.get_mut(i) else {
+        return;
+    };
+    row.layout = pick.layout;
+    row.builtin = pick.builtin;
+    save_schedule_rows(&rows);
 }
 
 /// Pick the Windows mode of the layout in use. Dark and Light set Windows to
@@ -4458,13 +4638,27 @@ fn layout_file_remove(index: i32) {
 /// A layout put another set of bars in the file: the pages of the old bars are
 /// gone, so the window forgets the chosen bar and stays on the Options page,
 /// where the layout was picked. The bars start again from the file.
-fn layout_applied(message: &str) {
+pub(crate) fn layout_applied(message: &str) {
+    layout_applied_to(message, true);
+}
+
+/// The same as `layout_applied` for a layout that the schedule loaded: the
+/// settings window stays on the page the user has open, and keeps the chosen
+/// bar (clamped to the bars of the new layout). A page that no longer exists
+/// goes back to the bar page in `push_values`.
+pub(crate) fn schedule_layout_applied(message: &str) {
+    layout_applied_to(message, false);
+}
+
+fn layout_applied_to(message: &str, show_layouts: bool) {
     if let Some(s) = current_settings() {
         let g = s.ui.global::<SettingsState>();
-        g.set_bar(0);
-        g.set_page(2);
-        g.set_spacer_zone(-1);
-        g.set_spacer_index(-1);
+        if show_layouts {
+            g.set_bar(0);
+            g.set_page(2);
+            g.set_spacer_zone(-1);
+            g.set_spacer_index(-1);
+        }
     }
     // The layout names its own mouse pointer set: apply it now. An empty or
     // unknown name puts the Windows default cursors back.
@@ -4505,7 +4699,7 @@ fn open_module(kind: &str) {
     let kinds = g.get_module_kinds();
     for i in 0..kinds.row_count() {
         if kinds.row_data(i).is_some_and(|k| k.as_str() == kind) {
-            g.set_page(i as i32 + 9);
+            g.set_page(i as i32 + 10);
             refresh_lists();
             return;
         }
@@ -4684,7 +4878,7 @@ fn refresh_lists() {
             4 => fill_cursor_list(false),
             5 => fill_wallpaper(&cfg.wallpaper),
             6 => push_about(),
-            page if page >= 9 => {
+            page if page >= 10 => {
                 fill_lists(&cfg);
                 fill_module_cell(&g, &settings_bar_cfg(&cfg));
             }
@@ -4697,11 +4891,11 @@ fn refresh_lists() {
 /// rows show only for modules that have no rows of their own for these.
 fn fill_module_cell(g: &SettingsState, cfg: &BarCfg) {
     let page = g.get_page();
-    if page < 9 {
+    if page < 10 {
         return;
     }
     let kinds = g.get_module_kinds();
-    let Some(kind) = kinds.row_data(page as usize - 9) else {
+    let Some(kind) = kinds.row_data(page as usize - 10) else {
         return;
     };
     let kind = kind.as_str();
@@ -5411,9 +5605,16 @@ fn step_option(key: &str, delta: i32) {
         return;
     }
     if key == "volume.steps" {
-        let next = (cfg.volume.steps + delta).clamp(1, 10);
-        if next != cfg.volume.steps {
-            write_option("volume", "steps", &next.to_string());
+        let now = file_config().volume.steps;
+        let next = (now + delta).clamp(1, 10);
+        if next != now {
+            let path = config_path();
+            if let Err(e) = crate::config::set_volume_value(&path, "steps", &next.to_string()) {
+                crate::warn!("settings: could not save the wheel step: {e}");
+                return;
+            }
+            crate::mark_program_save();
+            push_values();
         }
         return;
     }
@@ -5688,6 +5889,46 @@ fn choose_option(key: &str, value: i32) {
     if key == "titlebar.tab" {
         let tab = crate::config::TitleBarTab::from_choice(value);
         write_titlebar_custom("tab", &format!("\"{}\"", tab.word()));
+        return;
+    }
+    // The mouse wheel volume control belongs to the program too.
+    if key == "volume.enabled" {
+        let on = value != 0;
+        let path = config_path();
+        if let Err(e) = crate::config::set_volume_value(&path, "enabled", &on.to_string()) {
+            note(&format!("Could not save the volume wheel option: {e}"));
+        } else {
+            crate::mark_program_save();
+        }
+        push_values();
+        return;
+    }
+    // The volume display belongs to the program too.
+    if key == "volume.osd" {
+        let on = value != 0;
+        let path = config_path();
+        if let Err(e) = crate::config::set_volume_value(&path, "osd", &on.to_string()) {
+            note(&format!("Could not save the volume display option: {e}"));
+        } else {
+            crate::mark_program_save();
+            if !on {
+                crate::volume_osd::hide();
+            }
+        }
+        push_values();
+        return;
+    }
+    if key == "volume.osd_position" {
+        let word = crate::config::volume_osd_word(value);
+        let path = config_path();
+        if let Err(e) =
+            crate::config::set_volume_value(&path, "osd_position", &format!("\"{word}\""))
+        {
+            note(&format!("Could not save the volume display place: {e}"));
+        } else {
+            crate::mark_program_save();
+        }
+        push_values();
         return;
     }
     // The Windows key choice belongs to the program, not to a bar.
@@ -6674,7 +6915,7 @@ fn module_options(kind: &str) -> &'static [&'static str] {
         ],
         "system" => &["Style", "Background"],
         "title" => &["Show app icon", "Style", "Background"],
-        "volume" => &["Wheel step", "Style", "Background"],
+        "volume" => &["Style", "Background"],
         "weather" => &[
             "City",
             "Saved places",
@@ -6774,6 +7015,30 @@ fn search_hits(g: &SettingsState, text: &str) -> Vec<SearchHit> {
         opt("Windows taskbar", "Program", 0, "hide auto-hide taskbar"),
         opt("Windows key", "Program", 0, "launcher start menu hotkey"),
         opt(
+            "Volume wheel",
+            "Program",
+            0,
+            "mouse wheel scroll volume sound speaker notch change",
+        ),
+        opt(
+            "Wheel step",
+            "Program",
+            0,
+            "mouse wheel volume sound speaker notch percent change",
+        ),
+        opt(
+            "Volume display",
+            "Program",
+            0,
+            "volume display panel popup wheel mute show hide",
+        ),
+        opt(
+            "Volume display place",
+            "Program",
+            0,
+            "volume display position screen monitor corner middle upper lower mouse",
+        ),
+        opt(
             "Follow Windows mode",
             "Program",
             0,
@@ -6845,6 +7110,24 @@ fn search_hits(g: &SettingsState, text: &str) -> Vec<SearchHit> {
         opt("Load layout", "Layouts", 2, "preset theme"),
         opt("Built-in layouts", "Layouts", 2, "preset theme"),
         opt("Remove layout", "Layouts", 2, "delete"),
+        opt(
+            "Schedule",
+            "Schedule",
+            9,
+            "time layout switch day automatic timer",
+        ),
+        opt(
+            "Schedule time",
+            "Schedule",
+            9,
+            "time layout switch hour minute am pm daily",
+        ),
+        opt(
+            "Schedule layout",
+            "Schedule",
+            9,
+            "layout switch time daily",
+        ),
         opt(
             "Mouse cursors",
             "Mouse cursors",
@@ -6937,7 +7220,7 @@ fn search_hits(g: &SettingsState, text: &str) -> Vec<SearchHit> {
         };
         let kind = kind.as_str();
         let name = module_title(kind);
-        let target = i as i32 + 9;
+        let target = i as i32 + 10;
         let words = module_words(kind);
         // The page itself is a result too.
         options.push(opt(&name, &name, target, words));
@@ -6977,7 +7260,7 @@ fn open_search_hit(target: i32) {
         return;
     };
     let g = s.ui.global::<SettingsState>();
-    let last = g.get_modules().row_count() as i32 + 8;
+    let last = g.get_modules().row_count() as i32 + 9;
     g.set_page(target.clamp(0, last));
     g.set_search_text("".into());
     g.set_search_hits(ModelRc::new(slint::VecModel::from(Vec::<SearchHit>::new())));
@@ -9940,6 +10223,7 @@ pub fn hide_cc() {
         }
         cc.surface.hide();
     }
+    crate::tooltip::hide();
     crate::host::request_pump();
 }
 
@@ -10457,6 +10741,48 @@ fn choose_cc_output(index: i32) {
     cc.surface.pump();
 }
 
+/// Show the tooltip of a command center control. `lx`, `ly`, `lw`, `lh` are
+/// its place in the window, in logical pixels, as the Slint layout puts it.
+fn show_cc_tip(id: i32, lx: f32, ly: f32, lw: f32, lh: f32) {
+    let Some(cc) = current_cc() else {
+        return;
+    };
+    if !cc.surface.visible() {
+        return;
+    }
+    let text = match id {
+        0 => if crate::volume::muted().unwrap_or(false) {
+            "Unmute"
+        } else {
+            "Mute"
+        }
+        .to_string(),
+        1 => "Choose a sound output".to_string(),
+        2 => "Brightness".to_string(),
+        3 => "Previous track".to_string(),
+        4 => if crate::session::view().playing {
+            "Pause"
+        } else {
+            "Play"
+        }
+        .to_string(),
+        5 => "Next track".to_string(),
+        _ => return,
+    };
+    let scale = cc.surface.dpi() as f32 / 96.0;
+    let mut origin = POINT::default();
+    unsafe {
+        let _ = ClientToScreen(cc.surface.hwnd, &mut origin);
+    }
+    let item = crate::tooltip::Item {
+        x: origin.x + (lx * scale).round() as i32,
+        y: origin.y + (ly * scale).round() as i32,
+        width: (lw * scale).round() as i32,
+        height: (lh * scale).round() as i32,
+    };
+    crate::tooltip::show_near(&text, item);
+}
+
 /// Has the pointer been away from the command center long enough to close it?
 fn cc_pointer_left(cc: &CommandCenterPanel) -> bool {
     // A slider or a button is held: the pointer may move off the panel for a
@@ -10562,6 +10888,7 @@ unsafe extern "system" fn cc_wnd_proc(
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
+            crate::tooltip::hide();
             let (x, y) = mouse_pos(lparam);
             surface.pointer_button(x, y, PointerEventButton::Left, true);
             LRESULT(0)

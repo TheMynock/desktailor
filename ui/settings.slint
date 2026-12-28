@@ -3,7 +3,7 @@
 
 import { PopupTheme } from "theme.slint";
 import { WindowSizes } from "window_sizes.slint";
-import { CursorRow, LauncherSection, MiniItem, PreviewPart, SearchHit, TitlebarItem, WallpaperChoice } from "types.slint";
+import { CursorRow, LauncherSection, MiniItem, PreviewPart, ScheduleRow, SearchHit, TitlebarItem, WallpaperChoice } from "types.slint";
 
 // ------------------------------------------------------------ settings ----
 // The panel options from the config file, in a window of their own (see
@@ -178,6 +178,34 @@ export global SettingsState {
     callback load-layout(int);
     callback remove-layout(int);
     callback load-builtin(int);
+    // Time-of-day schedule: rows of a time and the layout it loads, and the
+    // choices for a new time (12-hour clock).
+    in property <[ScheduleRow]> schedule-rows: [];
+    in property <[string]> schedule-layouts: [];
+    in property <[string]> schedule-hour-options: [];
+    in property <[string]> schedule-minute-options: [];
+    in-out property <int> schedule-hour: 8;
+    in-out property <int> schedule-minute: 0;
+    in-out property <int> schedule-draft: 0;
+    in-out property <string> schedule-draft-label: "";
+    // 0 none, 1 hour list, 2 minute list.
+    in-out property <int> schedule-menu: 0;
+    // -1 closed, -2 the new time's layout, or the row number.
+    in-out property <int> schedule-layout-open: -1;
+    // -1 closed, or the row number whose time is being edited.
+    in-out property <int> schedule-edit: -1;
+    in-out property <int> schedule-edit-hour: 8;
+    in-out property <int> schedule-edit-minute: 0;
+    // 0 none, 1 hour list, 2 minute list.
+    in-out property <int> schedule-edit-menu: 0;
+    // The mode of a new time: 0 dark, 1 light, 2 Windows, 3 layout.
+    in-out property <int> schedule-draft-mode: 3;
+    callback schedule-add(int, int, int, int);
+    callback schedule-remove(int);
+    callback schedule-set-layout(int, int);
+    callback schedule-begin-edit(int);
+    callback schedule-set-time(int, int, int);
+    callback schedule-set-mode(int, int);
     // One file with the saved layouts, panel layouts, title bars, custom
     // wallpapers and pointer sets.
     callback export-pack();
@@ -354,9 +382,26 @@ export global SettingsState {
     in property <[string]> app-rows: [];
     in property <[bool]> app-pinned: [];
     in-out property <string> app-filter: "";
-    // The volume module: how much a wheel notch changes, its frame and its
-    // colour.
+    // The mouse wheel volume control, from the program's options: whether the
+    // wheel changes the volume and how much one notch changes it. The volume
+    // module keeps its frame and colour.
+    in property <bool> volume-enabled: true;
     in property <int> volume-steps: 1;
+    // True while the small volume display shows, and where it shows: 0 upper
+    // left, 1 upper middle, 2 upper right, 3 lower left, 4 lower middle,
+    // 5 lower right, 6 near the mouse.
+    in property <bool> volume-osd: true;
+    in property <int> volume-osd-position: 6;
+    // The six places of the display on the screen, in grid order. Near the
+    // mouse is the button below the grid.
+    in property <[string]> volume-osd-places: [
+        "Upper left",
+        "Upper middle",
+        "Upper right",
+        "Lower left",
+        "Lower middle",
+        "Lower right",
+    ];
     in property <int> volume-style: 0;
     in property <color> volume-background: transparent;
     // The media module: its source, its frame and its colour.
@@ -1032,6 +1077,163 @@ component ChoiceButton inherits Rectangle {
     }
 
     cb-ta := TouchArea { clicked => { root.hit(); } }
+}
+
+// The hour list of the schedule page: 12 hours in four columns, like the
+// alarm hour list of the clock.
+component ScheduleHourGrid inherits Rectangle {
+    in property <int> hour: 0;
+    callback picked(int);
+
+    height: 3 * 28px + 8px;
+    width: 100%;
+    border-radius: 6px;
+    background: PopupTheme.faint;
+    property <int> cols: 4;
+    property <length> cw: (self.width - 8px) / self.cols;
+
+    for option[k] in SettingsState.schedule-hour-options : Rectangle {
+        x: 4px + Math.mod(k, root.cols) * root.cw + 1px;
+        y: 4px + Math.floor(k / root.cols) * 28px;
+        width: root.cw - 2px;
+        height: 26px;
+        border-radius: 4px;
+        background: (Math.mod(root.hour + 11, 12) + 1) == k + 1
+            ? PopupTheme.accent
+            : (ho-ta.has-hover ? PopupTheme.hover : transparent);
+        Text {
+            width: 100%;
+            height: 100%;
+            text: option;
+            color: (Math.mod(root.hour + 11, 12) + 1) == k + 1
+                ? PopupTheme.accent-ink
+                : PopupTheme.text;
+            font-size: 12px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        ho-ta := TouchArea {
+            clicked => {
+                root.picked(Math.mod(k + 1, 12) + (root.hour >= 12 ? 12 : 0));
+            }
+        }
+    }
+}
+
+// The minute list of the schedule page, in ten columns.
+component ScheduleMinuteGrid inherits Rectangle {
+    in property <int> minute: 0;
+    callback picked(int);
+
+    height: 6 * 28px + 8px;
+    width: 100%;
+    border-radius: 6px;
+    background: PopupTheme.faint;
+    property <int> cols: 10;
+    property <length> cw: (self.width - 8px) / self.cols;
+
+    for option[k] in SettingsState.schedule-minute-options : Rectangle {
+        x: 4px + Math.mod(k, root.cols) * root.cw + 1px;
+        y: 4px + Math.floor(k / root.cols) * 28px;
+        width: root.cw - 2px;
+        height: 26px;
+        border-radius: 4px;
+        background: root.minute == k
+            ? PopupTheme.accent
+            : (mo-ta.has-hover ? PopupTheme.hover : transparent);
+        Text {
+            width: 100%;
+            height: 100%;
+            text: option;
+            color: root.minute == k
+                ? PopupTheme.accent-ink
+                : PopupTheme.text;
+            font-size: 12px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        mo-ta := TouchArea {
+            clicked => { root.picked(k); }
+        }
+    }
+}
+
+// The add-time row of the schedule page: hour, minute, AM/PM and layout
+// pickers, and an Add button. It follows the alarm add row of the clock.
+component ScheduleAdd inherits Rectangle {
+    in property <string> layout-text: "Pick a layout";
+    in-out property <int> hour: 8;
+    in-out property <int> minute: 0;
+    in-out property <int> menu: 0;
+    in property <bool> picking: false;
+    callback hour-hit();
+    callback minute-hit();
+    callback draft-hit();
+    callback add();
+
+    property <int> hour12: Math.mod(root.hour, 12) == 0 ? 12 : Math.mod(root.hour, 12);
+    property <string> hour-text: "\{self.hour12}";
+    property <string> minute-text: (root.minute < 10 ? "0" : "") + "\{root.minute}";
+
+    height: 28px;
+    width: 100%;
+    background: transparent;
+
+    ChoiceButton {
+        x: 0px;
+        y: 0px;
+        width: 52px;
+        height: 28px;
+        text: root.hour-text;
+        selected: root.menu == 1;
+        hit() => { root.hour-hit(); }
+    }
+    Text {
+        x: 52px;
+        y: 0px;
+        width: 8px;
+        height: 28px;
+        text: ":";
+        color: PopupTheme.text;
+        font-size: 13px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ChoiceButton {
+        x: 60px;
+        y: 0px;
+        width: 52px;
+        height: 28px;
+        text: root.minute-text;
+        selected: root.menu == 2;
+        hit() => { root.minute-hit(); }
+    }
+    Pick {
+        x: 116px;
+        y: 0px;
+        width: 54px;
+        height: 28px;
+        options: ["AM", "PM"];
+        selected: root.hour < 12 ? 0 : 1;
+        picked(v) => { root.hour = Math.mod(root.hour, 12) + (v == 1 ? 12 : 0); }
+    }
+    ChoiceButton {
+        x: 174px;
+        y: 0px;
+        width: parent.width - 174px - 68px;
+        height: 28px;
+        text: root.layout-text;
+        selected: root.picking;
+        hit() => { root.draft-hit(); }
+    }
+    ChoiceButton {
+        x: parent.width - 64px;
+        y: 0px;
+        width: 64px;
+        height: 28px;
+        text: "Add";
+        hit() => { root.add(); }
+    }
 }
 
 // One mouse pointer choice on the cursor page: the name, an Apply button
@@ -2712,6 +2914,11 @@ export component SettingsWindow inherits Window {
                     clicked => { SettingsState.page = 0; SettingsState.search-text = ""; SettingsState.search-changed(""); SettingsState.refresh-lists(); }
                 }
                 SideRow {
+                    label: "Schedule";
+                    selected: SettingsState.page == 9;
+                    clicked => { SettingsState.page = 9; SettingsState.search-text = ""; SettingsState.search-changed(""); SettingsState.refresh-lists(); }
+                }
+                SideRow {
                     label: "About";
                     selected: SettingsState.page == 6;
                     clicked => { SettingsState.page = 6; SettingsState.search-text = ""; SettingsState.search-changed(""); SettingsState.refresh-lists(); }
@@ -2819,8 +3026,8 @@ export component SettingsWindow inherits Window {
                 }
                 for kind[i] in SettingsState.module-kinds : SideRow {
                     label: SettingsState.modules[i];
-                    selected: SettingsState.page == i + 9 && SettingsState.page >= 9;
-                    clicked => { SettingsState.page = i + 9; SettingsState.search-text = ""; SettingsState.search-changed(""); SettingsState.refresh-lists(); }
+                    selected: SettingsState.page == i + 10 && SettingsState.page >= 10;
+                    clicked => { SettingsState.page = i + 10; SettingsState.search-text = ""; SettingsState.search-changed(""); SettingsState.refresh-lists(); }
                 }
             }
         }
@@ -2907,6 +3114,80 @@ export component SettingsWindow inherits Window {
                 text: "Open the launcher";
                 checked: SettingsState.windows-key;
                 toggled(v) => { SettingsState.choose("keys.windows_key", v ? 1 : 0); }
+            }
+        }
+
+        SubTitle { text: "Volume"; }
+
+        SettingRow {
+            label: "Mouse wheel";
+            help: "When on, a notch of the mouse wheel over any bar changes the volume, whether or not a bar shows the volume module. Turn it off to make the wheel do nothing on the bars.";
+            help-id: 4092;
+            Check {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                text: "Change the volume";
+                checked: SettingsState.volume-enabled;
+                toggled(v) => { SettingsState.choose("volume.enabled", v ? 1 : 0); }
+            }
+        }
+
+        SettingRow {
+            label: "Wheel step";
+            help: "How many percent one notch of the mouse wheel changes the volume. It works over any bar, whether or not a bar shows the volume module.";
+            help-id: 4093;
+            Stepper {
+                x: 150px;
+                width: 250px;
+                y: 1px;
+                value: SettingsState.volume-steps;
+                minus => { SettingsState.step("volume.steps", -1); }
+                plus => { SettingsState.step("volume.steps", 1); }
+            }
+        }
+
+        SettingRow {
+            label: "Volume display";
+            help: "When on, a small panel shows the volume for a moment when the mouse wheel changes it or the speaker is muted. It uses the background and text colors of the bar.";
+            help-id: 4094;
+            Check {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                text: "Show the volume display";
+                checked: SettingsState.volume-osd;
+                toggled(v) => { SettingsState.choose("volume.osd", v ? 1 : 0); }
+            }
+        }
+
+        if SettingsState.volume-osd : SettingRow {
+            label: "Display place";
+            help: "Where the volume display appears. A grid cell puts it in that corner or middle of the top or bottom edge of the screen under the pointer. Near the mouse puts it beside the pointer, off the bar.";
+            help-id: 4095;
+        }
+
+        if SettingsState.volume-osd : Rectangle {
+            height: 96px;
+            width: 100%;
+
+            for name[i] in SettingsState.volume-osd-places : ChoiceButton {
+                x: 150px + Math.mod(i, 3) * ((250px - 8px) / 3 + 4px);
+                y: Math.floor(i / 3) * 32px;
+                width: (250px - 8px) / 3;
+                height: 28px;
+                text: name;
+                selected: SettingsState.volume-osd-position == i;
+                hit() => { SettingsState.choose("volume.osd_position", i); }
+            }
+            ChoiceButton {
+                x: 150px;
+                y: 64px;
+                width: 250px;
+                height: 28px;
+                text: "Near the mouse";
+                selected: SettingsState.volume-osd-position == 6;
+                hit() => { SettingsState.choose("volume.osd_position", 6); }
             }
         }
 
@@ -5275,6 +5556,381 @@ export component SettingsWindow inherits Window {
     }
     }
 
+    // The Schedule page: switch to a layout at set times of day. It belongs
+    // to the program, so it sits under Program between Options and About.
+    if SettingsState.page == 9 && SettingsState.search-text == "" : Rectangle {
+        x: 150px;
+        y: 0px;
+        width: parent.width - 150px;
+        height: parent.height;
+        background: transparent;
+
+    schedule-view := Flickable {
+        content-y <=> SettingsState.page-scroll-y;
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        interactive: false;
+        content-width: self.width;
+        content-height: schedule-page.preferred-height + 16px;
+
+    schedule-page := VerticalLayout {
+        padding: 12px;
+        spacing: 2px;
+        alignment: start;
+
+        PageTitle { text: "Schedule"; }
+
+        Text {
+            text: "Switch to a saved or built-in layout at a set time each day. Pick a time to change it, or pick its layout. The schedule stays across layouts.";
+            color: PopupTheme.dim;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+
+        Text {
+            text: "Mode: Dark and Light set Windows to that mode and use the dark or light half of a paired layout. Windows uses the mode Windows has now. Layout lets the layout decide. Dark, Light and Windows override the mode of the layout.";
+            color: PopupTheme.dim;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+
+        if SettingsState.schedule-rows.length == 0 : Text {
+            text: "No times set.";
+            color: PopupTheme.dim;
+            font-size: 11px;
+        }
+
+        // One row per time. The time editor and the layout grid open under
+        // the row they belong to, so the controls stay in view.
+        for row[i] in SettingsState.schedule-rows : srow := Rectangle {
+            property <bool> editing: SettingsState.schedule-edit == i;
+            property <bool> layout-open: SettingsState.schedule-layout-open == i;
+            property <int> edit-hour12: Math.mod(SettingsState.schedule-edit-hour, 12) == 0
+                ? 12
+                : Math.mod(SettingsState.schedule-edit-hour, 12);
+            property <string> edit-minute-text: (SettingsState.schedule-edit-minute < 10 ? "0" : "") + "\{SettingsState.schedule-edit-minute}";
+            height: 62px + (self.editing
+                ? 38px + (SettingsState.schedule-edit-menu == 1 ? 96px : (SettingsState.schedule-edit-menu == 2 ? 180px : 0px))
+                : (self.layout-open
+                    ? 32px + Math.max(1, Math.ceil(SettingsState.schedule-layouts.length / 3)) * 30px
+                    : 0px));
+            width: 100%;
+            background: transparent;
+
+            ChoiceButton {
+                x: 8px;
+                y: 1px;
+                width: 96px;
+                height: 28px;
+                text: row.time;
+                selected: srow.editing;
+                hit() => { SettingsState.schedule-begin-edit(i); }
+            }
+
+            ChoiceButton {
+                x: 112px;
+                y: 1px;
+                width: parent.width - 112px - 72px;
+                height: 28px;
+                text: row.layout;
+                selected: srow.layout-open;
+                hit() => {
+                    SettingsState.schedule-layout-open = srow.layout-open ? -1 : i;
+                    SettingsState.schedule-edit = -1;
+                    SettingsState.schedule-edit-menu = 0;
+                }
+            }
+
+            Rectangle {
+                x: parent.width - 68px;
+                y: 1px;
+                width: 68px;
+                height: 28px;
+                border-radius: 4px;
+                background: rm-ta.has-hover ? #9c3a3a : PopupTheme.faint;
+                Text {
+                    width: 100%;
+                    height: 100%;
+                    text: "Remove";
+                    color: PopupTheme.text;
+                    font-size: 11px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                rm-ta := TouchArea { clicked => { SettingsState.schedule-remove(i); } }
+            }
+
+            // The Windows mode of this time. Dark, Light and Windows override
+            // the mode the layout asks for. Layout lets the layout decide.
+            Text {
+                x: 8px;
+                y: 32px;
+                width: 40px;
+                height: 26px;
+                text: "Mode";
+                color: PopupTheme.dim;
+                font-size: 11px;
+                vertical-alignment: center;
+            }
+            Pick {
+                x: 54px;
+                y: 32px;
+                width: 250px;
+                height: 26px;
+                options: ["Dark", "Light", "Windows", "Layout"];
+                selected: row.mode;
+                picked(v) => { SettingsState.schedule-set-mode(i, v); }
+            }
+
+            // The time editor of this row: hour, minute, AM/PM, Save and
+            // Cancel, then the hour or minute list below it.
+            if srow.editing : ChoiceButton {
+                x: 8px;
+                y: 64px;
+                width: 52px;
+                height: 28px;
+                text: "\{srow.edit-hour12}";
+                selected: SettingsState.schedule-edit-menu == 1;
+                hit() => { SettingsState.schedule-edit-menu = SettingsState.schedule-edit-menu == 1 ? 0 : 1; }
+            }
+            if srow.editing : Text {
+                x: 60px;
+                y: 64px;
+                width: 8px;
+                height: 28px;
+                text: ":";
+                color: PopupTheme.text;
+                font-size: 13px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            if srow.editing : ChoiceButton {
+                x: 68px;
+                y: 64px;
+                width: 52px;
+                height: 28px;
+                text: srow.edit-minute-text;
+                selected: SettingsState.schedule-edit-menu == 2;
+                hit() => { SettingsState.schedule-edit-menu = SettingsState.schedule-edit-menu == 2 ? 0 : 2; }
+            }
+            if srow.editing : Pick {
+                x: 124px;
+                y: 64px;
+                width: 54px;
+                height: 28px;
+                options: ["AM", "PM"];
+                selected: SettingsState.schedule-edit-hour < 12 ? 0 : 1;
+                picked(v) => {
+                    SettingsState.schedule-edit-hour = Math.mod(SettingsState.schedule-edit-hour, 12) + (v == 1 ? 12 : 0);
+                }
+            }
+            if srow.editing : ChoiceButton {
+                x: parent.width - 136px;
+                y: 64px;
+                width: 64px;
+                height: 28px;
+                text: "Save";
+                hit() => {
+                    SettingsState.schedule-set-time(i, SettingsState.schedule-edit-hour, SettingsState.schedule-edit-minute);
+                }
+            }
+            if srow.editing : ChoiceButton {
+                x: parent.width - 68px;
+                y: 64px;
+                width: 64px;
+                height: 28px;
+                text: "Cancel";
+                hit() => {
+                    SettingsState.schedule-edit = -1;
+                    SettingsState.schedule-edit-menu = 0;
+                }
+            }
+            if srow.editing && SettingsState.schedule-edit-menu == 1 : ScheduleHourGrid {
+                x: 8px;
+                y: 96px;
+                width: parent.width - 16px;
+                hour: SettingsState.schedule-edit-hour;
+                picked(v) => {
+                    SettingsState.schedule-edit-hour = v;
+                    SettingsState.schedule-edit-menu = 0;
+                }
+            }
+            if srow.editing && SettingsState.schedule-edit-menu == 2 : ScheduleMinuteGrid {
+                x: 8px;
+                y: 96px;
+                width: parent.width - 16px;
+                minute: SettingsState.schedule-edit-minute;
+                picked(v) => {
+                    SettingsState.schedule-edit-minute = v;
+                    SettingsState.schedule-edit-menu = 0;
+                }
+            }
+
+            // The layout grid of this row.
+            if srow.layout-open : Text {
+                x: 8px;
+                y: 64px;
+                width: parent.width - 88px;
+                height: 28px;
+                text: "Pick a layout for this time";
+                color: PopupTheme.dim;
+                font-size: 11px;
+                vertical-alignment: center;
+            }
+            if srow.layout-open : ChoiceButton {
+                x: parent.width - 68px;
+                y: 64px;
+                width: 64px;
+                height: 28px;
+                text: "Close";
+                hit() => { SettingsState.schedule-layout-open = -1; }
+            }
+            if srow.layout-open : Rectangle {
+                x: 8px;
+                y: 96px;
+                width: parent.width - 16px;
+                height: Math.max(1, Math.ceil(SettingsState.schedule-layouts.length / 3)) * 30px - 2px;
+
+                for name[k] in SettingsState.schedule-layouts : ChoiceButton {
+                    x: Math.mod(k, 3) * ((parent.width - 8px) / 3 + 4px);
+                    y: Math.floor(k / 3) * 30px;
+                    width: (parent.width - 8px) / 3;
+                    height: 28px;
+                    text: name;
+                    hit() => {
+                        SettingsState.schedule-set-layout(i, k);
+                        SettingsState.schedule-layout-open = -1;
+                    }
+                }
+            }
+        }
+
+        SubTitle { text: "Add a time"; }
+
+        ScheduleAdd {
+            width: 100%;
+            layout-text: SettingsState.schedule-draft-label;
+            hour <=> SettingsState.schedule-hour;
+            minute <=> SettingsState.schedule-minute;
+            menu <=> SettingsState.schedule-menu;
+            picking: SettingsState.schedule-layout-open == -2;
+            hour-hit() => { SettingsState.schedule-menu = SettingsState.schedule-menu == 1 ? 0 : 1; }
+            minute-hit() => { SettingsState.schedule-menu = SettingsState.schedule-menu == 2 ? 0 : 2; }
+            draft-hit() => {
+                SettingsState.schedule-layout-open = SettingsState.schedule-layout-open == -2 ? -1 : -2;
+                SettingsState.schedule-edit = -1;
+                SettingsState.schedule-edit-menu = 0;
+            }
+            add() => {
+                SettingsState.schedule-add(SettingsState.schedule-hour, SettingsState.schedule-minute, SettingsState.schedule-draft, SettingsState.schedule-draft-mode);
+                SettingsState.schedule-menu = 0;
+                SettingsState.schedule-layout-open = -1;
+            }
+        }
+
+        // The Windows mode of the new time.
+        Rectangle {
+            height: 26px;
+            width: 100%;
+            background: transparent;
+
+            Text {
+                x: 8px;
+                y: 0px;
+                width: 40px;
+                height: 26px;
+                text: "Mode";
+                color: PopupTheme.dim;
+                font-size: 11px;
+                vertical-alignment: center;
+            }
+            Pick {
+                x: 54px;
+                y: 0px;
+                width: 250px;
+                height: 26px;
+                options: ["Dark", "Light", "Windows", "Layout"];
+                selected: SettingsState.schedule-draft-mode;
+                picked(v) => { SettingsState.schedule-draft-mode = v; }
+            }
+        }
+
+        // The layout grid of the new time.
+        if SettingsState.schedule-layout-open == -2 : Rectangle {
+            height: 28px;
+            width: 100%;
+            background: transparent;
+
+            Text {
+                x: 8px;
+                y: 0px;
+                width: parent.width - 80px;
+                height: 100%;
+                text: "Pick a layout for the new time";
+                color: PopupTheme.dim;
+                font-size: 11px;
+                vertical-alignment: center;
+            }
+            ChoiceButton {
+                x: parent.width - 68px;
+                y: 0px;
+                width: 64px;
+                height: 28px;
+                text: "Close";
+                hit() => { SettingsState.schedule-layout-open = -1; }
+            }
+        }
+        if SettingsState.schedule-layout-open == -2 : Rectangle {
+            height: Math.max(1, Math.ceil(SettingsState.schedule-layouts.length / 3)) * 30px - 2px;
+            width: 100%;
+
+            for name[k] in SettingsState.schedule-layouts : ChoiceButton {
+                x: Math.mod(k, 3) * ((parent.width - 8px) / 3 + 4px);
+                y: Math.floor(k / 3) * 30px;
+                width: (parent.width - 8px) / 3;
+                height: 28px;
+                text: name;
+                hit() => {
+                    SettingsState.schedule-draft = k;
+                    SettingsState.schedule-draft-label = name;
+                    SettingsState.schedule-layout-open = -1;
+                }
+            }
+        }
+
+        // The hour list and the minute list of the new time.
+        if SettingsState.schedule-menu == 1 : ScheduleHourGrid {
+            hour: SettingsState.schedule-hour;
+            picked(v) => {
+                SettingsState.schedule-hour = v;
+                SettingsState.schedule-menu = 0;
+            }
+        }
+        if SettingsState.schedule-menu == 2 : ScheduleMinuteGrid {
+            minute: SettingsState.schedule-minute;
+            picked(v) => {
+                SettingsState.schedule-minute = v;
+                SettingsState.schedule-menu = 0;
+            }
+        }
+    }
+    }
+
+    if schedule-view.content-height > schedule-view.height : PageScroll {
+        x: parent.width - 12px;
+        y: 0px;
+        width: 12px;
+        height: parent.height;
+        content-height: schedule-view.content-height;
+        page-height: schedule-view.height;
+        viewport-y <=> SettingsState.page-scroll-y;
+        dragging <=> SettingsState.page-scroll-drag;
+        scroll-lines(lines) => { SettingsState.scroll-page(lines); }
+    }
+    }
+
     // The Icons page: one style for the icons that programs provide, and the
     // places where it applies. It works without a bar module.
     if SettingsState.page == 8 && SettingsState.search-text == "" : Rectangle {
@@ -5527,7 +6183,7 @@ export component SettingsWindow inherits Window {
     // ------------------------------------------------------- module pages ----
     // One page per module in use. The sidebar picks the page; the module's own
     // options are the ones the config file holds now.
-    if SettingsState.page >= 9 && SettingsState.page <= SettingsState.module-kinds.length + 8 && SettingsState.search-text == "" : Rectangle {
+    if SettingsState.page >= 10 && SettingsState.page <= SettingsState.module-kinds.length + 9 && SettingsState.search-text == "" : Rectangle {
         x: 150px;
         y: 0px;
         width: parent.width - 150px;
@@ -5552,7 +6208,7 @@ export component SettingsWindow inherits Window {
             alignment: start;
 
             PageTitle {
-                text: SettingsState.modules[SettingsState.page - 9];
+                text: SettingsState.modules[SettingsState.page - 10];
             }
 
             SettingRow {
@@ -5570,7 +6226,7 @@ export component SettingsWindow inherits Window {
             }
 
             // Clock: the face.
-            if SettingsState.module-kinds[SettingsState.page - 9] == "clock" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "clock" : SettingRow {
                 label: "Face";
                 help: "12h shows am/pm beside the time. 24h shows the hours from 0 to 23.";
                 help-id: 4020;
@@ -5583,7 +6239,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("clock.format", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "clock" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "clock" : SettingRow {
                 label: "Date";
                 help: "Below puts the date on a second line. Beside puts it on the same line, with a small gap.";
                 help-id: 4022;
@@ -5596,7 +6252,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("clock.date", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "clock" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "clock" : SettingRow {
                 label: "Box";
                 help: "Sunken draws a pressed-in box behind the time, as the Windows 95 clock sat.";
                 help-id: 4021;
@@ -5609,7 +6265,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("clock.sunken", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "clock" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "clock" : SettingRow {
                 label: "Background";
                 Swatch {
                     x: 150px;
@@ -5622,7 +6278,7 @@ export component SettingsWindow inherits Window {
             }
 
             // Launcher: how many rows the automatic app list shows.
-            if SettingsState.module-kinds[SettingsState.page - 9] == "launcher" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "launcher" : SettingRow {
                 label: "App rows";
                 help: "The automatic layout shows this many app rows before it scrolls. A custom layout uses the section sizes you set.";
                 help-id: 4023;
@@ -5640,7 +6296,7 @@ export component SettingsWindow inherits Window {
             // to show it there, drag a chip off the panel to hide it, and
             // drag or resize the blocks on the panel. The ? tooltips of the
             // chips show what each section does.
-            if SettingsState.module-kinds[SettingsState.page - 9] == "launcher" : VerticalLayout {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "launcher" : VerticalLayout {
                 spacing: 4px;
 
                 SubTitle { text: "Panel layout"; }
@@ -5794,7 +6450,7 @@ export component SettingsWindow inherits Window {
                     }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "launcher" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "launcher" : SettingRow {
                 label: "Section outline";
                 help: "Draws a line around each section of the open list. The line is light on a dark panel and dark on a light one, so it shows on any panel color.";
                 help-id: 4041;
@@ -5809,7 +6465,7 @@ export component SettingsWindow inherits Window {
             }
 
             // The launcher button itself: a word, a picture, an edge.
-            if SettingsState.module-kinds[SettingsState.page - 9] == "launcher" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "launcher" : SettingRow {
                 label: "Button word";
                 help: "A word beside the icon, as \"Start\". Press Enter to save it. The button grows to fit the word. Leave it empty for an icon only.";
                 help-id: 4025;
@@ -5835,7 +6491,7 @@ export component SettingsWindow inherits Window {
                     }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "launcher" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "launcher" : SettingRow {
                 label: "Icon";
                 help: "Dots is a 3 by 3 grid. Flag is a waving flag of four panes. Apple is the rainbow apple. Search is a magnifying glass. 2x2 squares and 2x2 circles draw four equal shapes. Boing ball, Feather, Cube, Gear, Window, Ring, Rocket, Footprint and Leaf match older layouts. Folder, Star and Power are general buttons. The icon style on the Icons page can draw any of them in one color or two colors.";
                 help-id: 4026;
@@ -5851,7 +6507,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("launcher.icon", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "launcher" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "launcher" : SettingRow {
                 label: "Circle";
                 Pick {
                     x: 150px;
@@ -5862,7 +6518,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("launcher.orb", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "launcher" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "launcher" : SettingRow {
                 label: "Button";
                 help: "Raised puts a light and dark edge around the button.";
                 help-id: 4027;
@@ -5875,7 +6531,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("launcher.raised", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "launcher" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "launcher" : SettingRow {
                 label: "Background";
                 Swatch {
                     x: 150px;
@@ -5889,7 +6545,7 @@ export component SettingsWindow inherits Window {
 
             // Pinned apps, the apps that can still be pinned, and the
             // categories of your own.
-            if SettingsState.module-kinds[SettingsState.page - 9] == "launcher" : VerticalLayout {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "launcher" : VerticalLayout {
                 spacing: 2px;
 
                 SubTitle { text: "Pinned apps"; }
@@ -5972,7 +6628,7 @@ export component SettingsWindow inherits Window {
 
             // The tray icons: each one can be hidden or shown.
             // The frame under the icons, like the other modules.
-            if SettingsState.module-kinds[SettingsState.page - 9] == "tray" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "tray" : SettingRow {
                 label: "Style";
                 Pick {
                     x: 150px;
@@ -5983,7 +6639,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("tray.style", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "tray" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "tray" : SettingRow {
                 label: "Background";
                 Swatch {
                     x: 150px;
@@ -5994,7 +6650,7 @@ export component SettingsWindow inherits Window {
                     key: "tray.background";
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "tray" : VerticalLayout {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "tray" : VerticalLayout {
                 spacing: 2px;
 
                 Text {
@@ -6018,7 +6674,7 @@ export component SettingsWindow inherits Window {
             }
 
             // How the task buttons look.
-            if SettingsState.module-kinds[SettingsState.page - 9] == "tasks" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "tasks" : SettingRow {
                 label: "Text";
                 help: "The task list shows one button per open window. Right-click a button to pin its program, so it stays at the front. Running apps shows a word for each window; Icons only shows the icon alone.";
                 help-id: 4030;
@@ -6031,7 +6687,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("tasks.text", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "tasks" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "tasks" : SettingRow {
                 label: "Preview";
                 Pick {
                     x: 150px;
@@ -6042,7 +6698,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("tasks.preview", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "tasks" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "tasks" : SettingRow {
                 label: "Quick Launch";
                 Pick {
                     x: 150px;
@@ -6053,7 +6709,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("tasks.quick_launch", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "tasks" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "tasks" : SettingRow {
                 label: "Style";
                 Pick {
                     x: 150px;
@@ -6064,7 +6720,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("tasks.style", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "tasks" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "tasks" : SettingRow {
                 label: "Background";
                 Swatch {
                     x: 150px;
@@ -6075,7 +6731,7 @@ export component SettingsWindow inherits Window {
                     key: "tasks.background";
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "tasks" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "tasks" : SettingRow {
                 label: "Spacing";
                 Stepper {
                     x: 150px;
@@ -6086,7 +6742,7 @@ export component SettingsWindow inherits Window {
                     plus => { SettingsState.step("tasks.spacing", 2); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "tasks" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "tasks" : SettingRow {
                 label: "Center icons";
                 Pick {
                     x: 150px;
@@ -6097,7 +6753,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("tasks.centered", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "tasks" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "tasks" : SettingRow {
                 label: "Group by app";
                 help: "One button per program. The other windows of the program are listed at the top of the button's right-click menu. Shift-click a button to open a new window of its program.";
                 help-id: 4068;
@@ -6110,7 +6766,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("tasks.group", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "tasks" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "tasks" : SettingRow {
                 label: "Icon size";
                 help: "Drag to set the size of the task icons. The right end is the largest size that fits on this bar. Pinned apps and running windows use the same size.";
                 help-id: 4086;
@@ -6126,7 +6782,7 @@ export component SettingsWindow inherits Window {
                     changed(v) => { SettingsState.choose("tasks.icon_size", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "tasks" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "tasks" : SettingRow {
                 label: "Only this screen";
                 help: "When on, this bar's task list shows only the windows on the bar's screen. Pinned apps still show. A bar on another screen can have its own setting.";
                 help-id: 4087;
@@ -6141,7 +6797,7 @@ export component SettingsWindow inherits Window {
             }
 
             // The task buttons pinned to the front of the list.
-            if SettingsState.module-kinds[SettingsState.page - 9] == "tasks" : VerticalLayout {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "tasks" : VerticalLayout {
                 spacing: 2px;
 
                 SubTitle { text: "Pinned task buttons"; }
@@ -6159,7 +6815,7 @@ export component SettingsWindow inherits Window {
                 }
             }
 
-            if SettingsState.module-kinds[SettingsState.page - 9] == "desktops" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "desktops" : SettingRow {
                 label: "Names";
                 help: "Names for the virtual desktops, in Windows' order, separated by commas. Leave one empty to show its number. Press Enter to save.";
                 help-id: 4031;
@@ -6184,7 +6840,7 @@ export component SettingsWindow inherits Window {
                     }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "system" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "system" : SettingRow {
                 label: "Style";
                 help: "Left click opens the command center: the Windows media session's song when one plays, Wi-Fi, Bluetooth, dark mode, the layout list, volume, brightness when a screen answers, the sound output picker, wallpaper slideshow controls while the slideshow can move, and the buttons for settings and power. Right click opens the system menu: network, Bluetooth, printer pages, power, the settings window and the bar's own shutdown.";
                 help-id: 4032;
@@ -6197,7 +6853,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("system.style", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "system" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "system" : SettingRow {
                 label: "Background";
                 Swatch {
                     x: 150px;
@@ -6210,7 +6866,7 @@ export component SettingsWindow inherits Window {
             }
             // Show Desktop: the picture of the button, in two rows of three so
             // every name is readable, and its own colour.
-            if SettingsState.module-kinds[SettingsState.page - 9] == "showdesktop" : Rectangle {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "showdesktop" : Rectangle {
                 height: 56px;
                 width: 100%;
 
@@ -6233,14 +6889,14 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("showdesktop.icon", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "showdesktop" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "showdesktop" : Text {
                 height: 44px;
                 text: "None hides the button and leaves a thin, invisible click target at the end of the bar. A click hides every window; a second click brings them back. The other choices draw a visible Show Desktop button.";
                 color: PopupTheme.dim;
                 font-size: 11px;
                 wrap: word-wrap;
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "showdesktop" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "showdesktop" : SettingRow {
                 label: "Background";
                 Swatch {
                     x: 150px;
@@ -6264,7 +6920,7 @@ export component SettingsWindow inherits Window {
                     width: 250px;
                     options: ["Flat", "Raised", "Sunken"];
                     selected: SettingsState.module-style;
-                    picked(v) => { SettingsState.choose(SettingsState.module-kinds[SettingsState.page - 9] + ".style", v); }
+                    picked(v) => { SettingsState.choose(SettingsState.module-kinds[SettingsState.page - 10] + ".style", v); }
                 }
             }
             if SettingsState.module-has-background : SettingRow {
@@ -6277,14 +6933,14 @@ export component SettingsWindow inherits Window {
                     width: 250px;
                     height: 26px;
                     value: SettingsState.module-background;
-                    key: SettingsState.module-kinds[SettingsState.page - 9] + ".background";
+                    key: SettingsState.module-kinds[SettingsState.page - 10] + ".background";
                 }
             }
 
             // Every module can have a colour of its own. The swatch opens
             // Windows' colour picker; the bar's colour shows through when the
             // module has none.
-            if SettingsState.module-kinds[SettingsState.page - 9] == "title" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "title" : SettingRow {
                 label: "Show app icon";
                 help: "Show the icon of the focused window beside its name.";
                 help-id: 4091;
@@ -6297,7 +6953,7 @@ export component SettingsWindow inherits Window {
                     toggled(v) => { SettingsState.choose("title.show_icon", v ? 1 : 0); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "title" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "title" : SettingRow {
                 label: "Background";
                 Swatch {
                     x: 150px;
@@ -6308,7 +6964,7 @@ export component SettingsWindow inherits Window {
                     key: "title.background";
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "title" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "title" : Text {
                 height: 44px;
                 text: "Shows the name of the focused window. A real menu bar belongs to the program that owns the window, so Windows gives no way to copy it.";
                 color: PopupTheme.dim;
@@ -6316,21 +6972,9 @@ export component SettingsWindow inherits Window {
                 wrap: word-wrap;
             }
 
-            // Volume: the wheel step, the frame and the colour.
-            if SettingsState.module-kinds[SettingsState.page - 9] == "volume" : SettingRow {
-                label: "Wheel step";
-                help: "How many percent one notch of the mouse wheel changes. The wheel works over any bar that shows this module.";
-                help-id: 4033;
-                Stepper {
-                    x: 150px;
-                    width: 250px;
-                    y: 1px;
-                    value: SettingsState.volume-steps;
-                    minus => { SettingsState.step("volume.steps", -1); }
-                    plus => { SettingsState.step("volume.steps", 1); }
-                }
-            }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "volume" : SettingRow {
+            // Volume: the frame and the colour. The wheel options are on the
+            // Program options page.
+            if SettingsState.module-kinds[SettingsState.page - 10] == "volume" : SettingRow {
                 label: "Style";
                 help: "Sunken draws a pressed-in box behind the speaker, raised a box above the bar. A click on the speaker mutes the sound, and turns the speaker red. A side bar shows the number beside the speaker, or below it when the bar is thin.";
                 help-id: 4034;
@@ -6343,7 +6987,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("volume.style", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "volume" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "volume" : SettingRow {
                 label: "Background";
                 Swatch {
                     x: 150px;
@@ -6356,7 +7000,7 @@ export component SettingsWindow inherits Window {
             }
 
             // Weather: the city, the units and the colour.
-            if SettingsState.module-kinds[SettingsState.page - 9] == "weather" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "weather" : SettingRow {
                 label: "City";
                 help: "A city name, or a zip code in the United States. Press Enter to save it. Every weather module on every bar shows this place.";
                 help-id: 4035;
@@ -6384,7 +7028,7 @@ export component SettingsWindow inherits Window {
             }
             // The places the user saved: one click uses one, and the module's
             // right-click menu lists them too.
-            if SettingsState.module-kinds[SettingsState.page - 9] == "weather" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "weather" : SettingRow {
                 label: "Location";
                 help: "Use my location finds the place from the network connection through ipinfo.io, which needs no key. It replaces the city above, and the tooltip and panel show the place it found.";
                 help-id: 4067;
@@ -6397,7 +7041,7 @@ export component SettingsWindow inherits Window {
                     toggled(v) => { SettingsState.choose("weather.auto_location", v ? 1 : 0); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "weather" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "weather" : SettingRow {
                 label: "Saved places";
                 help: "Save this place to keep it for later. Saved places show in the module's right-click menu. Changing the place changes it on every weather module.";
                 help-id: 4036;
@@ -6424,7 +7068,7 @@ export component SettingsWindow inherits Window {
                     }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "weather" : VerticalLayout {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "weather" : VerticalLayout {
                 spacing: 2px;
 
                 if SettingsState.weather-locations.length == 0 : Text {
@@ -6442,7 +7086,7 @@ export component SettingsWindow inherits Window {
                     hit2 => { SettingsState.forget-weather-location(i); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "weather" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "weather" : SettingRow {
                 label: "Provider";
                 help: "Auto uses the National Weather Service for places in the United States and Open-Meteo everywhere else. The National Weather Service covers the United States only. Both need no key.";
                 help-id: 4051;
@@ -6455,7 +7099,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("weather.provider", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "weather" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "weather" : SettingRow {
                 label: "Units";
                 help: "Imperial is Fahrenheit and miles per hour. Metric is Celsius and kilometers per hour. Both weather services need no key.";
                 help-id: 4037;
@@ -6468,7 +7112,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("weather.units", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "weather" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "weather" : SettingRow {
                 label: "Refresh";
                 help: "The weather reads itself again after this time. The right-click menu of the module has \"Refresh now\".";
                 help-id: 4038;
@@ -6481,7 +7125,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("weather.refresh", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "weather" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "weather" : SettingRow {
                 label: "Alerts";
                 help: "Severe weather alerts come from the National Weather Service and cover places in the United States only. When an alert is active, a red mark with ! shows on the weather module. Click the mark to read the alert. Open-Meteo does not give alerts.";
                 help-id: 4052;
@@ -6494,7 +7138,7 @@ export component SettingsWindow inherits Window {
                     toggled(v) => { SettingsState.choose("weather.alerts", v ? 1 : 0); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "weather" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "weather" : SettingRow {
                 label: "Style";
                 Pick {
                     x: 150px;
@@ -6505,7 +7149,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("weather.style", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "weather" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "weather" : SettingRow {
                 label: "Background";
                 Swatch {
                     x: 150px;
@@ -6518,7 +7162,7 @@ export component SettingsWindow inherits Window {
             }
 
             // System monitor: which parts show on the bar and in the panel.
-            if SettingsState.module-kinds[SettingsState.page - 9] == "monitor" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "monitor" : SettingRow {
                 label: "CPU";
                 help: "Choose the parts to show on the bar. A click on the module opens the detail panel. Battery shows only on a laptop. GPU needs Windows' GPU performance counters; it shows -- when Windows reports none. Temperature shows only when your PC's firmware reports a thermal zone; many desktop PCs do not.";
                 help-id: 4039;
@@ -6531,7 +7175,7 @@ export component SettingsWindow inherits Window {
                     toggled(v) => { SettingsState.choose("monitor.cpu", v ? 1 : 0); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "monitor" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "monitor" : SettingRow {
                 label: "Memory";
                 Check {
                     x: 150px;
@@ -6542,7 +7186,7 @@ export component SettingsWindow inherits Window {
                     toggled(v) => { SettingsState.choose("monitor.memory", v ? 1 : 0); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "monitor" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "monitor" : SettingRow {
                 label: "Disk";
                 Check {
                     x: 150px;
@@ -6553,7 +7197,7 @@ export component SettingsWindow inherits Window {
                     toggled(v) => { SettingsState.choose("monitor.disk", v ? 1 : 0); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "monitor" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "monitor" : SettingRow {
                 label: "Network";
                 Check {
                     x: 150px;
@@ -6564,7 +7208,7 @@ export component SettingsWindow inherits Window {
                     toggled(v) => { SettingsState.choose("monitor.network", v ? 1 : 0); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "monitor" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "monitor" : SettingRow {
                 label: "GPU";
                 Check {
                     x: 150px;
@@ -6575,7 +7219,7 @@ export component SettingsWindow inherits Window {
                     toggled(v) => { SettingsState.choose("monitor.gpu", v ? 1 : 0); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "monitor" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "monitor" : SettingRow {
                 label: "Battery";
                 Check {
                     x: 150px;
@@ -6588,14 +7232,14 @@ export component SettingsWindow inherits Window {
             }
 
             // Media: the bar's own music player or the Windows media session.
-            if SettingsState.module-kinds[SettingsState.page - 9] == "media" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "media" : Text {
                 height: 72px;
                 text: "Plays audio files from its own playlist (MP3, FLAC, WAV, OGG and M4A), or controls the Windows media session: a radio page in a browser, or another player that shows in the Windows media card. Every media module, on every bar, follows this source and shows the same song. With the bar's own player, a click on the module opens the playlist.";
                 color: PopupTheme.dim;
                 font-size: 11px;
                 wrap: word-wrap;
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "media" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "media" : SettingRow {
                 label: "Source";
                 Pick {
                     x: 150px;
@@ -6606,7 +7250,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("media.source", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "media" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "media" : SettingRow {
                 label: "Style";
                 Pick {
                     x: 150px;
@@ -6617,7 +7261,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("media.style", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "media" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "media" : SettingRow {
                 label: "Background";
                 Swatch {
                     x: 150px;
@@ -6632,7 +7276,7 @@ export component SettingsWindow inherits Window {
             // Virtual pet: its name, its frame and its colour.
             // Virtual pet: what kind of pet it is. The shared `[pet]` table
             // keeps it, so every bar shows the same pet.
-            if SettingsState.module-kinds[SettingsState.page - 9] == "pet" : Rectangle {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "pet" : Rectangle {
                 height: 86px;
                 width: 100%;
 
@@ -6687,7 +7331,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("pet.kind", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "pet" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "pet" : SettingRow {
                 label: "Name";
                 help: "The pet's name, shown in its menu and in its mood line. Press Enter to save it. Every pet module on every bar shows the same pet.";
                 help-id: 4053;
@@ -6713,7 +7357,7 @@ export component SettingsWindow inherits Window {
                     }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "pet" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "pet" : SettingRow {
                 label: "Size";
                 help: "How big the pet draws on the bar: small, normal or large. The bar's own height still sets the most room it has.";
                 help-id: 4069;
@@ -6726,7 +7370,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("pet.size", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "pet" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "pet" : SettingRow {
                 label: "Needs";
                 help: "Turn the pet into a small game: fullness and joy fall over time. Play and tricks spend energy; Nap (or trying an action without enough energy) makes the pet sleep, and its energy comes back while it sleeps until it wakes at full energy. Feeding, petting, play and tricks earn XP, and XP raises its level; a level-up shows a message on the screen. When the pet is too tired for an action, it falls asleep instead and the action adds no XP. While it sleeps the other buttons are greyed out; press Wake to wake it early. In game mode a click on the pet opens a panel with its meters and buttons. Saved in pet_state.json beside the config file.";
                 help-id: 4070;
@@ -6739,7 +7383,7 @@ export component SettingsWindow inherits Window {
                     toggled(v) => { SettingsState.choose("pet.needs", v ? 1 : 0); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "pet" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "pet" : SettingRow {
                 label: "Style";
                 Pick {
                     x: 150px;
@@ -6750,7 +7394,7 @@ export component SettingsWindow inherits Window {
                     picked(v) => { SettingsState.choose("pet.style", v); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "pet" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "pet" : SettingRow {
                 label: "Background";
                 Swatch {
                     x: 150px;
@@ -6764,14 +7408,14 @@ export component SettingsWindow inherits Window {
 
             // Clipboard: how many recent items it keeps, how many can be
             // pinned, and whether recent items are saved.
-            if SettingsState.module-kinds[SettingsState.page - 9] == "clipboard" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "clipboard" : Text {
                 height: 56px;
                 text: "Keeps the last items you copy or cut: text, copied files and pictures. Click the bar button to open the list, then click an item to copy it back. Pinned items stay until you unpin them. Text that a program marks as private, as password managers do, is left out.";
                 color: PopupTheme.dim;
                 font-size: 11px;
                 wrap: word-wrap;
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "clipboard" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "clipboard" : SettingRow {
                 label: "Save recent items";
                 help: "When on, recent items are saved between restarts. Pinned items are always saved. Pictures are saved as files in the clipboard_images folder in the config folder.";
                 help-id: 4054;
@@ -6784,7 +7428,7 @@ export component SettingsWindow inherits Window {
                     toggled(v) => { SettingsState.choose("clipboard.save_recent", v ? 1 : 0); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "clipboard" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "clipboard" : SettingRow {
                 label: "Recent items";
                 help: "The menu keeps this many recent items. The oldest drops off the list.";
                 help-id: 4049;
@@ -6797,7 +7441,7 @@ export component SettingsWindow inherits Window {
                     plus => { SettingsState.step("clipboard.items", 1); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "clipboard" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "clipboard" : SettingRow {
                 label: "Pinned items";
                 help: "The menu can hold this many pinned items. A new pin beyond the limit drops the oldest pin.";
                 help-id: 4050;
@@ -6813,14 +7457,14 @@ export component SettingsWindow inherits Window {
 
             // Stopwatch and timer: how a finished timer or alarm tells you,
             // and how long a snoozed alarm waits.
-            if SettingsState.module-kinds[SettingsState.page - 9] == "stopwatch" : Text {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "stopwatch" : Text {
                 height: 44px;
                 text: "Times a countdown or a stopwatch. A click on the bar button opens the timer window with lap times and quick timer buttons. When a timer or a clock alarm is done, it tells you in a message box or in a small toast.";
                 color: PopupTheme.dim;
                 font-size: 11px;
                 wrap: word-wrap;
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "stopwatch" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "stopwatch" : SettingRow {
                 label: "Sound";
                 help: "When on, the Windows notification sound plays when a timer or an alarm is done.";
                 help-id: 4055;
@@ -6833,7 +7477,7 @@ export component SettingsWindow inherits Window {
                     toggled(v) => { SettingsState.choose("alerts.sound", v ? 1 : 0); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "stopwatch" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "stopwatch" : SettingRow {
                 label: "Toast";
                 help: "When on, a finished timer or alarm shows a small toast in the corner of the screen. The toast does not take focus and closes by itself after 12 seconds. When off, a message box shows instead.";
                 help-id: 4056;
@@ -6846,7 +7490,7 @@ export component SettingsWindow inherits Window {
                     toggled(v) => { SettingsState.choose("alerts.toast", v ? 1 : 0); }
                 }
             }
-            if SettingsState.module-kinds[SettingsState.page - 9] == "stopwatch" : SettingRow {
+            if SettingsState.module-kinds[SettingsState.page - 10] == "stopwatch" : SettingRow {
                 label: "Snooze";
                 help: "The Snooze button on an alarm toast rings the alarm again after this many minutes (1 to 60).";
                 help-id: 4057;

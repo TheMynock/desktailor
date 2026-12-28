@@ -96,9 +96,11 @@ enum Action {
     MediaPlaylist,
     /// Media module: switch the bar's own player or the Windows media session.
     MediaSource(crate::config::MediaSource),
-    /// Volume module: mute or unmute, and open the Windows mixer.
+    /// Volume module: mute or unmute, open the Windows mixer, and make a
+    /// sound output the default one.
     VolumeMute,
     VolumeMixer,
+    VolumeOutput(String),
     /// Keyboard module: switch to one installed layout, by its handle.
     KeyboardLayout(isize),
 }
@@ -413,9 +415,16 @@ fn run(action: Action) {
         Action::VolumeMute => {
             let muted = crate::volume::muted().unwrap_or(false);
             crate::volume::set_muted(!muted);
+            crate::volume_osd::show();
             crate::host::request_pump();
         }
         Action::VolumeMixer => crate::modules::volume::mixer(),
+        Action::VolumeOutput(id) => {
+            if !crate::volume::set_output(&id) {
+                crate::warn!("menu: Windows did not switch the sound output");
+            }
+            crate::host::request_pump();
+        }
         Action::KeyboardLayout(hkl) => crate::modules::keyboard::switch_to(hkl),
     }
 }
@@ -546,6 +555,24 @@ pub fn show_module(kind: &str) {
                 Action::VolumeMixer,
             );
             separator(&mut entries, &mut actions);
+            let outputs = crate::volume::outputs();
+            if !outputs.is_empty() {
+                disabled_row(&mut entries, &mut actions, "Sound output");
+                for output in outputs {
+                    let label = if output.default {
+                        format!("{}  (current)", output.name)
+                    } else {
+                        output.name
+                    };
+                    action_row(
+                        &mut entries,
+                        &mut actions,
+                        &label,
+                        Action::VolumeOutput(output.id),
+                    );
+                }
+                separator(&mut entries, &mut actions);
+            }
         }
         "clipboard" => {
             let paused = crate::modules::clipboard::paused();

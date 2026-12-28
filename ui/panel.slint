@@ -6,7 +6,7 @@ import { WindowSizes } from "window_sizes.slint";
 import { PanelTheme, PopupTheme } from "theme.slint";
 export { PanelTheme, PopupTheme }
 export { SettingsState, SettingsWindow } from "settings.slint";
-export { CursorRow, LauncherSection, MiniItem, PreviewPart, SearchHit, TitlebarItem, WallpaperChoice } from "types.slint";
+export { CursorRow, LauncherSection, MiniItem, PreviewPart, ScheduleRow, SearchHit, TitlebarItem, WallpaperChoice } from "types.slint";
 
 export struct ModuleSlot {
     kind: string,
@@ -3176,7 +3176,13 @@ component GlyphButton inherits Rectangle {
     // True while the button's own section is open.
     in property <bool> on: false;
     in property <length> glyph-size: 12px;
+    // The button's id for its tooltip, or -1 for none.
+    in property <int> tip-id: -1;
     callback clicked();
+    // The pointer came on the button, or left it. `x`, `y`, `w`, `h` are the
+    // button's place in the window, in logical pixels.
+    callback tip-enter(int, length, length, length, length);
+    callback tip-leave(int);
 
     border-radius: 4px;
     background: root.on ? PopupTheme.accent : (hit.pressed ? PopupTheme.accent : (hit.has-hover ? PopupTheme.hover : PopupTheme.faint));
@@ -3194,6 +3200,13 @@ component GlyphButton inherits Rectangle {
 
     hit := TouchArea {
         clicked => { if (root.enabled) { root.clicked(); } }
+        changed has-hover => {
+            if (self.has-hover) {
+                root.tip-enter(root.tip-id, self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+            } else {
+                root.tip-leave(root.tip-id);
+            }
+        }
     }
 }
 
@@ -3348,6 +3361,23 @@ export component CommandCenterPopup inherits Window {
     callback wallpaper-next();
     callback wallpaper-random();
 
+    // The control under the pointer, or -1 when none has it.
+    property <int> hovered-control: -1;
+    // The pointer came on a control, or left it. `x`, `y`, `w`, `h` are the
+    // control's place in the window, in logical pixels. The id is 0 for mute,
+    // 1 for the sound output button, 2 for the brightness icon, 3 for the
+    // previous track button, 4 for play or pause and 5 for the next track
+    // button.
+    callback hover-control(int, length, length, length, length);
+    callback unhover-control();
+
+    // The tip goes away only when the pointer leaves the controls.
+    changed hovered-control => {
+        if (self.hovered-control == -1) {
+            root.unhover-control();
+        }
+    }
+
     background: PopupTheme.background;
     default-font-family: PopupTheme.font;
 
@@ -3447,6 +3477,9 @@ export component CommandCenterPopup inherits Window {
             glyph: "\u{E892}";
             glyph-size: 11px;
             enabled: root.media-can-prev;
+            tip-id: 3;
+            tip-enter(id, x, y, w, h) => { root.hovered-control = id; root.hover-control(id, x, y, w, h); }
+            tip-leave(id) => { if (root.hovered-control == id) { root.hovered-control = -1; } }
             clicked => { root.media-prev(); }
         }
         GlyphButton {
@@ -3457,6 +3490,9 @@ export component CommandCenterPopup inherits Window {
             glyph: root.media-playing ? "\u{E769}" : "\u{E768}";
             glyph-size: 12px;
             enabled: root.media-can-toggle;
+            tip-id: 4;
+            tip-enter(id, x, y, w, h) => { root.hovered-control = id; root.hover-control(id, x, y, w, h); }
+            tip-leave(id) => { if (root.hovered-control == id) { root.hovered-control = -1; } }
             clicked => { root.media-toggle(); }
         }
         GlyphButton {
@@ -3467,6 +3503,9 @@ export component CommandCenterPopup inherits Window {
             glyph: "\u{E893}";
             glyph-size: 11px;
             enabled: root.media-can-next;
+            tip-id: 5;
+            tip-enter(id, x, y, w, h) => { root.hovered-control = id; root.hover-control(id, x, y, w, h); }
+            tip-leave(id) => { if (root.hovered-control == id) { root.hovered-control = -1; } }
             clicked => { root.media-next(); }
         }
         PositionSlider {
@@ -3550,6 +3589,16 @@ export component CommandCenterPopup inherits Window {
         }
         mute-ta := TouchArea {
             clicked => { root.toggle-mute(); }
+            changed has-hover => {
+                if (self.has-hover) {
+                    root.hovered-control = 0;
+                    root.hover-control(0, self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+                } else {
+                    if (root.hovered-control == 0) {
+                        root.hovered-control = -1;
+                    }
+                }
+            }
         }
     }
     VolumeSlider {
@@ -3569,6 +3618,9 @@ export component CommandCenterPopup inherits Window {
         glyph: "\u{E7F5}";
         glyph-size: 14px;
         on: root.outputs-open;
+        tip-id: 1;
+        tip-enter(id, x, y, w, h) => { root.hovered-control = id; root.hover-control(id, x, y, w, h); }
+        tip-leave(id) => { if (root.hovered-control == id) { root.hovered-control = -1; } }
         clicked => { root.toggle-outputs(); }
     }
 
@@ -3597,6 +3649,19 @@ export component CommandCenterPopup inherits Window {
                 color: PopupTheme.text;
                 horizontal-alignment: center;
                 vertical-alignment: center;
+            }
+            // The icon is not a button, but it has a tooltip like one.
+            icon-ta := TouchArea {
+                changed has-hover => {
+                    if (self.has-hover) {
+                        root.hovered-control = 2;
+                        root.hover-control(2, self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+                    } else {
+                        if (root.hovered-control == 2) {
+                            root.hovered-control = -1;
+                        }
+                    }
+                }
             }
         }
         VolumeSlider {

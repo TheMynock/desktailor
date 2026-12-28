@@ -28,6 +28,7 @@ mod popup;
 mod power;
 mod radio;
 mod search;
+mod schedule;
 mod session;
 mod smtc;
 mod taskbar;
@@ -37,6 +38,7 @@ mod tooltip;
 mod ui;
 mod update;
 mod volume;
+mod volume_osd;
 mod weather;
 mod brightness;
 
@@ -97,6 +99,8 @@ const TIMER_SHELL: usize = 7;
 const TIMER_THEME: usize = 8;
 /// A short second look after a color change message.
 const TIMER_THEME_RETRY: usize = 9;
+/// Checks the time-of-day schedule at each new minute.
+const TIMER_SCHEDULE: usize = 10;
 /// How close the pointer must come to an edge to pull a hidden bar out.
 const AUTOHIDE_BAND: i32 = 3;
 /// The pointer may wobble this far outside the bar before it goes away.
@@ -207,7 +211,12 @@ pub fn bar_hwnd(index: usize) -> HWND {
 
 /// Where the active bar is on screen, for the popup windows.
 pub fn bar_rect() -> Option<RECT> {
-    WINDOWS.with(|w| w.borrow().get(active_bar()).and_then(|b| b.rect))
+    bar_rect_at(active_bar())
+}
+
+/// Where one bar is on screen, by its index.
+pub fn bar_rect_at(index: usize) -> Option<RECT> {
+    WINDOWS.with(|w| w.borrow().get(index).and_then(|b| b.rect))
 }
 
 /// The place a bar takes when it is out: what auto-hide slides it back to.
@@ -484,9 +493,14 @@ pub fn monitor_rect() -> RECT {
 
 /// Which screen edge the active bar sits on, so the popup opens the right way.
 pub fn bar_edge() -> Edge {
+    bar_edge_at(active_bar())
+}
+
+/// Which screen edge one bar sits on, by its index.
+pub fn bar_edge_at(index: usize) -> Edge {
     current_config()
         .bars
-        .get(active_bar())
+        .get(index)
         .map(|b| b.panel.edge)
         .unwrap_or(Edge::Bottom)
 }
@@ -555,6 +569,9 @@ fn set_config(cfg: Config) {
     keys::apply(cfg.keys.windows_key);
     // The title bar skin follows its own table, which belongs to the program.
     titlebar::apply(&cfg.titlebar);
+    // The mouse wheel volume control belongs to the program too: it works
+    // over any bar, whether or not a bar shows the volume module.
+    volume::set_wheel(cfg.volume.enabled, cfg.volume.steps);
     let autohide = cfg.bars.iter().filter(|b| b.panel.autohide).count();
     if autohide != 0 && !AUTOHIDE_IN_USE.load(Ordering::SeqCst) {
         crate::warn!("auto-hide: {autohide} bar(s) use it");
@@ -574,27 +591,29 @@ thread_local! {
     static MOUSE_HOOK: Cell<Option<HHOOK>> = const { Cell::new(None) };
 }
 
-/// True when a screen point is on one of the bars. A word over the app list is
-/// not on the bar: a bar's rectangle stops at its own edge.
-fn on_a_bar(x: i32, y: i32) -> bool {
+/// The bar a screen point is on, if any. A word over the app list is not on the
+/// bar: a bar's rectangle stops at its own edge.
+fn bar_at(x: i32, y: i32) -> Option<usize> {
     WINDOWS.with(|w| {
-        w.borrow().iter().any(|b| {
+        w.borrow().iter().position(|b| {
             b.rect
                 .is_some_and(|r| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
         })
     })
 }
 
-/// One notch of the wheel over a bar changes the volume, while a bar shows the
-/// volume module. The hook runs on the UI thread, so it can reach the modules.
+/// One notch of the wheel over a bar changes the volume, unless the option is
+/// off. It works on any bar, whether or not the bar shows the volume module.
+/// The hook runs on the UI thread, so it can reach the modules.
 unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code >= 0 && wparam.0 as u32 == WM_MOUSEWHEEL && volume::wheel_in_use() {
+    if code >= 0 && wparam.0 as u32 == WM_MOUSEWHEEL && volume::wheel_enabled() {
         let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
-        if on_a_bar(info.pt.x, info.pt.y) {
+        if let Some(bar) = bar_at(info.pt.x, info.pt.y) {
             // The high word of `mouseData` holds the notches, 120 each.
             let delta = ((info.mouseData >> 16) & 0xffff) as u16 as i16 as i32;
             if delta != 0 {
                 volume::nudge(delta / 120);
+                volume_osd::show_for_bar(bar);
                 host::request_pump();
             }
             // The bar has nothing to scroll, so the wheel stops here.
@@ -2218,6 +2237,7 @@ unsafe fn handle_message(
                     let _ = KillTimer(hwnd, TIMER_THEME_RETRY);
                     theme_check(false);
                 }
+                TIMER_SCHEDULE => schedule::tick(),
                 TIMER_AUTOHIDE => {
                     autohide_tick();
                     island_tick();
@@ -2541,6 +2561,7 @@ fn main() -> windows::core::Result<()> {
             SetTimer(first, TIMER_FULLSCREEN, 1000, None);
             SetTimer(first, TIMER_AUTOHIDE, 100, None);
             SetTimer(first, TIMER_THEME, 2000, None);
+            SetTimer(first, TIMER_SCHEDULE, 1000, None);
         }
         // Now the modules know the real size of their bar, and the task list
         // knows how long its dock must be. Each bar shows once, at that length.

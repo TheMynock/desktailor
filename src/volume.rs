@@ -4,7 +4,7 @@
 //! thread-local and is made once. COM is started in `main`, before any module.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 
 use std::ffi::c_void;
 
@@ -23,33 +23,25 @@ thread_local! {
         const { RefCell::new(None) };
 }
 
-/// How many bars show the volume module. The wheel changes the volume while at
-/// least one does.
-static USERS: AtomicUsize = AtomicUsize::new(0);
+/// True while a wheel notch over a bar changes the volume. The wheel works
+/// over any bar, whether or not a bar shows the volume module.
+static ENABLED: AtomicBool = AtomicBool::new(true);
 /// Percent one notch of the wheel changes.
 static STEPS: AtomicI32 = AtomicI32::new(1);
 /// Goes up each time the volume changes. Every bar that shows the module
 /// reads the new value, so two bars never show different numbers.
 static VERSION: AtomicU64 = AtomicU64::new(0);
 
-/// One more bar shows the volume module.
-pub fn add_user() {
-    USERS.fetch_add(1, Ordering::SeqCst);
-}
-
-/// One fewer bar shows the volume module.
-pub fn remove_user() {
-    USERS.fetch_sub(1, Ordering::SeqCst);
+/// Set the mouse wheel volume control from the config: whether the wheel
+/// changes the volume, and how much one notch changes it.
+pub fn set_wheel(enabled: bool, steps: i32) {
+    ENABLED.store(enabled, Ordering::SeqCst);
+    STEPS.store(steps.clamp(1, 10), Ordering::SeqCst);
 }
 
 /// True when a wheel notch over a bar changes the volume.
-pub fn wheel_in_use() -> bool {
-    USERS.load(Ordering::SeqCst) > 0
-}
-
-/// How much one notch of the wheel changes the volume, in percent.
-pub fn set_steps(steps: i32) {
-    STEPS.store(steps.clamp(1, 10), Ordering::SeqCst);
+pub fn wheel_enabled() -> bool {
+    ENABLED.load(Ordering::SeqCst)
 }
 
 /// The volume's version. A module reads the volume again when it changes.

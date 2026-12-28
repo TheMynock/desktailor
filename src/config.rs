@@ -1615,6 +1615,62 @@ impl Default for VolumeCfg {
     }
 }
 
+/// The volume options, from the top-level `[volume]` table: the mouse wheel
+/// control and the small volume display. They belong to the whole program and
+/// work over any bar, whether or not a bar shows the volume module.
+#[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub struct VolumeOptionsCfg {
+    /// True: a wheel notch over a bar changes the volume.
+    pub enabled: bool,
+    /// Percent one notch of the mouse wheel changes.
+    pub steps: i32,
+    /// True: a small panel shows the volume when the wheel changes it or the
+    /// speaker is muted.
+    pub osd: bool,
+    /// Where the volume display appears: a place on the screen, or `mouse`
+    /// for beside the pointer.
+    pub osd_position: String,
+}
+
+impl Default for VolumeOptionsCfg {
+    fn default() -> Self {
+        VolumeOptionsCfg {
+            enabled: true,
+            steps: 1,
+            osd: true,
+            osd_position: "mouse".to_string(),
+        }
+    }
+}
+
+/// The places of the volume display, in grid order: the three places on the
+/// upper edge, the three on the lower edge, then beside the pointer.
+pub const VOLUME_OSD_WORDS: [&str; 7] = [
+    "upper_left",
+    "upper_middle",
+    "upper_right",
+    "lower_left",
+    "lower_middle",
+    "lower_right",
+    "mouse",
+];
+
+/// The place of the volume display as a number: 0 upper left, 1 upper middle,
+/// 2 upper right, 3 lower left, 4 lower middle, 5 lower right, 6 near the
+/// mouse. An unknown word means near the mouse.
+pub fn volume_osd_index(word: &str) -> i32 {
+    VOLUME_OSD_WORDS
+        .iter()
+        .position(|w| *w == word.trim())
+        .unwrap_or(6) as i32
+}
+
+/// The word the config file uses for a place of the volume display.
+pub fn volume_osd_word(index: i32) -> &'static str {
+    VOLUME_OSD_WORDS[index.clamp(0, 6) as usize]
+}
+
 /// Fahrenheit and miles per hour, or Celsius and kilometres per hour.
 #[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -3661,6 +3717,96 @@ impl BarCfg {
     }
 }
 
+/// One time-of-day row, from a top-level `[[schedule]]` table: load a layout
+/// at a set time each day.
+#[derive(Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct ScheduleEntry {
+    /// The time of day, "HH:MM" on the 24-hour clock.
+    pub time: String,
+    /// The name of a saved layout or a built-in layout.
+    pub layout: String,
+    /// True for a built-in layout, false for a saved layout.
+    pub builtin: bool,
+    /// The Windows mode for this time: "dark", "light", "windows" (the
+    /// mode Windows has now) or "layout" (the mode the layout asks for).
+    /// The first three override the layout's own mode.
+    pub mode: String,
+}
+
+/// The choice index of a schedule mode: 0 dark, 1 light, 2 Windows, 3 layout.
+pub fn schedule_mode_index(mode: &str) -> i32 {
+    match mode.trim().to_ascii_lowercase().as_str() {
+        "dark" => 0,
+        "light" => 1,
+        "windows" => 2,
+        _ => 3,
+    }
+}
+
+/// The config word of a schedule mode choice.
+pub fn schedule_mode_word(index: i32) -> &'static str {
+    match index {
+        0 => "dark",
+        1 => "light",
+        2 => "windows",
+        _ => "layout",
+    }
+}
+
+/// Read a time of day as "HH:MM" on the 24-hour clock. "8:05" is accepted
+/// too and reads as 08:05.
+pub fn parse_schedule_time(text: &str) -> Option<(u8, u8)> {
+    let text = text.trim();
+    let (h, m) = text.split_once(':')?;
+    if h.is_empty() || h.len() > 2 || m.len() != 2 {
+        return None;
+    }
+    if !h.bytes().all(|b| b.is_ascii_digit()) || !m.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let h: u8 = h.parse().ok()?;
+    let m: u8 = m.parse().ok()?;
+    if h > 23 || m > 59 {
+        return None;
+    }
+    Some((h, m))
+}
+
+/// Write a time of day as "HH:MM".
+pub fn format_schedule_time(h: u8, m: u8) -> String {
+    format!("{h:02}:{m:02}")
+}
+
+/// Make the schedule rows clean: drop rows with a bad time or no layout,
+/// write each time as "HH:MM", keep the last row for a time, and sort the
+/// rows by time.
+pub fn normalize_schedule(rows: &[ScheduleEntry]) -> Vec<ScheduleEntry> {
+    let mut out: Vec<ScheduleEntry> = Vec::new();
+    for row in rows {
+        let Some((h, m)) = parse_schedule_time(&row.time) else {
+            continue;
+        };
+        let layout = row.layout.trim();
+        if layout.is_empty() {
+            continue;
+        }
+        let entry = ScheduleEntry {
+            time: format_schedule_time(h, m),
+            layout: layout.to_string(),
+            builtin: row.builtin,
+            mode: schedule_mode_word(schedule_mode_index(&row.mode)).to_string(),
+        };
+        if let Some(pos) = out.iter().position(|r| r.time == entry.time) {
+            out[pos] = entry;
+        } else {
+            out.push(entry);
+        }
+    }
+    out.sort_by(|a, b| a.time.cmp(&b.time));
+    out
+}
+
 /// The whole file: the bars, in file order. One `[[bar]]` table per bar.
 #[derive(Deserialize, Clone, Debug, Default)]
 #[serde(default)]
@@ -3696,6 +3842,9 @@ pub struct Config {
     /// The keys that open the launcher and the settings window, from the
     /// top-level `[keys]` table.
     pub keys: KeysCfg,
+    /// The mouse wheel and volume display options, from the top-level
+    /// `[volume]` table. They belong to the whole program.
+    pub volume: VolumeOptionsCfg,
     /// Automatic updates from GitHub releases, from the top-level `[update]`
     /// table.
     pub update: UpdateCfg,
@@ -3706,6 +3855,11 @@ pub struct Config {
     pub alerts: AlertsCfg,
     /// Windows light and dark mode, from the top-level `[theme]` table.
     pub theme: ThemeCfg,
+    /// Times of day that load a layout, from the top-level `[[schedule]]`
+    /// tables. The schedule belongs to the whole program, so loading a layout
+    /// does not change it.
+    #[serde(rename = "schedule")]
+    pub schedule: Vec<ScheduleEntry>,
     /// The mouse pointer set, from the top-level `[cursors]` table. It is
     /// saved with each layout.
     pub cursors: CursorCfg,
@@ -3992,6 +4146,9 @@ impl Config {
     }
 
     fn validate(&mut self) {
+        self.volume.steps = self.volume.steps.clamp(1, 10);
+        self.volume.osd_position =
+            volume_osd_word(volume_osd_index(&self.volume.osd_position)).to_string();
         // A file always has a bar, so the program has something to show.
         if self.bars.is_empty() {
             self.bars.push(BarCfg::default());
@@ -4086,6 +4243,9 @@ impl Config {
             self.wallpaper.color = WallpaperCfg::default().color;
         }
         self.cursors.scheme = self.cursors.scheme.trim().to_string();
+        // The schedule belongs to the whole program: clean the times and sort
+        // the rows.
+        self.schedule = normalize_schedule(&self.schedule);
         let mut monitors: Vec<WallpaperMonitorCfg> = Vec::new();
         for entry in &self.wallpaper.monitors {
             if entry.monitor < 1 {
@@ -4887,6 +5047,115 @@ fn keep_keys(path: &Path, old: &KeysCfg) -> Result<(), String> {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let new = set_table_key(&text, "keys", "windows_key", &old.windows_key.to_string())?;
     write_config(path, &text, new)
+}
+
+/// Set one key in the shared top-level `[volume]` table, keeping the rest of
+/// the file. The settings window writes the mouse wheel options here.
+pub fn set_volume_value(path: &Path, key: &str, value: &str) -> Result<(), String> {
+    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let new = set_table_key(&old, "volume", key, value)?;
+    write_config(path, &old, new)
+}
+
+/// Keep the volume options when another layout becomes the config. They
+/// belong to the whole program, like the weather.
+fn keep_volume(path: &Path, old: &VolumeOptionsCfg) -> Result<(), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let mut new = set_table_key(&text, "volume", "enabled", &old.enabled.to_string())?;
+    new = set_table_key(&new, "volume", "steps", &old.steps.to_string())?;
+    new = set_table_key(&new, "volume", "osd", &old.osd.to_string())?;
+    new = set_table_key(
+        &new,
+        "volume",
+        "osd_position",
+        &toml_string(&old.osd_position),
+    )?;
+    write_config(path, &text, new)
+}
+
+/// Set the time-of-day schedule in the file, keeping the rest of the file as
+/// it is. Each row is a top-level `[[schedule]]` table.
+pub fn set_schedule(path: &Path, rows: &[ScheduleEntry]) -> Result<(), String> {
+    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let new = with_schedule(&old, rows);
+    write_config(path, &old, new)
+}
+
+/// Keep the time-of-day schedule when another layout becomes the config. The
+/// schedule belongs to the whole program, not to one look.
+fn keep_schedule(path: &Path, old: &[ScheduleEntry]) -> Result<(), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let new = with_schedule(&text, old);
+    write_config(path, &text, new)
+}
+
+/// Cut every `[[schedule]]` table out of the file text, so a schedule change
+/// does not show as a change to the layout in use.
+fn without_schedule(text: &str) -> String {
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut out: Vec<&str> = Vec::new();
+    let mut skip = false;
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with('[') {
+            skip = t == "[[schedule]]" || t == "[schedule]";
+        }
+        if !skip {
+            out.push(line);
+        }
+    }
+    while out.last().is_some_and(|l| l.trim().is_empty()) {
+        out.pop();
+    }
+    out.join(newline)
+}
+
+/// Cut the `[volume]` table out of the file text, so a change to the mouse
+/// wheel options does not show as a change to the layout in use.
+fn without_volume(text: &str) -> String {
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut out: Vec<&str> = Vec::new();
+    let mut skip = false;
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with('[') {
+            skip = t == "[volume]";
+        }
+        if !skip {
+            out.push(line);
+        }
+    }
+    while out.last().is_some_and(|l| l.trim().is_empty()) {
+        out.pop();
+    }
+    out.join(newline)
+}
+
+/// The file text with the tables that belong to the whole program cut out.
+fn without_program(text: &str) -> String {
+    without_volume(&without_schedule(text))
+}
+
+/// The file text with the schedule written from `rows`: the old schedule
+/// tables are cut out and the rows are added at the end.
+fn with_schedule(text: &str, rows: &[ScheduleEntry]) -> String {
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut out = without_schedule(text);
+    for row in normalize_schedule(rows) {
+        out.push_str(newline);
+        out.push_str(newline);
+        out.push_str("[[schedule]]");
+        out.push_str(newline);
+        out.push_str(&format!("time = {}", toml_string(&row.time)));
+        out.push_str(newline);
+        out.push_str(&format!("layout = {}", toml_string(&row.layout)));
+        out.push_str(newline);
+        out.push_str(&format!("builtin = {}", row.builtin));
+        out.push_str(newline);
+        out.push_str(&format!("mode = {}", toml_string(&row.mode)));
+    }
+    out.push_str(newline);
+    out
 }
 
 /// Keep the timer and alarm notice settings when another layout becomes the
@@ -6499,6 +6768,9 @@ pub fn load_layout(name: &str) -> Result<String, String> {
         if let Err(e) = keep_keys(&config_path(), &old.keys) {
             crate::warn!("could not keep the keys: {e}");
         }
+        if let Err(e) = keep_volume(&config_path(), &old.volume) {
+            crate::warn!("could not keep the mouse wheel options: {e}");
+        }
         if let Err(e) = keep_update(&config_path(), &old.update) {
             crate::warn!("could not keep the update option: {e}");
         }
@@ -6509,6 +6781,9 @@ pub fn load_layout(name: &str) -> Result<String, String> {
         }
         if let Err(e) = keep_alerts(&config_path(), &old.alerts) {
             crate::warn!("could not keep the alert settings: {e}");
+        }
+        if let Err(e) = keep_schedule(&config_path(), &old.schedule) {
+            crate::warn!("could not keep the schedule: {e}");
         }
         if let Err(e) = keep_theme_follow(&config_path(), &old.theme) {
             crate::warn!("could not keep the Windows mode option: {e}");
@@ -6640,7 +6915,15 @@ fn layout_changed() -> bool {
     };
     let path = layouts_dir().join(BASELINE_FILE);
     match std::fs::read(&path) {
-        Ok(base) => base != current,
+        Ok(base) => {
+            if base == current {
+                return false;
+            }
+            // The schedule and the mouse wheel options belong to the whole
+            // program: a change to them is not a change to the layout in use.
+            without_program(&String::from_utf8_lossy(&base))
+                != without_program(&String::from_utf8_lossy(&current))
+        }
         Err(_) => {
             if let Some(dir) = path.parent() {
                 let _ = std::fs::create_dir_all(dir);
@@ -6722,11 +7005,13 @@ pub fn load_builtin(index: usize) -> Result<String, String> {
         let _ = keep_pet(&path, &old.pet);
         let _ = keep_clipboard(&path, &old.clipboard);
         let _ = keep_keys(&path, &old.keys);
+        let _ = keep_volume(&path, &old.volume);
         let _ = keep_update(&path, &old.update);
         if keep_old_icons {
             let _ = keep_icons(&path, &old.icons);
         }
         let _ = keep_alerts(&path, &old.alerts);
+        let _ = keep_schedule(&path, &old.schedule);
         let _ = keep_titlebar_blacklist(&path, &old.titlebar.blacklist);
     }
     let path = config_path();
@@ -9338,6 +9623,28 @@ mod tests {
                 .unwrap();
         // Ten percent is the most one notch may change.
         assert_eq!(c.bars[0].volume.steps, 10);
+    }
+
+    #[test]
+    fn top_level_volume_wheel_options_clamp_steps() {
+        let c = Config::parse(
+            "[volume]\nenabled = false\nsteps = 40\nosd = false\nosd_position = \"lower_middle\"\n[[bar]]\n[bar.panel]\nname = \"One\"\n",
+        )
+        .unwrap();
+        assert!(!c.volume.enabled);
+        assert_eq!(c.volume.steps, 10);
+        assert!(!c.volume.osd);
+        assert_eq!(c.volume.osd_position, "lower_middle");
+        let d = Config::parse("[[bar]]\n[bar.panel]\nname = \"One\"\n").unwrap();
+        // The wheel works out of the box, one percent at a time, and the
+        // volume display shows beside the pointer.
+        assert!(d.volume.enabled);
+        assert_eq!(d.volume.steps, 1);
+        assert!(d.volume.osd);
+        assert_eq!(d.volume.osd_position, "mouse");
+        // An unknown place means near the mouse.
+        assert_eq!(volume_osd_index("corner"), 6);
+        assert_eq!(volume_osd_word(0), "upper_left");
     }
 
     #[test]

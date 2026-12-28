@@ -1,7 +1,7 @@
 //! Volume: a speaker, the volume as a number, and a click to mute.
 //!
 //! The mouse wheel over any bar changes the volume too (see `mouse_hook` in
-//! `src/main.rs`), so this module is not the only way to reach it.
+//! `src/main.rs`), whether or not this module is on a bar.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -10,7 +10,6 @@ use std::time::Duration;
 use slint::{ComponentHandle, Timer, TimerMode};
 
 use super::Module;
-use crate::config::BarCfg;
 use crate::ui::{PanelWindow, VolumeState};
 use crate::volume;
 
@@ -67,10 +66,6 @@ impl Module for VolumeModule {
         "volume"
     }
 
-    fn configure(&mut self, cfg: &BarCfg) {
-        volume::set_steps(cfg.volume.steps);
-    }
-
     fn set_slot(&mut self, offset: i32, length: i32) {
         self.offset.set(offset);
         self.length.set(length);
@@ -78,12 +73,12 @@ impl Module for VolumeModule {
     }
 
     fn start(&mut self, ui: &PanelWindow) {
-        volume::add_user();
         let state = self.state.clone();
         let weak = ui.as_weak();
         ui.global::<VolumeState>().on_toggle(move || {
             let muted = volume::muted().unwrap_or(false);
             volume::set_muted(!muted);
+            crate::volume_osd::show();
             if let Some(ui) = weak.upgrade() {
                 read(&ui, &state);
             }
@@ -123,12 +118,6 @@ impl Module for VolumeModule {
                 format!("Volume\n{}%", st.percent)
             }
         });
-    }
-}
-
-impl Drop for VolumeModule {
-    fn drop(&mut self) {
-        volume::remove_user();
     }
 }
 
