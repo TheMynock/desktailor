@@ -26,8 +26,10 @@ mod pack;
 mod player;
 mod popup;
 mod power;
+mod radio;
 mod search;
 mod session;
+mod smtc;
 mod taskbar;
 mod theme;
 mod titlebar;
@@ -36,6 +38,7 @@ mod ui;
 mod update;
 mod volume;
 mod weather;
+mod brightness;
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;

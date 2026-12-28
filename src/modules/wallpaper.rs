@@ -1289,6 +1289,16 @@ fn tick() {
     }
 }
 
+/// True while the slideshow can move to another picture: Slideshow mode with
+/// at least one picture in its list. The command center shows its wallpaper
+/// controls only then.
+pub fn slideshow_ready() -> bool {
+    SERVICE.with(|service| {
+        let s = service.borrow();
+        s.configured && s.cfg.mode == WallpaperMode::Slideshow && !s.files.is_empty()
+    })
+}
+
 /// The right-click menu's Next and Previous: always in folder order.
 pub fn menu_next() {
     advance(Step::Next);

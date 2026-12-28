@@ -1,6 +1,6 @@
 [package]
 name = "desktailor"
-version = "0.13.0"
+version = "0.14.0"
 edition = "2021"
 build = "build.rs"
 
@@ -53,6 +53,7 @@ winresource = "0.1"
 [dependencies.windows]
 version = "0.58"
 features = [
+    "Win32_Devices_Display",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Dwm",
@@ -94,8 +95,10 @@ features = [
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
     "ApplicationModel",
+    "Devices_Radios",
     "Foundation",
     "Foundation_Collections",
+    "Media",
     "Media_Control",
     "Storage_Streams",
     "UI_Notifications",

@@ -1,9 +1,10 @@
 //! System button: a gear at the end of the bar that is always there.
 //!
-//! A left click opens the bar's settings window. A right click opens a small
-//! panel with the power actions, the Windows pages for network and Bluetooth,
-//! and the settings window. The panel is its own window (see `src/popup.rs`),
-//! like the app list, so it stays small whatever the length of the bar.
+//! A left click opens the command center: Wi-Fi, Bluetooth, the volume slider
+//! and the buttons for settings and power. A right click opens a small panel
+//! with the power actions, the Windows pages for network and Bluetooth, and
+//! the settings window. The panels are their own windows (see `src/popup.rs`),
+//! like the app list, so they stay small whatever the length of the bar.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -79,9 +80,16 @@ impl Module for SystemModule {
                 crate::popup::show_system(offset.get(), length.get(), dpi());
             }
         });
-        // A left click on the gear opens the settings window at once.
-        ui.global::<SystemState>().on_settings(|| {
-            crate::popup::show_settings();
+        // A left click on the gear opens the command center beside it, or
+        // closes the panel when it is already open.
+        let gear_offset = self.offset.clone();
+        let gear_length = self.length.clone();
+        ui.global::<SystemState>().on_command(move || {
+            if crate::popup::command_center_open() {
+                crate::popup::hide_cc();
+            } else {
+                crate::popup::show_command_center(gear_offset.get(), gear_length.get(), dpi());
+            }
         });
         // The bell opens the bar's own notification panel beside it. The
         // footer of that panel opens the Windows notification panel.
@@ -160,14 +168,14 @@ impl Module for SystemModule {
             });
         }
         super::tip_in_part(offset, length, x, y, Some(gear_rect), || {
-            "Settings\nRight click: system menu".to_string()
+            "Command center\nRight click: system menu".to_string()
         });
     }
 
     fn poll(&mut self, ui: &PanelWindow) {
         // Keep the button lit while the panel is open, also when the panel
         // closed itself.
-        let open = crate::popup::system_open();
+        let open = crate::popup::system_open() || crate::popup::command_center_open();
         let global = ui.global::<SystemState>();
         if global.get_open() != open {
             global.set_open(open);

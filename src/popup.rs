@@ -45,9 +45,9 @@ use crate::config::{
 };
 use crate::player::FailAction;
 use crate::ui::{
-    AlertWindow, AppItem, CalendarDay, CalendarWindow, CursorRow, LauncherPopup, LauncherSection,
-    MenuEntry, MiniItem, MonitorPopup, MonitorRow, NoteItem, NotesWindow, NoticeItem,
-    NotificationsPopup, PanelMenu, PetWindow, PlayErrorWindow, PlaylistWindow, PopupTheme,
+    AlertWindow, AppItem, CalendarDay, CalendarWindow, CommandCenterPopup, CursorRow, LauncherPopup,
+    LauncherSection, LayoutChoice, MenuEntry, MiniItem, MonitorPopup, MonitorRow, NoteItem, NotesWindow, NoticeItem,
+    NotificationsPopup, OutputChoice, PanelMenu, PetWindow, PlayErrorWindow, PlaylistWindow, PopupTheme,
     PreviewPart, SearchHit, SettingsState, SettingsWindow, StopwatchWindow, SystemPopup, TaskEntry,
     TasksPopup, TitlebarItem, ToastWindow, TrackItem, TrayItem, TrayPopup, UpdateWindow,
     WallpaperChoice, WeatherDayItem, WeatherHourItem, WeatherPopup, WeatherStat,
@@ -65,6 +65,10 @@ const TIMER_TRAY_POLL: usize = 25;
 const TIMER_SYSTEM: usize = 26;
 /// Checks where the pointer is while the system panel is open.
 const TIMER_SYSTEM_POLL: usize = 27;
+const TIMER_CC: usize = 52;
+/// Checks where the pointer is and refreshes the readings while the command
+/// center is open.
+const TIMER_CC_POLL: usize = 53;
 const TIMER_TASKS: usize = 28;
 /// Checks where the pointer is while the task overflow list is open.
 const TIMER_TASKS_POLL: usize = 29;
@@ -241,6 +245,53 @@ struct SystemPanel {
     outside: Cell<u8>,
     /// The gear on the bar. The pointer rests there just after the panel opens.
     keep: Cell<RECT>,
+}
+
+/// The command center panel under the gear: Wi-Fi, Bluetooth, the volume
+/// slider and the buttons for the settings windows and power.
+struct CommandCenterPanel {
+    surface: Surface,
+    ui: CommandCenterPopup,
+    /// The bar whose gear opened the panel. The settings window opens beside
+    /// that bar.
+    bar: Cell<usize>,
+    /// Checks in a row with the pointer away from the panel.
+    outside: Cell<u8>,
+    /// The gear on the bar. The pointer rests there just after the panel opens.
+    keep: Cell<RECT>,
+    /// The panel's old screen area after a resize, so a shrink does not close
+    /// the panel while the pointer stays where the old panel was.
+    stay: Cell<RECT>,
+    /// Where the gear starts along the bar, in device pixels, and the scale
+    /// the panel opened at. The panel is placed again when the power actions
+    /// open.
+    anchor: Cell<i32>,
+    dpi: Cell<i32>,
+    /// True while the power actions show.
+    power_open: Cell<bool>,
+    /// True while the layout list shows below the buttons.
+    layouts_open: Cell<bool>,
+    /// Poll ticks since the radios were read last.
+    ticks: Cell<u32>,
+    /// The radio state version shown now.
+    radio_seen: Cell<u64>,
+    /// True while the sound output list shows below the output button.
+    outputs_open: Cell<bool>,
+    /// The sound outputs read last.
+    outputs: RefCell<Vec<crate::volume::Output>>,
+    /// The media snapshot version shown in the panel.
+    media_seen: Cell<u64>,
+    /// The cover of the Windows media session's song.
+    media_cover: RefCell<crate::modules::media::RemoteCover>,
+    /// The song position shown last, and when it was read.
+    media_pos: Cell<f64>,
+    media_pos_at: Cell<std::time::Instant>,
+    /// The song position the Windows media session last reported.
+    media_view_pos: Cell<f64>,
+    /// When the position slider last asked the session to move.
+    media_hold: Cell<Option<std::time::Instant>>,
+    /// The brightness state version shown in the panel.
+    brightness_seen: Cell<u64>,
 }
 
 /// The settings window: a normal window with a title bar, so it can be moved
@@ -452,6 +503,7 @@ thread_local! {
     static MENU: RefCell<Option<Rc<Menu>>> = const { RefCell::new(None) };
     static TRAY: RefCell<Option<Rc<TrayOverflow>>> = const { RefCell::new(None) };
     static SYSTEM: RefCell<Option<Rc<SystemPanel>>> = const { RefCell::new(None) };
+    static COMMAND: RefCell<Option<Rc<CommandCenterPanel>>> = const { RefCell::new(None) };
     static TASKS: RefCell<Option<Rc<TasksPanel>>> = const { RefCell::new(None) };
     static WEATHER: RefCell<Option<Rc<WeatherPanel>>> = const { RefCell::new(None) };
     static PLAYLIST: RefCell<Option<Rc<PlaylistPanel>>> = const { RefCell::new(None) };
@@ -498,6 +550,10 @@ fn current_tray() -> Option<Rc<TrayOverflow>> {
 
 fn current_system() -> Option<Rc<SystemPanel>> {
     SYSTEM.with(|s| s.borrow().clone())
+}
+
+fn current_cc() -> Option<Rc<CommandCenterPanel>> {
+    COMMAND.with(|c| c.borrow().clone())
 }
 
 fn current_tasks() -> Option<Rc<TasksPanel>> {
@@ -565,6 +621,7 @@ enum Panel {
     Menu,
     Tray,
     System,
+    CommandCenter,
     Tasks,
     Weather,
     Playlist,
@@ -590,6 +647,9 @@ fn close_panels(keep: &[Panel]) {
     }
     if !has(Panel::System) {
         hide_system();
+    }
+    if !has(Panel::CommandCenter) {
+        hide_cc();
     }
     if !has(Panel::Tasks) {
         hide_tasks();
@@ -1662,6 +1722,103 @@ pub fn init() {
         }));
     });
 
+    // The command center panel under the gear: a popup of its own, made last,
+    // so it gets the next adapter after the other windows.
+    let hwnd = match create_window(
+        w!("OfficiumseraCommandCenterWindow"),
+        w!("Desktailor Command Center"),
+        Some(cc_wnd_proc),
+        true,
+    ) {
+        Ok(h) => h,
+        Err(e) => {
+            crate::warn!("command center: could not create the window: {e}");
+            return;
+        }
+    };
+    let ui = match CommandCenterPopup::new() {
+        Ok(u) => u,
+        Err(e) => {
+            crate::warn!("command center: could not create the UI: {e}");
+            return;
+        }
+    };
+    ui.on_toggle_wifi(|| toggle_radio(crate::radio::Kind::Wifi));
+    ui.on_toggle_bluetooth(|| toggle_radio(crate::radio::Kind::Bluetooth));
+    ui.on_toggle_theme(toggle_cc_theme);
+    ui.on_toggle_layouts(toggle_cc_layouts);
+    ui.on_choose_layout(|kind, index| {
+        hide_cc();
+        match kind {
+            0 => layout_load(index),
+            1 => layout_builtin(index),
+            _ => {}
+        }
+    });
+    ui.on_volume_changed(|value| {
+        crate::volume::set_percent(value);
+        cc_sync_volume_now();
+    });
+    ui.on_toggle_mute(|| {
+        let muted = crate::volume::muted().unwrap_or(false);
+        crate::volume::set_muted(!muted);
+        cc_sync_volume_now();
+    });
+    ui.on_open_desktailor(|| {
+        let bar = cc_bar();
+        hide_cc();
+        crate::with_bar(bar, show_settings);
+    });
+    ui.on_open_windows(|| open_page("ms-settings:"));
+    ui.on_toggle_power(toggle_cc_power);
+    ui.on_power_action(|id| match id {
+        0 => power(crate::power::Power::Lock),
+        1 => power(crate::power::Power::Sleep),
+        2 => power(crate::power::Power::Restart),
+        3 => power(crate::power::Power::ShutDown),
+        _ => {}
+    });
+    ui.on_media_prev(crate::session::prev);
+    ui.on_media_toggle(crate::session::toggle);
+    ui.on_media_next(crate::session::next);
+    ui.on_media_seek(cc_media_seek);
+    ui.on_brightness_changed(crate::brightness::set);
+    ui.on_toggle_outputs(toggle_cc_outputs);
+    ui.on_choose_output(choose_cc_output);
+    ui.on_wallpaper_prev(crate::modules::wallpaper::menu_prev);
+    ui.on_wallpaper_next(crate::modules::wallpaper::menu_next);
+    ui.on_wallpaper_random(crate::modules::wallpaper::menu_random);
+    let _ = ui.show();
+    let Some(surface) = Surface::new(hwnd, TIMER_CC) else {
+        crate::warn!("command center: Slint did not create a window");
+        return;
+    };
+    COMMAND.with(|slot| {
+        *slot.borrow_mut() = Some(Rc::new(CommandCenterPanel {
+            surface,
+            ui,
+            bar: Cell::new(0),
+            outside: Cell::new(0),
+            keep: Cell::new(RECT::default()),
+            stay: Cell::new(RECT::default()),
+            anchor: Cell::new(0),
+            dpi: Cell::new(96),
+            power_open: Cell::new(false),
+            layouts_open: Cell::new(false),
+            ticks: Cell::new(0),
+            radio_seen: Cell::new(u64::MAX),
+            outputs_open: Cell::new(false),
+            outputs: RefCell::new(Vec::new()),
+            media_seen: Cell::new(u64::MAX),
+            media_cover: RefCell::new(crate::modules::media::RemoteCover::new(96)),
+            media_pos: Cell::new(0.0),
+            media_pos_at: Cell::new(std::time::Instant::now()),
+            media_view_pos: Cell::new(0.0),
+            media_hold: Cell::new(None),
+            brightness_seen: Cell::new(u64::MAX),
+        }))
+    });
+
     // The menus follow the bar's colours from the first frame.
     refresh_theme();
 }
@@ -1761,6 +1918,9 @@ fn apply_popup_theme(accent_only: bool) {
     }
     if let Some(s) = current_system() {
         apply!(s._ui, s.surface.hwnd);
+    }
+    if let Some(c) = current_cc() {
+        apply!(c.ui, c.surface.hwnd);
     }
     if let Some(t) = current_tasks() {
         apply!(t.ui, t.surface.hwnd);
@@ -9510,6 +9670,7 @@ unsafe extern "system" fn notifications_wnd_proc(
 /// asks for one; it does not draw them itself.
 fn open_page(uri: &str) {
     hide_system();
+    hide_cc();
     let mut wide: Vec<u16> = uri.encode_utf16().collect();
     wide.push(0);
     unsafe {
@@ -9526,6 +9687,7 @@ fn open_page(uri: &str) {
 
 fn power(action: crate::power::Power) {
     hide_system();
+    hide_cc();
     if let Err(e) = crate::power::run(action) {
         crate::warn!("power: {e}");
     }
@@ -9572,6 +9734,864 @@ pub fn system_open() -> bool {
     match current_system() {
         Some(s) => s.surface.visible(),
         None => false,
+    }
+}
+
+// ------------------------------------------------------- command center ---
+
+/// The rows of the command center that can show or hide, and the open
+/// sections, as the layout math needs them.
+struct CcFlags {
+    media: bool,
+    brightness: bool,
+    outputs_open: bool,
+    output_rows: i32,
+    wallpaper: bool,
+    power_open: bool,
+    layouts_open: bool,
+}
+
+/// Where each part of the command center sits, in logical pixels. Rows stack
+/// from the top with an 8 pixel gap; a hidden row takes no space.
+struct CcLayout {
+    height: i32,
+    media_y: i32,
+    wifi_y: i32,
+    theme_y: i32,
+    volume_y: i32,
+    brightness_y: i32,
+    outputs_y: i32,
+    output_head_y: i32,
+    output_list_y: i32,
+    output_list_h: i32,
+    wallpaper_y: i32,
+    settings_y: i32,
+    power_y: i32,
+    power_row_y: i32,
+    layout_head_y: i32,
+    layout_list_y: i32,
+}
+
+fn cc_layout(f: &CcFlags) -> CcLayout {
+    const PAD: i32 = 8;
+    const GAP: i32 = 8;
+    let mut y = PAD;
+    let media_y = y;
+    if f.media {
+        y += 72 + GAP;
+    }
+    let wifi_y = y;
+    y += 52 + GAP;
+    let theme_y = y;
+    y += 42 + GAP;
+    let volume_y = y;
+    y += 28 + GAP;
+    let brightness_y = y;
+    if f.brightness {
+        y += 28 + GAP;
+    }
+    // The output picker button sits in the volume row. The list opens here.
+    let outputs_y = y;
+    let mut output_head_y = -100;
+    let mut output_list_y = -100;
+    let mut output_list_h = 0;
+    if f.outputs_open {
+        output_head_y = y;
+        y += 18;
+        output_list_y = y;
+        output_list_h = f.output_rows.clamp(1, 6) * 26;
+        y += output_list_h + GAP;
+    }
+    let wallpaper_y = y;
+    if f.wallpaper {
+        y += 26 + GAP;
+    }
+    let settings_y = y;
+    y += 28 + GAP;
+    let power_y = y;
+    y += 28;
+    let mut power_row_y = -100;
+    if f.power_open {
+        y += 6;
+        power_row_y = y;
+        y += 26;
+    }
+    let mut layout_head_y = -100;
+    let mut layout_list_y = -100;
+    if f.layouts_open {
+        y += GAP;
+        layout_head_y = y;
+        y += 18;
+        layout_list_y = y;
+        y += 210;
+    }
+    CcLayout {
+        height: y + PAD,
+        media_y,
+        wifi_y,
+        theme_y,
+        volume_y,
+        brightness_y,
+        outputs_y,
+        output_head_y,
+        output_list_y,
+        output_list_h,
+        wallpaper_y,
+        settings_y,
+        power_y,
+        power_row_y,
+        layout_head_y,
+        layout_list_y,
+    }
+}
+
+/// Put the row positions into the panel and return the window height in
+/// logical pixels.
+fn cc_apply_layout(cc: &CommandCenterPanel) -> i32 {
+    let layout = cc_layout(&CcFlags {
+        media: cc.ui.get_has_media(),
+        brightness: cc.ui.get_has_brightness(),
+        outputs_open: cc.outputs_open.get(),
+        output_rows: cc.outputs.borrow().len() as i32,
+        wallpaper: cc.ui.get_has_wallpaper(),
+        power_open: cc.power_open.get(),
+        layouts_open: cc.layouts_open.get(),
+    });
+    let ui = &cc.ui;
+    ui.set_y_media(layout.media_y as f32);
+    ui.set_y_wifi(layout.wifi_y as f32);
+    ui.set_y_theme(layout.theme_y as f32);
+    ui.set_y_volume(layout.volume_y as f32);
+    ui.set_y_brightness(layout.brightness_y as f32);
+    ui.set_y_outputs(layout.outputs_y as f32);
+    ui.set_y_output_head(layout.output_head_y as f32);
+    ui.set_y_output_list(layout.output_list_y as f32);
+    ui.set_output_list_h(layout.output_list_h as f32);
+    ui.set_y_wallpaper(layout.wallpaper_y as f32);
+    ui.set_y_settings(layout.settings_y as f32);
+    ui.set_y_power(layout.power_y as f32);
+    ui.set_y_power_row(layout.power_row_y as f32);
+    ui.set_y_layout_head(layout.layout_head_y as f32);
+    ui.set_y_layout_list(layout.layout_list_y as f32);
+    layout.height
+}
+
+/// Show the command center next to the gear, which starts at `anchor` device
+/// pixels along the bar and is `length` pixels long.
+pub fn show_command_center(anchor: i32, length: i32, dpi: i32) {
+    let Some(cc) = current_cc() else {
+        return;
+    };
+    close_panels(&[Panel::CommandCenter]);
+    crate::radio::start();
+    crate::brightness::start();
+    crate::session::start();
+    let dpi = dpi.max(96);
+    let scale = dpi as f32 / 96.0;
+    let w = (CC_W as f32 * scale).round() as i32;
+    let bar = crate::active_bar();
+    cc.bar.set(bar);
+    cc.anchor.set(anchor);
+    cc.dpi.set(dpi);
+    cc.stay.set(RECT::default());
+    cc.power_open.set(false);
+    cc.ui.set_power_open(false);
+    cc.layouts_open.set(false);
+    cc.ui.set_layouts_open(false);
+    cc.ui.set_layouts_view_y(0.0);
+    cc.outputs_open.set(false);
+    cc.ui.set_outputs_open(false);
+    cc.ui.set_outputs_view_y(0.0);
+    cc.outside.set(0);
+    cc.ticks.set(0);
+    cc.keep
+        .set(crate::with_bar(bar, || keep_rect(anchor, length, dpi)));
+    cc.ui
+        .set_layout_label(crate::config::current_layout_label().into());
+    sync_cc_volume(&cc);
+    sync_cc_theme(&cc);
+    sync_cc_radio(&cc, true);
+    sync_cc_media(&cc, true);
+    sync_cc_brightness(&cc, true);
+    sync_cc_wallpaper(&cc);
+    refresh_cc_outputs(&cc);
+    let h = (cc_apply_layout(&cc) as f32 * scale).round() as i32;
+    cc.surface.resize(w, h, cc.surface.dpi());
+    let (x, y) = crate::with_bar(bar, || place(anchor, w, h));
+    cc.surface.show_at(x, y, w, h);
+    cc.surface.pump();
+    unsafe {
+        SetTimer(cc.surface.hwnd, TIMER_CC_POLL, MENU_POLL_MS, None);
+    }
+    crate::radio::refresh();
+    crate::brightness::refresh();
+}
+
+/// The bar whose gear opened the command center.
+fn cc_bar() -> usize {
+    current_cc().map(|c| c.bar.get()).unwrap_or(0)
+}
+
+/// Close the command center panel.
+pub fn hide_cc() {
+    if let Some(cc) = current_cc() {
+        unsafe {
+            let _ = KillTimer(cc.surface.hwnd, TIMER_CC_POLL);
+        }
+        cc.surface.hide();
+    }
+    crate::host::request_pump();
+}
+
+/// True while the command center panel is on screen.
+pub fn command_center_open() -> bool {
+    match current_cc() {
+        Some(c) => c.surface.visible(),
+        None => false,
+    }
+}
+
+/// Put the volume and mute state into the panel. Returns true when something
+/// changed.
+fn sync_cc_volume(cc: &CommandCenterPanel) -> bool {
+    let volume = crate::volume::percent().unwrap_or(0).clamp(0, 100);
+    let muted = crate::volume::muted().unwrap_or(false);
+    let mut changed = false;
+    if cc.ui.get_volume() != volume {
+        cc.ui.set_volume(volume);
+        changed = true;
+    }
+    if cc.ui.get_muted() != muted {
+        cc.ui.set_muted(muted);
+        changed = true;
+    }
+    changed
+}
+
+/// Read the volume into the panel at once, after a click on the slider or the
+/// mute button.
+fn cc_sync_volume_now() {
+    if let Some(cc) = current_cc() {
+        if sync_cc_volume(&cc) {
+            cc.surface.pump();
+        }
+    }
+}
+
+/// Put the Wi-Fi and Bluetooth state into the panel. `force` reads the state
+/// even when its version did not change, for a panel that just opened.
+fn sync_cc_radio(cc: &CommandCenterPanel, force: bool) -> bool {
+    let version = crate::radio::version();
+    if !force && cc.radio_seen.get() == version {
+        return false;
+    }
+    cc.radio_seen.set(version);
+    let state = crate::radio::state();
+    let (wifi, wifi_status) = match state.wifi {
+        Some(true) => (
+            1,
+            crate::monitor::wifi_name().unwrap_or_else(|| "On".to_string()),
+        ),
+        Some(false) => (0, "Off".to_string()),
+        None => (2, "Unavailable".to_string()),
+    };
+    let (bluetooth, bluetooth_status) = match state.bluetooth {
+        Some(true) => (1, "On".to_string()),
+        Some(false) => (0, "Off".to_string()),
+        None => (2, "Unavailable".to_string()),
+    };
+    let mut changed = false;
+    if cc.ui.get_wifi() != wifi {
+        cc.ui.set_wifi(wifi);
+        changed = true;
+    }
+    if cc.ui.get_wifi_status() != wifi_status {
+        cc.ui.set_wifi_status(wifi_status.into());
+        changed = true;
+    }
+    if cc.ui.get_bluetooth() != bluetooth {
+        cc.ui.set_bluetooth(bluetooth);
+        changed = true;
+    }
+    if cc.ui.get_bluetooth_status() != bluetooth_status {
+        cc.ui.set_bluetooth_status(bluetooth_status.into());
+        changed = true;
+    }
+    changed
+}
+
+/// A click on a radio tile: switch the radio, or open its Windows settings
+/// page when there is no radio to switch.
+fn toggle_radio(kind: crate::radio::Kind) {
+    let state = crate::radio::state();
+    let now = match kind {
+        crate::radio::Kind::Wifi => state.wifi,
+        crate::radio::Kind::Bluetooth => state.bluetooth,
+    };
+    match now {
+        Some(_) => crate::radio::toggle(kind),
+        None => {
+            let page = match kind {
+                crate::radio::Kind::Wifi => "ms-settings:network-wifi",
+                crate::radio::Kind::Bluetooth => "ms-settings:bluetooth",
+            };
+            open_page(page);
+        }
+    }
+}
+
+/// Fit the command center window to its open sections and keep it next to the
+/// gear.
+fn cc_resize(cc: &CommandCenterPanel) {
+    let height = cc_apply_layout(cc);
+    let dpi = cc.dpi.get().max(96);
+    let scale = dpi as f32 / 96.0;
+    let w = (CC_W as f32 * scale).round() as i32;
+    let h = (height as f32 * scale).round() as i32;
+    let mut old = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(cc.surface.hwnd, &mut old);
+    }
+    cc.surface.resize(w, h, cc.surface.dpi());
+    let bar = cc.bar.get();
+    let anchor = cc.anchor.get();
+    let (x, y) = crate::with_bar(bar, || place(anchor, w, h));
+    cc.surface.show_at(x, y, w, h);
+    // A section opening or closing moves the panel's edges. Keep it open
+    // while the pointer rests in the old area.
+    if old.right > old.left && old.bottom > old.top {
+        cc.stay.set(old);
+    }
+    cc.outside.set(0);
+}
+
+/// Put Windows in its other light or dark mode, then show the new mode on the
+/// Dark mode tile.
+fn toggle_cc_theme() {
+    // 0 puts Windows in dark mode, 1 in light mode.
+    let target = if crate::theme::system_light() { 0 } else { 1 };
+    switch_windows_mode(target);
+    if let Some(cc) = current_cc() {
+        if sync_cc_theme(&cc) {
+            cc.surface.pump();
+        }
+    }
+}
+
+/// Put the Windows light or dark mode on the Dark mode tile. Returns true when
+/// something changed.
+fn sync_cc_theme(cc: &CommandCenterPanel) -> bool {
+    let dark = !crate::theme::system_light();
+    if cc.ui.get_dark() == dark {
+        return false;
+    }
+    cc.ui.set_dark(dark);
+    true
+}
+
+/// Open or close the layout list in the command center.
+fn toggle_cc_layouts() {
+    let Some(cc) = current_cc() else {
+        return;
+    };
+    if !cc.surface.visible() {
+        return;
+    }
+    let open = !cc.layouts_open.get();
+    cc.layouts_open.set(open);
+    cc.power_open.set(false);
+    cc.ui.set_power_open(false);
+    cc.outputs_open.set(false);
+    cc.ui.set_outputs_open(false);
+    cc.ui.set_outputs_view_y(0.0);
+    cc.ui.set_layouts_open(open);
+    if open {
+        fill_cc_layouts(&cc);
+        cc.ui.set_layouts_view_y(0.0);
+    }
+    cc_resize(&cc);
+    cc.surface.pump();
+}
+
+/// Put the saved and built-in layouts into the open layout list.
+fn fill_cc_layouts(cc: &CommandCenterPanel) {
+    const ROW: i32 = 26;
+    let saved_now = crate::config::current_layout();
+    let label = crate::config::current_layout_label();
+    let base = label.strip_suffix(" [Unsaved]").unwrap_or(&label).to_string();
+    let mut rows: Vec<LayoutChoice> = Vec::new();
+    let mut y = 0i32;
+    let saved = crate::config::layout_names();
+    if !saved.is_empty() {
+        rows.push(LayoutChoice {
+            label: "Saved layouts".into(),
+            kind: 2,
+            index: -1,
+            current: false,
+            y: y as f32,
+        });
+        y += ROW;
+        for (i, name) in saved.iter().enumerate() {
+            rows.push(LayoutChoice {
+                label: name.clone().into(),
+                kind: 0,
+                index: i as i32,
+                current: saved_now.as_deref() == Some(name.as_str()),
+                y: y as f32,
+            });
+            y += ROW;
+        }
+        y += 4;
+    }
+    rows.push(LayoutChoice {
+        label: "Built-in layouts".into(),
+        kind: 2,
+        index: -1,
+        current: false,
+        y: y as f32,
+    });
+    y += ROW;
+    for (i, (name, _)) in crate::config::BUILTIN_LAYOUTS.iter().enumerate() {
+        rows.push(LayoutChoice {
+            label: (*name).into(),
+            kind: 1,
+            index: i as i32,
+            current: saved_now.is_none() && base == *name,
+            y: y as f32,
+        });
+        y += ROW;
+    }
+    cc.ui
+        .set_layouts(ModelRc::new(slint::VecModel::from(rows)));
+    cc.ui.set_layouts_content_h(y as f32);
+}
+
+/// Open or close the power actions in the command center.
+fn toggle_cc_power() {
+    let Some(cc) = current_cc() else {
+        return;
+    };
+    if !cc.surface.visible() {
+        return;
+    }
+    let open = !cc.power_open.get();
+    cc.power_open.set(open);
+    cc.ui.set_power_open(open);
+    if open {
+        cc.layouts_open.set(false);
+        cc.ui.set_layouts_open(false);
+        cc.outputs_open.set(false);
+        cc.ui.set_outputs_open(false);
+        cc.ui.set_outputs_view_y(0.0);
+    }
+    cc_resize(&cc);
+    cc.surface.pump();
+}
+
+/// Put the Windows media session's song into the panel. `force` reads the
+/// snapshot even when its version did not change, for a panel that just
+/// opened. Returns whether anything changed and whether the panel height
+/// changed.
+fn sync_cc_media(cc: &CommandCenterPanel, force: bool) -> (bool, bool) {
+    let view = crate::session::view();
+    let now = std::time::Instant::now();
+    let mut changed = false;
+    let mut relayout = false;
+    let cover_changed = {
+        let mut cover = cc.media_cover.borrow_mut();
+        let bytes = view.artwork.as_ref().map(|b| b.as_slice());
+        cover.update(&view.key, bytes, view.has_track)
+    };
+    let ui = &cc.ui;
+    let fresh = force || cc.media_seen.get() != view.version;
+    if fresh || cover_changed {
+        cc.media_seen.set(view.version);
+        if ui.get_has_media() != view.has_track {
+            ui.set_has_media(view.has_track);
+            changed = true;
+            relayout = true;
+        }
+        let field = |s: &str| -> slint::SharedString {
+            let s = s.trim();
+            if s.is_empty() {
+                "---".into()
+            } else {
+                s.into()
+            }
+        };
+        let title = field(&view.title);
+        if ui.get_media_title().as_str() != title.as_str() {
+            ui.set_media_title(title);
+            changed = true;
+        }
+        let artist = field(&view.artist);
+        if ui.get_media_artist().as_str() != artist.as_str() {
+            ui.set_media_artist(artist);
+            changed = true;
+        }
+        let album = field(&view.album);
+        if ui.get_media_album().as_str() != album.as_str() {
+            ui.set_media_album(album);
+            changed = true;
+        }
+        if ui.get_media_playing() != view.playing {
+            ui.set_media_playing(view.playing);
+            changed = true;
+        }
+        if ui.get_media_can_prev() != view.can_prev {
+            ui.set_media_can_prev(view.can_prev);
+            changed = true;
+        }
+        if ui.get_media_can_toggle() != view.can_toggle {
+            ui.set_media_can_toggle(view.can_toggle);
+            changed = true;
+        }
+        if ui.get_media_can_next() != view.can_next {
+            ui.set_media_can_next(view.can_next);
+            changed = true;
+        }
+        let image = cc.media_cover.borrow().image();
+        let has_cover = image.is_some();
+        if ui.get_media_has_cover() != has_cover {
+            ui.set_media_has_cover(has_cover);
+            changed = true;
+        }
+        if let Some(image) = image {
+            ui.set_media_cover(image);
+            changed = true;
+        }
+    }
+    // Follow the session's position. A new read, or a jump of more than half
+    // a second, moves the slider; between reads it counts up while playing.
+    let held = cc
+        .media_hold
+        .get()
+        .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(600));
+    if view.has_track && view.duration > 0.0 {
+        let moved = (view.position - cc.media_view_pos.get()).abs() > 0.05;
+        if (fresh || moved) && !held {
+            cc.media_pos.set(view.position);
+            cc.media_pos_at.set(now);
+            cc.media_view_pos.set(view.position);
+        }
+        let elapsed = if view.playing {
+            now.duration_since(cc.media_pos_at.get()).as_secs_f64()
+        } else {
+            0.0
+        };
+        let position = (cc.media_pos.get() + elapsed).clamp(0.0, view.duration) as f32;
+        let duration = view.duration as f32;
+        if (ui.get_media_position() - position).abs() > 0.05 {
+            ui.set_media_position(position);
+            changed = true;
+        }
+        if (ui.get_media_duration() - duration).abs() > 0.05 {
+            ui.set_media_duration(duration);
+            changed = true;
+        }
+    } else if ui.get_media_position() != 0.0 || ui.get_media_duration() != 0.0 {
+        cc.media_view_pos.set(0.0);
+        ui.set_media_position(0.0);
+        ui.set_media_duration(0.0);
+        changed = true;
+    }
+    (changed, relayout)
+}
+
+/// The song position slider: move the session to the chosen part of the
+/// song, once the pointer lets go.
+fn cc_media_seek(fraction: f32) {
+    let Some(cc) = current_cc() else {
+        return;
+    };
+    let duration = crate::session::view().duration;
+    if duration <= 0.0 {
+        return;
+    }
+    let seconds = fraction.clamp(0.0, 1.0) as f64 * duration;
+    crate::session::seek(seconds);
+    cc.media_pos.set(seconds);
+    cc.media_pos_at.set(std::time::Instant::now());
+    cc.media_view_pos.set(seconds);
+    cc.media_hold.set(Some(std::time::Instant::now()));
+    cc.ui.set_media_position(seconds as f32);
+    cc.surface.pump();
+}
+
+/// Put the screen brightness into the panel. Returns whether anything changed
+/// and whether the row showed or hid.
+fn sync_cc_brightness(cc: &CommandCenterPanel, force: bool) -> (bool, bool) {
+    let version = crate::brightness::version();
+    if !force && cc.brightness_seen.get() == version {
+        return (false, false);
+    }
+    cc.brightness_seen.set(version);
+    let state = crate::brightness::state();
+    let mut changed = false;
+    let mut relayout = false;
+    if cc.ui.get_has_brightness() != state.available {
+        cc.ui.set_has_brightness(state.available);
+        changed = true;
+        relayout = true;
+    }
+    if state.available && cc.ui.get_brightness() != state.percent {
+        cc.ui.set_brightness(state.percent);
+        changed = true;
+    }
+    (changed, relayout)
+}
+
+/// Show the wallpaper controls only while the slideshow can move.
+fn sync_cc_wallpaper(cc: &CommandCenterPanel) -> (bool, bool) {
+    let ready = crate::modules::wallpaper::slideshow_ready();
+    if cc.ui.get_has_wallpaper() == ready {
+        return (false, false);
+    }
+    cc.ui.set_has_wallpaper(ready);
+    (true, true)
+}
+
+/// Read the sound outputs and show the default one on the output button.
+/// When the list is open, fill it. Returns whether the panel changed and
+/// whether the open list changed its row count.
+fn refresh_cc_outputs(cc: &CommandCenterPanel) -> (bool, bool) {
+    let outputs = crate::volume::outputs();
+    let name = outputs
+        .iter()
+        .find(|o| o.default)
+        .map(|o| o.name.clone())
+        .unwrap_or_else(|| "None".to_string());
+    let label = format!("Sound output: {name}");
+    let mut changed = false;
+    if cc.ui.get_output_label().as_str() != label {
+        cc.ui.set_output_label(label.into());
+        changed = true;
+    }
+    let list_changed = *cc.outputs.borrow() != outputs;
+    let mut rows_changed = false;
+    if list_changed {
+        let old_rows = cc.outputs.borrow().len();
+        rows_changed = cc.outputs_open.get() && old_rows != outputs.len();
+        *cc.outputs.borrow_mut() = outputs;
+        if cc.outputs_open.get() {
+            fill_cc_outputs(cc);
+        }
+        changed = true;
+    }
+    (changed, rows_changed)
+}
+
+/// Put the sound outputs into the open list.
+fn fill_cc_outputs(cc: &CommandCenterPanel) {
+    let rows: Vec<OutputChoice> = {
+        let outputs = cc.outputs.borrow();
+        outputs
+            .iter()
+            .enumerate()
+            .map(|(i, o)| OutputChoice {
+                label: o.name.clone().into(),
+                index: i as i32,
+                current: o.default,
+                y: i as f32 * 26.0,
+            })
+            .collect()
+    };
+    let content = cc.outputs.borrow().len().max(1) as f32 * 26.0;
+    cc.ui.set_outputs(ModelRc::new(slint::VecModel::from(rows)));
+    cc.ui.set_outputs_content_h(content);
+    cc.ui.set_outputs_view_y(0.0);
+}
+
+/// Open or close the sound output list, or open Windows sound settings when
+/// there is no output to choose from.
+fn toggle_cc_outputs() {
+    let Some(cc) = current_cc() else {
+        return;
+    };
+    if !cc.surface.visible() {
+        return;
+    }
+    let open = !cc.outputs_open.get();
+    if open {
+        refresh_cc_outputs(&cc);
+        if cc.outputs.borrow().is_empty() {
+            open_page("ms-settings:sound");
+            return;
+        }
+    }
+    cc.outputs_open.set(open);
+    cc.power_open.set(false);
+    cc.ui.set_power_open(false);
+    cc.layouts_open.set(false);
+    cc.ui.set_layouts_open(false);
+    cc.ui.set_outputs_open(open);
+    if open {
+        fill_cc_outputs(&cc);
+    } else {
+        cc.ui.set_outputs_view_y(0.0);
+    }
+    cc_resize(&cc);
+    cc.surface.pump();
+}
+
+/// A click on an output in the list: make it the default and close the list.
+fn choose_cc_output(index: i32) {
+    let Some(cc) = current_cc() else {
+        return;
+    };
+    let id = cc
+        .outputs
+        .borrow()
+        .get(index.max(0) as usize)
+        .map(|o| o.id.clone());
+    if let Some(id) = id {
+        crate::volume::set_output(&id);
+    }
+    cc.outputs_open.set(false);
+    cc.ui.set_outputs_open(false);
+    cc.ui.set_outputs_view_y(0.0);
+    cc_resize(&cc);
+    // Read the volume of the new default output. The list refreshes when it
+    // opens again, not while its row's click is still running.
+    sync_cc_volume(&cc);
+    cc.surface.pump();
+}
+
+/// Has the pointer been away from the command center long enough to close it?
+fn cc_pointer_left(cc: &CommandCenterPanel) -> bool {
+    // A slider or a button is held: the pointer may move off the panel for a
+    // moment without closing it.
+    if (unsafe { GetKeyState(VK_LBUTTON.0 as i32) } as u16 & 0x8000) != 0 {
+        cc.outside.set(0);
+        return false;
+    }
+    let mut cursor = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut cursor);
+    }
+    let keep = cc.keep.get();
+    let on_gear = cursor.x >= keep.left
+        && cursor.x <= keep.right
+        && cursor.y >= keep.top
+        && cursor.y <= keep.bottom;
+    let stay = cc.stay.get();
+    let in_stay = stay.right > stay.left
+        && cursor.x >= stay.left
+        && cursor.x <= stay.right
+        && cursor.y >= stay.top
+        && cursor.y <= stay.bottom;
+    let in_panel = cc.surface.cursor_near(MENU_MARGIN);
+    if on_gear || in_panel || in_stay {
+        if in_panel {
+            cc.stay.set(RECT::default());
+        }
+        cc.outside.set(0);
+        return false;
+    }
+    let checks = cc.outside.get().saturating_add(1);
+    cc.outside.set(checks);
+    checks >= MENU_GRACE
+}
+
+unsafe extern "system" fn cc_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let Some(cc) = current_cc() else {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    };
+    // The panel acts on the bar that opened it, not on the bar that pumped last.
+    crate::set_active_bar(cc.bar.get());
+    let surface = &cc.surface;
+    match msg {
+        WM_PAINT => {
+            surface.blit();
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_SIZE => {
+            let w = (lparam.0 & 0xFFFF) as i32;
+            let h = ((lparam.0 >> 16) & 0xFFFF) as i32;
+            surface.resize(w, h, surface.dpi());
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            if wparam.0 == TIMER_CC_POLL {
+                if cc_pointer_left(&cc) {
+                    hide_cc();
+                    return LRESULT(0);
+                }
+                let mut changed = sync_cc_volume(&cc);
+                let ticks = cc.ticks.get().wrapping_add(1);
+                cc.ticks.set(ticks);
+                if ticks % 5 == 0 {
+                    changed |= sync_cc_theme(&cc);
+                }
+                if ticks % 20 == 0 {
+                    crate::radio::refresh();
+                }
+                changed |= sync_cc_radio(&cc, false);
+                let (media_changed, media_rows) = sync_cc_media(&cc, false);
+                changed |= media_changed;
+                let (bright_changed, bright_rows) = sync_cc_brightness(&cc, false);
+                changed |= bright_changed;
+                let (wall_changed, wall_rows) = sync_cc_wallpaper(&cc);
+                changed |= wall_changed;
+                let mut rows = media_rows || bright_rows || wall_rows;
+                if ticks % 40 == 0 {
+                    let (out_changed, out_rows) = refresh_cc_outputs(&cc);
+                    changed |= out_changed;
+                    rows |= out_rows;
+                }
+                if rows {
+                    cc_resize(&cc);
+                }
+                if changed {
+                    surface.pump();
+                }
+                return LRESULT(0);
+            }
+            surface.pump();
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let (x, y) = mouse_pos(lparam);
+            surface.pointer_moved(x, y);
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let (x, y) = mouse_pos(lparam);
+            surface.pointer_button(x, y, PointerEventButton::Left, true);
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = mouse_pos(lparam);
+            surface.pointer_button(x, y, PointerEventButton::Left, false);
+            LRESULT(0)
+        }
+        WM_RBUTTONDOWN => {
+            hide_cc();
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let notches = ((wparam.0 >> 16) as u16 as i16 as i32) / 120;
+            if notches != 0 {
+                if cc.layouts_open.get() {
+                    cc.ui.invoke_scroll_steps(notches);
+                    surface.pump();
+                    surface.paint_now();
+                } else if cc.outputs_open.get() {
+                    cc.ui.invoke_scroll_outputs(notches);
+                    surface.pump();
+                    surface.paint_now();
+                }
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
 

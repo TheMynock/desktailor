@@ -1668,6 +1668,7 @@ pub fn prev() {
 pub fn tick() {
     drain_imports();
     STATE.with(|s| s.borrow_mut().tick());
+    crate::smtc::sync();
 }
 
 #[cfg(test)]

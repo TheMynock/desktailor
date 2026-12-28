@@ -75,6 +75,8 @@ enum Cmd {
     Next,
     Prev,
     Stop,
+    /// Move to a position in the song, in 100 nanosecond units.
+    Seek(i64),
 }
 
 static SNAPSHOT: Mutex<Option<Snapshot>> = Mutex::new(None);
@@ -114,6 +116,13 @@ pub fn prev() {
 
 pub fn stop() {
     send(Cmd::Stop);
+}
+
+/// Move to `seconds` in the song. The session ignores it when the app does
+/// not offer a position.
+pub fn seek(seconds: f64) {
+    let ticks = (seconds.max(0.0) * 10_000_000.0).round() as i64;
+    send(Cmd::Seek(ticks));
 }
 
 fn send(cmd: Cmd) {
@@ -453,6 +462,7 @@ fn send_cmd(manager: &GlobalSystemMediaTransportControlsSessionManager, cmd: Cmd
         Cmd::Next => session.TrySkipNextAsync(),
         Cmd::Prev => session.TrySkipPreviousAsync(),
         Cmd::Stop => session.TryStopAsync(),
+        Cmd::Seek(ticks) => session.TryChangePlaybackPositionAsync(ticks),
     };
     if let Ok(op) = op {
         let _ = op.get();

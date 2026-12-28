@@ -633,6 +633,7 @@ component Slider inherits Rectangle {
         background: PopupTheme.faint;
 
         Rectangle {
+            x: 0px;
             width: parent.width * root.t;
             height: 100%;
             border-radius: 2px;
@@ -6185,7 +6186,7 @@ export component SettingsWindow inherits Window {
             }
             if SettingsState.module-kinds[SettingsState.page - 9] == "system" : SettingRow {
                 label: "Style";
-                help: "The gear opens the system panel: network, Bluetooth, power, the settings window and the bar's own shutdown.";
+                help: "Left click opens the command center: the Windows media session's song when one plays, Wi-Fi, Bluetooth, dark mode, the layout list, volume, brightness when a screen answers, the sound output picker, wallpaper slideshow controls while the slideshow can move, and the buttons for settings and power. Right click opens the system menu: network, Bluetooth, printer pages, power, the settings window and the bar's own shutdown.";
                 help-id: 4032;
                 Pick {
                     x: 150px;

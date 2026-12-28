@@ -16,6 +16,9 @@ export global WindowSizes {
     out property <length> system-row: 30px;
     out property <int> system-rows: 12;
     out property <length> system-pad: 6px;
+    // The command center's heights come from the rows it shows; see
+    // cc_layout in src/popup.rs. Only the width is fixed here.
+    out property <length> cc-w: 300px;
     out property <length> wx-w: 240px;
     out property <length> wx-top: 246px;
     out property <length> wx-row: 28px;

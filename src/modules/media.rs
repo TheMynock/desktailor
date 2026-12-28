@@ -81,8 +81,7 @@ pub fn menu_next() {
 
 /// Which player the keyboard media keys control: the one that plays, or the
 /// one that holds a song while both are paused. The bar's own player wins a
-/// tie when a bar shows it, since it has no Windows media card of its own.
-/// None when neither has anything to control.
+/// tie when a bar shows it. None when neither has anything to control.
 fn hotkey_target() -> Option<MediaSource> {
     let local = player::view();
     let local_on = player::in_use();
@@ -716,7 +715,7 @@ impl CoverLoader {
 }
 
 /// The cover of a Windows media session song, decoded on a worker thread.
-struct RemoteCover {
+pub(crate) struct RemoteCover {
     px: u32,
     /// The song the picture belongs to; empty when there is no song.
     key: String,
@@ -725,7 +724,7 @@ struct RemoteCover {
 }
 
 impl RemoteCover {
-    fn new(px: u32) -> Self {
+    pub(crate) fn new(px: u32) -> Self {
         RemoteCover {
             px,
             key: String::new(),
@@ -735,7 +734,7 @@ impl RemoteCover {
     }
 
     /// Follow the picture of the song `key`. Returns true when it changed.
-    fn update(&mut self, key: &str, bytes: Option<&[u8]>, has_track: bool) -> bool {
+    pub(crate) fn update(&mut self, key: &str, bytes: Option<&[u8]>, has_track: bool) -> bool {
         let mut changed = false;
         if let Some((job_key, rx)) = self.job.take() {
             match rx.try_recv() {
@@ -777,7 +776,7 @@ impl RemoteCover {
         changed
     }
 
-    fn image(&self) -> Option<Image> {
+    pub(crate) fn image(&self) -> Option<Image> {
         self.image.clone()
     }
 }

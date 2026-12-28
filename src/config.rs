@@ -514,7 +514,7 @@ pub struct CellCfg {
     pub background: String,
 }
 
-/// The gear button that opens the system panel.
+/// The gear button that opens the command center and the system menu.
 #[derive(Deserialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct SystemCfg {

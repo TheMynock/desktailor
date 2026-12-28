@@ -545,6 +545,11 @@ fn wifi_connection() -> Option<(String, u32)> {
     }
 }
 
+/// The name of the Wi-Fi network in use, when there is one.
+pub fn wifi_name() -> Option<String> {
+    wifi_connection().map(|(name, _)| name)
+}
+
 /// The name of the wired connection in use, when there is one.
 fn wired_connection() -> Option<String> {
     unsafe {
