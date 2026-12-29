@@ -40,10 +40,11 @@ const SUPPORT_DIR: &str = "support";
 /// place.
 const LEGACY_HOOK_DLL_NAME: &str = "officiumsera_hook.dll";
 
-/// Copies of the 32-bit files packed into the bar program. They are written
-/// beside the program only when missing, for example after a self-update from
-/// a version whose updater copied only the program and the old hook DLL.
-/// They can be removed after the transition release.
+/// Copies of the hook files packed into the bar program. They are written
+/// beside the program only when missing, for example after an update from a
+/// version whose updater copied only some files, or when antivirus software
+/// removes the hook DLL.
+const HOOK_DLL_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/desktailor_hook.dll"));
 const HOOK32_DLL_BYTES: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/desktailor_hook32.dll"));
 const HELPER32_EXE_BYTES: &[u8] =
@@ -318,19 +319,22 @@ fn put_if_missing(path: &Path, bytes: &[u8]) {
 
 /// Make sure the three hook files sit beside the bar program. An in-place
 /// update from v0.15 leaves the old hook DLL name and does not know the two
-/// 32-bit files, so move the old DLL to the new name and restore the 32-bit
-/// files that are packed into the program. A fresh unpack of the release zip
-/// has the helper in the support folder; move it beside the program.
+/// 32-bit files, so move the old DLL to the new name and restore any missing
+/// hook file from the copy packed into the program. A fresh unpack of the
+/// release zip has the helper in the support folder; move it beside the
+/// program.
 fn ensure_hook_files(exe: &Path) {
     let dll = exe.with_file_name(HOOK_DLL_NAME);
     let old = exe.with_file_name(LEGACY_HOOK_DLL_NAME);
-    if !dll.is_file()
-        && old.is_file()
-        && std::fs::rename(&old, &dll).is_err()
-        && std::fs::copy(&old, &dll).is_ok()
-    {
-        let _ = std::fs::remove_file(&old);
+    if old.is_file() {
+        if !dll.is_file() && std::fs::rename(&old, &dll).is_err() {
+            let _ = std::fs::copy(&old, &dll);
+        }
+        if dll.is_file() {
+            let _ = std::fs::remove_file(&old);
+        }
     }
+    put_if_missing(&dll, HOOK_DLL_BYTES);
     if dll.is_file() && old.is_file() {
         let _ = std::fs::remove_file(&old);
     }
@@ -977,6 +981,29 @@ mod tests {
         assert_eq!(
             std::fs::read(dir.join("desktailor_hook32.dll")).unwrap(),
             b"kept"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_hook_files_are_restored_from_the_program() {
+        let dir = std::env::temp_dir().join(format!("desktailor-restore-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("desktailor.exe");
+        std::fs::write(&exe, b"bar").unwrap();
+        ensure_hook_files(&exe);
+        assert_eq!(
+            std::fs::read(dir.join(HOOK_DLL_NAME)).unwrap(),
+            HOOK_DLL_BYTES
+        );
+        assert_eq!(
+            std::fs::read(dir.join(HOOK32_DLL_NAME)).unwrap(),
+            HOOK32_DLL_BYTES
+        );
+        assert_eq!(
+            std::fs::read(dir.join(HELPER32_EXE_NAME)).unwrap(),
+            HELPER32_EXE_BYTES
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

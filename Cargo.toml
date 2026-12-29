@@ -1,6 +1,6 @@
 [package]
 name = "desktailor"
-version = "0.16.0"
+version = "0.16.1"
 edition = "2021"
 build = "build.rs"
 
@@ -8,7 +8,7 @@ build = "build.rs"
 # code the bar shares with it. Built as desktailor_hook.dll beside the exe.
 [lib]
 name = "desktailor_hook"
-crate-type = ["cdylib", "rlib"]
+crate-type = ["rlib"]
 path = "src/hooklib.rs"
 
 [dependencies]

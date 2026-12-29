@@ -6,7 +6,7 @@ fn main() {
     // the Slint compiler is just a crate that Cargo builds for you.
     slint_build::compile("ui/panel.slint").expect("failed to compile ui/panel.slint");
     build_window_sizes();
-    build_hook32();
+    build_hooks();
     build_icon();
 }
 
@@ -52,18 +52,60 @@ fn build_window_sizes() {
     std::fs::write(out_dir.join("window_sizes.rs"), out).expect("could not write window_sizes.rs");
 }
 
-/// Builds the 32-bit hook DLL and its helper beside the bar program, so
-/// 32-bit programs (such as FreeOffice) can be skinned too. The bar loads
-/// them from its own folder, the same as the 64-bit hook DLL. A copy also
-/// goes in OUT_DIR so the program can restore the files after an update from
-/// a version that only copied the old hook DLL.
-fn build_hook32() {
+/// Builds the 64-bit hook DLL beside the bar program, and the 32-bit hook DLL
+/// and its helper for 32-bit programs (such as FreeOffice). The bar loads them
+/// from its own folder. A copy of each file also goes in OUT_DIR, so the
+/// program can restore any missing hook file from itself.
+fn build_hooks() {
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
     let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
-    let manifest = root.join("hook32").join("Cargo.toml");
+    // OUT_DIR sits under <target>/<profile>/build/; the profile folder holds
+    // desktailor.exe and the hook files.
+    let beside = out
+        .ancestors()
+        .find(|path| path.file_name().and_then(|name| name.to_str()) == Some("build"))
+        .and_then(|build| build.parent())
+        .expect("OUT_DIR has no profile folder")
+        .to_path_buf();
+    let target = std::env::var("TARGET").expect("TARGET");
+    build_hook_package(
+        &root,
+        &out,
+        &beside,
+        "hook64",
+        &target,
+        "desktailor-hook64-target",
+        &[("desktailor_hook.dll", "desktailor_hook.dll")],
+    );
+    build_hook_package(
+        &root,
+        &out,
+        &beside,
+        "hook32",
+        "i686-pc-windows-msvc",
+        "desktailor-hook32-target",
+        &[
+            ("desktailor_hook.dll", "desktailor_hook32.dll"),
+            ("desktailor_titlebar32.exe", "desktailor_titlebar32.exe"),
+        ],
+    );
+}
+
+/// Compiles one hook package and copies its files into OUT_DIR (for
+/// include_bytes!) and beside the bar program (for loading in place).
+fn build_hook_package(
+    root: &std::path::Path,
+    out: &std::path::Path,
+    beside: &std::path::Path,
+    package: &str,
+    target: &str,
+    target_dir_name: &str,
+    files: &[(&str, &str)],
+) {
+    let manifest = root.join(package).join("Cargo.toml");
     // Keep the build path short: Windows still has a 260-character path limit
     // in the linker, and nested target folders can get long.
-    let target_dir = std::env::temp_dir().join("desktailor-hook32-target");
+    let target_dir = std::env::temp_dir().join(target_dir_name);
     let release = std::env::var("PROFILE").as_deref() == Ok("release");
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let mut cmd = Command::new(cargo);
@@ -71,7 +113,7 @@ fn build_hook32() {
         .arg("--manifest-path")
         .arg(&manifest)
         .arg("--target")
-        .arg("i686-pc-windows-msvc")
+        .arg(target)
         .arg("--target-dir")
         .arg(&target_dir);
     if release {
@@ -79,26 +121,18 @@ fn build_hook32() {
     }
     let status = cmd
         .status()
-        .expect("could not start cargo for the 32-bit hook");
+        .unwrap_or_else(|e| panic!("could not start cargo for {package}: {e}"));
     if !status.success() {
-        panic!(
-            "could not build hook32 for i686-pc-windows-msvc; install the target with: rustup target add i686-pc-windows-msvc"
-        );
+        if package == "hook32" {
+            panic!(
+                "could not build hook32 for i686-pc-windows-msvc; install the target with: rustup target add i686-pc-windows-msvc"
+            );
+        }
+        panic!("could not build {package} for {target}");
     }
     let profile = if release { "release" } else { "debug" };
-    let built = target_dir.join("i686-pc-windows-msvc").join(profile);
-    // OUT_DIR sits under <target>/<profile>/build/; the profile folder holds
-    // desktailor.exe and the 64-bit hook DLL.
-    let beside = out
-        .ancestors()
-        .find(|path| path.file_name().and_then(|name| name.to_str()) == Some("build"))
-        .and_then(|build| build.parent())
-        .expect("OUT_DIR has no profile folder")
-        .to_path_buf();
-    for (from, to) in [
-        ("desktailor_hook.dll", "desktailor_hook32.dll"),
-        ("desktailor_titlebar32.exe", "desktailor_titlebar32.exe"),
-    ] {
+    let built = target_dir.join(target).join(profile);
+    for (from, to) in files {
         let src = built.join(from);
         for dst in [out.join(to), beside.join(to)] {
             std::fs::copy(&src, &dst).unwrap_or_else(|e| {
@@ -106,13 +140,18 @@ fn build_hook32() {
             });
         }
     }
-    for path in [
+    let mut watched = vec![
         manifest,
-        root.join("hook32/lib.rs"),
-        root.join("hook32/main.rs"),
+        root.join(package).join("Cargo.toml"),
+        root.join(package).join("Cargo.lock"),
+        root.join(package).join("lib.rs"),
         root.join("src/hook"),
         root.join("src/hooklib.rs"),
-    ] {
+    ];
+    if package == "hook32" {
+        watched.push(root.join("hook32/main.rs"));
+    }
+    for path in watched {
         println!("cargo:rerun-if-changed={}", path.display());
     }
 }

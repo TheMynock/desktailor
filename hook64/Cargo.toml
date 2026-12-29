@@ -1,0 +1,30 @@
+[package]
+name = "desktailor_hook64"
+version = "0.5.8"
+edition = "2021"
+
+# 64-bit copy of the title bar hook DLL. The main build compiles this package
+# and copies desktailor_hook.dll beside the bar program and into OUT_DIR, so
+# the bar can restore the DLL if it is missing. It uses the same source files
+# as the main hook library (see lib.rs).
+
+[lib]
+name = "desktailor_hook"
+crate-type = ["cdylib"]
+path = "lib.rs"
+
+[dependencies.windows]
+version = "0.58"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_Security",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+]
