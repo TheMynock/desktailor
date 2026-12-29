@@ -1,4 +1,4 @@
-//! Window title bar skins. The bar loads the hook DLL (officiumsera_hook.dll,
+//! Window title bar skins. The bar loads the hook DLL (desktailor_hook.dll,
 //! beside the exe) into the programs that own other windows, and tells it to
 //! repaint their title bar and borders.
 //!
@@ -15,10 +15,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread::JoinHandle;
-use std::time::UNIX_EPOCH;
 
-use officiumsera_hook::skin::Skin;
-use officiumsera_hook::{metrics, proto, shared, skins};
+use desktailor_hook::skin::Skin;
+use desktailor_hook::{metrics, proto, shared, skins};
 use windows::core::{s, w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
@@ -31,10 +30,24 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-/// The 32-bit hook DLL and its helper, built by build.rs for 32-bit programs.
-const HOOK32_DLL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/officiumsera_hook32.dll"));
-const HELPER32_EXE: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/officiumsera_titlebar32.exe"));
+const HOOK_DLL_NAME: &str = "desktailor_hook.dll";
+const HOOK32_DLL_NAME: &str = "desktailor_hook32.dll";
+const HELPER32_EXE_NAME: &str = "desktailor_titlebar32.exe";
+/// The helper sits in this folder in the release zip, so the v0.15 updater
+/// cannot take it for the bar program.
+const SUPPORT_DIR: &str = "support";
+/// The old hook DLL name from v0.15 and earlier, used only for an update in
+/// place.
+const LEGACY_HOOK_DLL_NAME: &str = "officiumsera_hook.dll";
+
+/// Copies of the 32-bit files packed into the bar program. They are written
+/// beside the program only when missing, for example after a self-update from
+/// a version whose updater copied only the program and the old hook DLL.
+/// They can be removed after the transition release.
+const HOOK32_DLL_BYTES: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/desktailor_hook32.dll"));
+const HELPER32_EXE_BYTES: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/desktailor_titlebar32.exe"));
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Programs that the skin always leaves alone: the shell and its pieces, and
@@ -289,51 +302,50 @@ fn stop(join: bool) {
     }
 }
 
-/// Copy the DLL to a private file named by its modified time, so a running
-/// copy pinned in another program never locks the build output.
-fn stage_dll(src: &Path) -> Option<PathBuf> {
-    let dir = std::env::temp_dir().join("officiumsera-hook");
-    std::fs::create_dir_all(&dir).ok()?;
-    let stamp = std::fs::metadata(src)
-        .and_then(|m| m.modified())
-        .ok()?
-        .duration_since(UNIX_EPOCH)
-        .ok()?
-        .as_nanos();
-    let copy = dir.join(format!("officiumsera_hook_{stamp}.dll"));
-    if !copy.exists() {
-        std::fs::copy(src, &copy).ok()?;
+/// Put a file beside the program if it is missing. A partial write goes to a
+/// temporary name first, so another run never loads half a file.
+fn put_if_missing(path: &Path, bytes: &[u8]) {
+    if path.is_file() {
+        return;
     }
-    if let Ok(rd) = std::fs::read_dir(&dir) {
-        for entry in rd.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if entry.path() != copy && name.starts_with("officiumsera_hook_") {
-                let _ = std::fs::remove_file(entry.path());
+    let tmp = path.with_extension("new");
+    let result = std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, path));
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&tmp);
+        crate::warn!("title bar skins: could not write {}: {e}", path.display());
+    }
+}
+
+/// Make sure the three hook files sit beside the bar program. An in-place
+/// update from v0.15 leaves the old hook DLL name and does not know the two
+/// 32-bit files, so move the old DLL to the new name and restore the 32-bit
+/// files that are packed into the program. A fresh unpack of the release zip
+/// has the helper in the support folder; move it beside the program.
+fn ensure_hook_files(exe: &Path) {
+    let dll = exe.with_file_name(HOOK_DLL_NAME);
+    let old = exe.with_file_name(LEGACY_HOOK_DLL_NAME);
+    if !dll.is_file()
+        && old.is_file()
+        && std::fs::rename(&old, &dll).is_err()
+        && std::fs::copy(&old, &dll).is_ok()
+    {
+        let _ = std::fs::remove_file(&old);
+    }
+    if dll.is_file() && old.is_file() {
+        let _ = std::fs::remove_file(&old);
+    }
+    let helper = exe.with_file_name(HELPER32_EXE_NAME);
+    if !helper.is_file() {
+        let support = exe.with_file_name(SUPPORT_DIR).join(HELPER32_EXE_NAME);
+        if support.is_file() {
+            if std::fs::rename(&support, &helper).is_err() {
+                let _ = std::fs::copy(&support, &helper);
             }
+            let _ = std::fs::remove_file(&support);
         }
     }
-    Some(copy)
-}
-
-fn fnv(bytes: &[u8]) -> u64 {
-    let mut h = 0xcbf29ce484222325u64;
-    for &b in bytes {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x100000001b3);
-    }
-    h
-}
-
-/// Write bytes that are packed into the bar program to a file in the temp
-/// folder, named by their content, so a running copy is never overwritten.
-fn stage_bytes(name: &str, ext: &str, bytes: &[u8]) -> Option<PathBuf> {
-    let dir = std::env::temp_dir().join("officiumsera-hook");
-    std::fs::create_dir_all(&dir).ok()?;
-    let path = dir.join(format!("{name}_{:016x}.{ext}", fnv(bytes)));
-    if !path.exists() {
-        std::fs::write(&path, bytes).ok()?;
-    }
-    Some(path)
+    put_if_missing(&exe.with_file_name(HOOK32_DLL_NAME), HOOK32_DLL_BYTES);
+    put_if_missing(&helper, HELPER32_EXE_BYTES);
 }
 
 unsafe fn is_wow64(pid: u32) -> bool {
@@ -386,8 +398,8 @@ struct Host {
     hooks: HashMap<u32, (HHOOK, u32)>,
     /// 32-bit threads: a small 32-bit helper process holds the hook for them.
     helpers: HashMap<u32, (u32, Child)>,
-    dll32: Option<PathBuf>,
-    helper32: Option<PathBuf>,
+    dll32: PathBuf,
+    helper32: PathBuf,
     failed: HashSet<(u32, u32)>,
     attached: HashMap<isize, Attached>,
     /// Windows that did not take a refresh message yet: the window and the
@@ -408,24 +420,22 @@ thread_local! {
 
 impl Host {
     unsafe fn spawn_helper(&mut self, tid: u32, pid: u32) -> Option<Child> {
-        let dll = match &self.dll32 {
-            Some(p) => p.clone(),
-            None => {
-                let p = stage_bytes("officiumsera_hook32", "dll", HOOK32_DLL)?;
-                self.dll32 = Some(p.clone());
-                p
-            }
-        };
-        let exe = match &self.helper32 {
-            Some(p) => p.clone(),
-            None => {
-                let p = stage_bytes("officiumsera_titlebar32", "exe", HELPER32_EXE)?;
-                self.helper32 = Some(p.clone());
-                p
-            }
-        };
-        let mut cmd = Command::new(&exe);
-        cmd.arg(&dll)
+        if !self.dll32.is_file() {
+            crate::warn!(
+                "title bar skins: the 32-bit hook DLL is missing: {}",
+                self.dll32.display()
+            );
+            return None;
+        }
+        if !self.helper32.is_file() {
+            crate::warn!(
+                "title bar skins: the 32-bit helper is missing: {}",
+                self.helper32.display()
+            );
+            return None;
+        }
+        let mut cmd = Command::new(&self.helper32);
+        cmd.arg(&self.dll32)
             .arg(tid.to_string())
             .arg(GetCurrentProcessId().to_string())
             .arg(pid.to_string())
@@ -858,14 +868,15 @@ unsafe fn has_anticheat_module(pid: u32) -> bool {
 
 unsafe fn run_worker() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let src = exe.with_file_name("officiumsera_hook.dll");
+    ensure_hook_files(&exe);
+    let src = exe.with_file_name(HOOK_DLL_NAME);
     if !src.is_file() {
         return Err(format!(
             "{} is missing; the title bar skin cannot run",
             src.display()
         ));
     }
-    let dll = stage_dll(&src).unwrap_or(src);
+    let dll = src;
     let wide: Vec<u16> = dll
         .to_string_lossy()
         .encode_utf16()
@@ -901,8 +912,8 @@ unsafe fn run_worker() -> Result<(), String> {
         hook,
         hooks: HashMap::new(),
         helpers: HashMap::new(),
-        dll32: None,
-        helper32: None,
+        dll32: exe.with_file_name(HOOK32_DLL_NAME),
+        helper32: exe.with_file_name(HELPER32_EXE_NAME),
         failed: HashSet::new(),
         attached: HashMap::new(),
         refresh_pending: Vec::new(),
@@ -932,4 +943,58 @@ unsafe fn run_worker() -> Result<(), String> {
     with_host(|h| h.shutdown());
     HOST.with(|h| *h.borrow_mut() = None);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_update_from_v15_gets_the_new_hook_files() {
+        let dir = std::env::temp_dir().join(format!("desktailor-hook-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("desktailor.exe");
+        let old = dir.join("officiumsera_hook.dll");
+        std::fs::write(&old, b"old hook").unwrap();
+        ensure_hook_files(&exe);
+        assert_eq!(
+            std::fs::read(dir.join("desktailor_hook.dll")).unwrap(),
+            b"old hook"
+        );
+        assert!(!old.exists());
+        assert_eq!(
+            std::fs::read(dir.join("desktailor_hook32.dll")).unwrap(),
+            HOOK32_DLL_BYTES
+        );
+        assert_eq!(
+            std::fs::read(dir.join("desktailor_titlebar32.exe")).unwrap(),
+            HELPER32_EXE_BYTES
+        );
+        // A second run must keep the files that are already there.
+        std::fs::write(dir.join("desktailor_hook32.dll"), b"kept").unwrap();
+        ensure_hook_files(&exe);
+        assert_eq!(
+            std::fs::read(dir.join("desktailor_hook32.dll")).unwrap(),
+            b"kept"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_support_helper_moves_beside_the_program() {
+        let dir =
+            std::env::temp_dir().join(format!("desktailor-support-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let support = dir.join(SUPPORT_DIR);
+        std::fs::create_dir_all(&support).unwrap();
+        std::fs::write(support.join(HELPER32_EXE_NAME), b"shipped helper").unwrap();
+        ensure_hook_files(&dir.join("desktailor.exe"));
+        assert_eq!(
+            std::fs::read(dir.join(HELPER32_EXE_NAME)).unwrap(),
+            b"shipped helper"
+        );
+        assert!(!support.join(HELPER32_EXE_NAME).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

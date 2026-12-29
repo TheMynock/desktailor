@@ -52,16 +52,18 @@ fn build_window_sizes() {
     std::fs::write(out_dir.join("window_sizes.rs"), out).expect("could not write window_sizes.rs");
 }
 
-/// Builds the 32-bit hook DLL and its helper beside the build output, so
-/// 32-bit programs (such as FreeOffice) can be skinned too. The files are
-/// copied into OUT_DIR and packed into the bar program.
+/// Builds the 32-bit hook DLL and its helper beside the bar program, so
+/// 32-bit programs (such as FreeOffice) can be skinned too. The bar loads
+/// them from its own folder, the same as the 64-bit hook DLL. A copy also
+/// goes in OUT_DIR so the program can restore the files after an update from
+/// a version that only copied the old hook DLL.
 fn build_hook32() {
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
     let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let manifest = root.join("hook32").join("Cargo.toml");
     // Keep the build path short: Windows still has a 260-character path limit
     // in the linker, and nested target folders can get long.
-    let target_dir = std::env::temp_dir().join("officiumsera-hook32-target");
+    let target_dir = std::env::temp_dir().join("desktailor-hook32-target");
     let release = std::env::var("PROFILE").as_deref() == Ok("release");
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let mut cmd = Command::new(cargo);
@@ -85,15 +87,24 @@ fn build_hook32() {
     }
     let profile = if release { "release" } else { "debug" };
     let built = target_dir.join("i686-pc-windows-msvc").join(profile);
+    // OUT_DIR sits under <target>/<profile>/build/; the profile folder holds
+    // desktailor.exe and the 64-bit hook DLL.
+    let beside = out
+        .ancestors()
+        .find(|path| path.file_name().and_then(|name| name.to_str()) == Some("build"))
+        .and_then(|build| build.parent())
+        .expect("OUT_DIR has no profile folder")
+        .to_path_buf();
     for (from, to) in [
-        ("officiumsera_hook.dll", "officiumsera_hook32.dll"),
-        ("officiumsera_titlebar32.exe", "officiumsera_titlebar32.exe"),
+        ("desktailor_hook.dll", "desktailor_hook32.dll"),
+        ("desktailor_titlebar32.exe", "desktailor_titlebar32.exe"),
     ] {
         let src = built.join(from);
-        let dst = out.join(to);
-        std::fs::copy(&src, &dst).unwrap_or_else(|e| {
-            panic!("could not copy {} to {}: {e}", src.display(), dst.display())
-        });
+        for dst in [out.join(to), beside.join(to)] {
+            std::fs::copy(&src, &dst).unwrap_or_else(|e| {
+                panic!("could not copy {} to {}: {e}", src.display(), dst.display())
+            });
+        }
     }
     for path in [
         manifest,

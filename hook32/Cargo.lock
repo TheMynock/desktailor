@@ -3,7 +3,7 @@
 version = 4
 
 [[package]]
-name = "officiumsera_hook32"
+name = "desktailor_hook32"
 version = "0.5.8"
 dependencies = [
  "windows",

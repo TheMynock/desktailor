@@ -27,8 +27,13 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force package | Out-Null
           Copy-Item target/release/desktailor.exe package/
-          Copy-Item target/release/officiumsera_hook.dll package/
-          Compress-Archive -Path package/desktailor.exe, package/officiumsera_hook.dll -DestinationPath "desktailor-${{ github.ref_name }}-windows-x64.zip"
+          Copy-Item target/release/desktailor_hook.dll package/
+          Copy-Item target/release/desktailor_hook32.dll package/
+          # Keep the helper in a folder: the v0.15 updater takes the first .exe
+          # in the zip root as the bar program.
+          New-Item -ItemType Directory -Force package/support | Out-Null
+          Copy-Item target/release/desktailor_titlebar32.exe package/support/
+          Compress-Archive -Path package/desktailor.exe, package/desktailor_hook.dll, package/desktailor_hook32.dll, package/support -DestinationPath "desktailor-${{ github.ref_name }}-windows-x64.zip"
 
       - name: Make the SHA-256 checksum
         shell: pwsh

@@ -1,6 +1,6 @@
 //! The window title bar hook DLL and the code the host shares with it.
 //!
-//! The DLL (`officiumsera_hook.dll`) is loaded into other programs by the bar
+//! The DLL (`desktailor_hook.dll`) is loaded into other programs by the bar
 //! (see src/titlebar.rs). The host reads the same settings and messages from
 //! the `rlib` half of this crate, so both sides always agree on them.
 

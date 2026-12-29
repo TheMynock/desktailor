@@ -159,7 +159,7 @@ pair = "Default"
 windows_mode = "follow"
 
 # Window title bar skins. When enabled, the bar redraws the title bar and the
-# borders of other windows in an old style. The hook DLL officiumsera_hook.dll
+# borders of other windows in an old style. The hook DLL desktailor_hook.dll
 # belongs beside the bar program. The on/off switch and the skin are saved with
 # each layout. Programs named in `blacklist` (their .exe names, for example
 # "game.exe") keep their own frames; that list is shared and applies on every

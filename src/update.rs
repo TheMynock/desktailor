@@ -242,11 +242,19 @@ pub fn check_now() -> String {
     }
 }
 
+/// The other files in the release zip that sit beside the bar program.
+const HOOK_FILES: [&str; 3] = [
+    "desktailor_hook.dll",
+    "desktailor_hook32.dll",
+    "desktailor_titlebar32.exe",
+];
+
 /// The downloaded files of an update, ready to copy in place at restart.
 #[derive(Clone)]
 struct Prepared {
     exe: PathBuf,
-    dll: Option<PathBuf>,
+    /// Hook files that the release holds beside the program.
+    extra: Vec<PathBuf>,
     version: String,
 }
 
@@ -332,13 +340,17 @@ fn prepare() -> Result<(), String> {
     } else {
         file
     };
-    // A release zip also holds the hook DLL. Replace it beside the program
-    // when it is part of this update, so hook changes arrive with the update.
-    let new_dll = new_exe.with_file_name("officiumsera_hook.dll");
-    let new_dll = new_dll.is_file().then_some(new_dll);
+    // A release zip also holds the hook files. Replace them beside the
+    // program when they are part of this update, so hook changes arrive with
+    // the update. The 32-bit helper sits in a support folder in the zip.
+    let search = new_exe.parent().unwrap_or(&dir);
+    let extra = HOOK_FILES
+        .iter()
+        .filter_map(|name| find_named(search, name))
+        .collect();
     *PREPARED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Prepared {
         exe: new_exe,
-        dll: new_dll,
+        extra,
         version: release.version,
     });
     Ok(())
@@ -421,23 +433,36 @@ fn apply() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let script = dir.join("apply-update.cmd");
     let pid = std::process::id();
-    let dll_sets = match &prepared.dll {
-        Some(dll) => {
-            let dst = exe.with_file_name("officiumsera_hook.dll");
-            format!(
-                "set \"DLLSRC={src}\"\r\nset \"DLLDST={dst}\"\r\n",
-                src = dll.display(),
-                dst = dst.display()
-            )
-        }
-        None => String::new(),
-    };
+    let mut hook_sets = String::new();
+    let mut hook_calls = String::new();
+    let mut hook_restore = String::new();
+    for (i, name) in HOOK_FILES.iter().enumerate() {
+        let Some(src) = prepared
+            .extra
+            .iter()
+            .find(|path| path.file_name().and_then(|n| n.to_str()) == Some(*name))
+        else {
+            continue;
+        };
+        let dst = exe.with_file_name(name);
+        hook_sets.push_str(&format!(
+            "set \"HOOKSRC{i}={src}\"\r\nset \"HOOKDST{i}={dst}\"\r\n",
+            src = src.display(),
+            dst = dst.display()
+        ));
+        hook_calls.push_str(&format!(
+            "call :copyhook \"%HOOKSRC{i}%\" \"%HOOKDST{i}%\"\r\n"
+        ));
+        hook_restore.push_str(&format!(
+            "if defined HOOKDST{i} if exist \"%HOOKDST{i}%.bak\" copy /Y \"%HOOKDST{i}%.bak\" \"%HOOKDST{i}%\" >nul 2>nul\r\n"
+        ));
+    }
     let text = format!(
         "@echo off\r\n\
          setlocal\r\n\
          set \"SRC={src}\"\r\n\
          set \"DST={dst}\"\r\n\
-         {dll_sets}\
+         {hook_sets}\
          for /L %%i in (1,1,120) do (\r\n\
          \x20 tasklist /FI \"PID eq {pid}\" 2>nul | find \"{pid}\" >nul\r\n\
          \x20 if errorlevel 1 goto copy\r\n\
@@ -450,17 +475,37 @@ fn apply() -> Result<(), String> {
          for %%A in (\"%SRC%\") do set \"SRCSIZE=%%~zA\"\r\n\
          for %%A in (\"%DST%\") do set \"DSTSIZE=%%~zA\"\r\n\
          if not \"%SRCSIZE%\"==\"%DSTSIZE%\" goto rollback\r\n\
-         if defined DLLSRC copy /Y \"%DLLSRC%\" \"%DLLDST%\" >nul\r\n\
+         {hook_calls}\
          start \"\" \"%DST%\"\r\n\
          goto done\r\n\
          :rollback\r\n\
          if exist \"%DST%.bak\" copy /Y \"%DST%.bak\" \"%DST%\" >nul\r\n\
+         {hook_restore}\
          start \"\" \"%DST%\"\r\n\
+         goto done\r\n\
+         :copyhook\r\n\
+         del \"%~2.bak\" >nul 2>nul\r\n\
+         copy /Y \"%~2\" \"%~2.bak\" >nul 2>nul\r\n\
+         set /a TRIES=0\r\n\
+         :trycopy\r\n\
+         set /a TRIES+=1\r\n\
+         copy /Y \"%~1\" \"%~2\" >nul 2>nul\r\n\
+         if not errorlevel 1 goto checkcopy\r\n\
+         if %TRIES% GEQ 10 goto rollback\r\n\
+         timeout /t 1 /nobreak >nul\r\n\
+         goto trycopy\r\n\
+         :checkcopy\r\n\
+         for %%A in (\"%~1\") do set \"SRCSIZE=%%~zA\"\r\n\
+         for %%A in (\"%~2\") do set \"DSTSIZE=%%~zA\"\r\n\
+         if not \"%SRCSIZE%\"==\"%DSTSIZE%\" goto rollback\r\n\
+         exit /b 0\r\n\
          :done\r\n\
          del \"%~f0\"\r\n",
         src = prepared.exe.display(),
         dst = exe.display(),
-        dll_sets = dll_sets,
+        hook_sets = hook_sets,
+        hook_calls = hook_calls,
+        hook_restore = hook_restore,
         pid = pid
     );
     std::fs::write(&script, text).map_err(|e| e.to_string())?;
@@ -484,8 +529,30 @@ pub fn install() -> Result<(), String> {
     apply()
 }
 
-/// The first .exe in a folder tree, for an unpacked release.
+/// A file with this name in a folder tree, for an unpacked release.
+fn find_named(dir: &Path, wanted: &str) -> Option<PathBuf> {
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(folder) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.file_name().and_then(|name| name.to_str()) == Some(wanted) {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+/// The bar program in an unpacked release. The zip also holds the 32-bit
+/// helper program in a support folder, so prefer desktailor.exe and leave
+/// the helper out.
 fn find_exe(dir: &Path) -> Option<PathBuf> {
+    let mut other = None;
     let mut dirs = vec![dir.to_path_buf()];
     while let Some(folder) = dirs.pop() {
         let Ok(entries) = std::fs::read_dir(&folder) else {
@@ -499,11 +566,20 @@ fn find_exe(dir: &Path) -> Option<PathBuf> {
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
             {
-                return Some(path);
+                let name = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .map(|name| name.to_ascii_lowercase());
+                if name.as_deref() == Some("desktailor.exe") {
+                    return Some(path);
+                }
+                if name.as_deref() != Some("desktailor_titlebar32.exe") && other.is_none() {
+                    other = Some(path);
+                }
             }
         }
     }
-    None
+    other
 }
 
 #[cfg(test)]
@@ -551,5 +627,23 @@ mod tests {
         assert_eq!(parse_checksum("no hash here"), None);
         assert!(sha_matches(&hash, &hash.to_ascii_uppercase()));
         assert!(!sha_matches(&hash, &"b".repeat(64)));
+    }
+
+    #[test]
+    fn the_unpacked_release_picks_the_bar_program_not_the_helper() {
+        let dir = std::env::temp_dir().join(format!("desktailor-exe-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("support")).unwrap();
+        let helper = dir.join("support").join("desktailor_titlebar32.exe");
+        std::fs::write(&helper, b"helper").unwrap();
+        std::fs::write(dir.join("desktailor.exe"), b"bar").unwrap();
+        std::fs::write(dir.join("desktailor_hook.dll"), b"hook").unwrap();
+        let found = find_exe(&dir).unwrap();
+        assert_eq!(found.file_name().unwrap(), "desktailor.exe");
+        assert_eq!(
+            find_named(&dir, "desktailor_titlebar32.exe").unwrap(),
+            helper
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

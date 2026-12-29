@@ -3011,7 +3011,7 @@ fn titlebar_items(words: &[String]) -> Vec<TitlebarItem> {
 /// The placed title bar parts of the preview, in preview coordinates. The
 /// preview is 426 logical pixels wide and its window body 100 pixels high.
 fn preview_parts(custom: &crate::config::TitleBarCustomCfg) -> Vec<PreviewPart> {
-    use officiumsera_hook::shared;
+    use desktailor_hook::shared;
     const PREVIEW_W: f32 = 426.0;
     const WIN_X: f32 = 16.0;
     const WIN_Y: f32 = 14.0;
@@ -13665,7 +13665,7 @@ mod tests {
 
     #[test]
     fn title_bar_layout_places_pin_and_rollup_buttons() {
-        use officiumsera_hook::shared;
+        use desktailor_hook::shared;
         let area = (0, 0, 400, 30);
         let (title, btns) = shared::layout_titlebar(
             shared::pack_zone(["min"]),

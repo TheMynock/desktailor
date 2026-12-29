@@ -1,13 +1,13 @@
 [package]
 name = "desktailor"
-version = "0.15.0"
+version = "0.16.0"
 edition = "2021"
 build = "build.rs"
 
 # The window title bar hook DLL (loaded into other programs by the bar) and the
-# code the bar shares with it. Built as officiumsera_hook.dll beside the exe.
+# code the bar shares with it. Built as desktailor_hook.dll beside the exe.
 [lib]
-name = "officiumsera_hook"
+name = "desktailor_hook"
 crate-type = ["cdylib", "rlib"]
 path = "src/hooklib.rs"
 

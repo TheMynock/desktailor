@@ -3,7 +3,7 @@
 //! for each 32-bit thread. It loads the 32-bit hook DLL, installs the hook on
 //! that thread, and stays alive until the host or the target program ends.
 //!
-//! Usage: officiumsera_titlebar32 <dll> <thread id> <host pid> <target pid>
+//! Usage: desktailor_titlebar32 <dll> <thread id> <host pid> <target pid>
 
 #![windows_subsystem = "windows"]
 

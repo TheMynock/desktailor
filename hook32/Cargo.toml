@@ -1,5 +1,5 @@
 [package]
-name = "officiumsera_hook32"
+name = "desktailor_hook32"
 version = "0.5.8"
 edition = "2021"
 
@@ -9,12 +9,12 @@ edition = "2021"
 # files as the 64-bit hook (see lib.rs).
 
 [lib]
-name = "officiumsera_hook"
+name = "desktailor_hook"
 crate-type = ["cdylib"]
 path = "lib.rs"
 
 [[bin]]
-name = "officiumsera_titlebar32"
+name = "desktailor_titlebar32"
 path = "main.rs"
 
 [dependencies.windows]
