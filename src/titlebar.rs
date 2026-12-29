@@ -28,6 +28,7 @@ use windows::Win32::System::Threading::{
     QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_INFORMATION,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
 };
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const HOOK_DLL_NAME: &str = "desktailor_hook.dll";
@@ -845,6 +846,25 @@ unsafe extern "system" fn on_timer(_: HWND, _: u32, _: usize, _: u32) {
     with_host(|h| h.tick(want));
 }
 
+/// A window that is shown gets our title bar at once instead of waiting for
+/// the next timer tick, so the standard title bar is not seen first.
+unsafe extern "system" fn on_window_event(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    hwnd: HWND,
+    id_object: i32,
+    id_child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    // Only windows themselves (OBJID_WINDOW == 0), not child controls.
+    if id_object == 0 && id_child == 0 && !hwnd.0.is_null() {
+        with_host(|h| {
+            h.consider(hwnd);
+        });
+    }
+}
+
 fn with_host(f: impl FnOnce(&mut Host)) {
     HOST.with(|h| {
         if let Ok(mut h) = h.try_borrow_mut() {
@@ -977,6 +997,17 @@ unsafe fn run_worker() -> Result<(), String> {
     let mut msg = MSG::default();
     let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
     TID.store(GetCurrentThreadId(), Ordering::SeqCst);
+    // New windows arrive at once through this hook. The timer stays as a
+    // fallback for windows that the hook misses.
+    let window_hook = SetWinEventHook(
+        EVENT_OBJECT_SHOW,
+        EVENT_OBJECT_SHOW,
+        HMODULE::default(),
+        Some(on_window_event),
+        0,
+        0,
+        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+    );
     SetTimer(HWND::default(), 1, 500, Some(on_timer));
     on_timer(HWND::default(), 0, 0, 0);
     while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -985,6 +1016,9 @@ unsafe fn run_worker() -> Result<(), String> {
     }
     TID.store(0, Ordering::SeqCst);
     let _ = KillTimer(HWND::default(), 1);
+    if !window_hook.0.is_null() {
+        let _ = UnhookWinEvent(window_hook);
+    }
     with_host(|h| h.shutdown());
     HOST.with(|h| *h.borrow_mut() = None);
     Ok(())
