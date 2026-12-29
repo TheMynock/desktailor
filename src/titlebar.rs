@@ -350,6 +350,47 @@ fn ensure_hook_files(exe: &Path) {
     }
     put_if_missing(&exe.with_file_name(HOOK32_DLL_NAME), HOOK32_DLL_BYTES);
     put_if_missing(&helper, HELPER32_EXE_BYTES);
+    remove_update_backups(exe);
+}
+
+/// True for a backup file of the bar program or a hook file, as the update
+/// helper names them: `<name>.bak` or `<name>.<number>.bak`.
+fn is_update_backup(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let bases = [
+        "desktailor.exe",
+        HOOK_DLL_NAME,
+        HOOK32_DLL_NAME,
+        HELPER32_EXE_NAME,
+    ];
+    bases.iter().any(|base| {
+        lower
+            .strip_prefix(base)
+            .and_then(|rest| rest.strip_suffix(".bak"))
+            .is_some_and(|middle| {
+                middle.is_empty()
+                    || (middle.starts_with('.') && middle[1..].chars().all(|c| c.is_ascii_digit()))
+            })
+    })
+}
+
+/// Remove the backup files of an update that have finished their job. A file
+/// can stay while a program still has the old hook DLL loaded; a later start
+/// tries again.
+fn remove_update_backups(exe: &Path) {
+    let Some(dir) = exe.parent() else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if let Some(name) = entry.file_name().to_str() {
+            if is_update_backup(name) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
 }
 
 unsafe fn is_wow64(pid: u32) -> bool {
@@ -1006,6 +1047,20 @@ mod tests {
             HELPER32_EXE_BYTES
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn update_backups_are_removed_but_other_files_stay() {
+        assert!(is_update_backup("desktailor.exe.bak"));
+        assert!(is_update_backup("desktailor_hook.dll.bak"));
+        assert!(is_update_backup("desktailor_hook.dll.4242.bak"));
+        assert!(is_update_backup("DESKTAILOR_HOOK32.DLL.7.BAK"));
+        assert!(is_update_backup("desktailor_titlebar32.exe.bak"));
+        assert!(!is_update_backup("desktailor_hook.dll.new"));
+        assert!(!is_update_backup("desktailor_hook.dll.bak2"));
+        assert!(!is_update_backup("desktailor_hook.dll.abc.bak"));
+        assert!(!is_update_backup("desktailor_hook.dll2.bak"));
+        assert!(!is_update_backup("notes.txt"));
     }
 
     #[test]

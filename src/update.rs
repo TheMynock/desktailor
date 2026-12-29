@@ -421,8 +421,8 @@ fn file_sha256(file: &Path) -> Result<String, String> {
 }
 
 /// Start the helper that copies the downloaded files in place after this
-/// program exits, then starts the new version. The old program file is kept
-/// as `.bak` and put back if the copy fails or its size is wrong.
+/// program exits, then starts the new version. The old files are kept as
+/// backups and put back if a copy fails or its size is wrong.
 fn apply() -> Result<(), String> {
     let prepared = PREPARED
         .lock()
@@ -432,82 +432,7 @@ fn apply() -> Result<(), String> {
     let dir = std::env::temp_dir().join("desktailor-update");
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let script = dir.join("apply-update.cmd");
-    let pid = std::process::id();
-    let mut hook_sets = String::new();
-    let mut hook_calls = String::new();
-    let mut hook_restore = String::new();
-    for (i, name) in HOOK_FILES.iter().enumerate() {
-        let Some(src) = prepared
-            .extra
-            .iter()
-            .find(|path| path.file_name().and_then(|n| n.to_str()) == Some(*name))
-        else {
-            continue;
-        };
-        let dst = exe.with_file_name(name);
-        hook_sets.push_str(&format!(
-            "set \"HOOKSRC{i}={src}\"\r\nset \"HOOKDST{i}={dst}\"\r\n",
-            src = src.display(),
-            dst = dst.display()
-        ));
-        hook_calls.push_str(&format!(
-            "call :copyhook \"%HOOKSRC{i}%\" \"%HOOKDST{i}%\"\r\n"
-        ));
-        hook_restore.push_str(&format!(
-            "if defined HOOKDST{i} if exist \"%HOOKDST{i}%.bak\" copy /Y \"%HOOKDST{i}%.bak\" \"%HOOKDST{i}%\" >nul 2>nul\r\n"
-        ));
-    }
-    let text = format!(
-        "@echo off\r\n\
-         setlocal\r\n\
-         set \"SRC={src}\"\r\n\
-         set \"DST={dst}\"\r\n\
-         {hook_sets}\
-         for /L %%i in (1,1,120) do (\r\n\
-         \x20 tasklist /FI \"PID eq {pid}\" 2>nul | find \"{pid}\" >nul\r\n\
-         \x20 if errorlevel 1 goto copy\r\n\
-         \x20 timeout /t 1 /nobreak >nul\r\n\
-         )\r\n\
-         :copy\r\n\
-         copy /Y \"%DST%\" \"%DST%.bak\" >nul 2>nul\r\n\
-         copy /Y \"%SRC%\" \"%DST%\" >nul\r\n\
-         if errorlevel 1 goto rollback\r\n\
-         for %%A in (\"%SRC%\") do set \"SRCSIZE=%%~zA\"\r\n\
-         for %%A in (\"%DST%\") do set \"DSTSIZE=%%~zA\"\r\n\
-         if not \"%SRCSIZE%\"==\"%DSTSIZE%\" goto rollback\r\n\
-         {hook_calls}\
-         start \"\" \"%DST%\"\r\n\
-         goto done\r\n\
-         :rollback\r\n\
-         if exist \"%DST%.bak\" copy /Y \"%DST%.bak\" \"%DST%\" >nul\r\n\
-         {hook_restore}\
-         start \"\" \"%DST%\"\r\n\
-         goto done\r\n\
-         :copyhook\r\n\
-         del \"%~2.bak\" >nul 2>nul\r\n\
-         copy /Y \"%~2\" \"%~2.bak\" >nul 2>nul\r\n\
-         set /a TRIES=0\r\n\
-         :trycopy\r\n\
-         set /a TRIES+=1\r\n\
-         copy /Y \"%~1\" \"%~2\" >nul 2>nul\r\n\
-         if not errorlevel 1 goto checkcopy\r\n\
-         if %TRIES% GEQ 10 goto rollback\r\n\
-         timeout /t 1 /nobreak >nul\r\n\
-         goto trycopy\r\n\
-         :checkcopy\r\n\
-         for %%A in (\"%~1\") do set \"SRCSIZE=%%~zA\"\r\n\
-         for %%A in (\"%~2\") do set \"DSTSIZE=%%~zA\"\r\n\
-         if not \"%SRCSIZE%\"==\"%DSTSIZE%\" goto rollback\r\n\
-         exit /b 0\r\n\
-         :done\r\n\
-         del \"%~f0\"\r\n",
-        src = prepared.exe.display(),
-        dst = exe.display(),
-        hook_sets = hook_sets,
-        hook_calls = hook_calls,
-        hook_restore = hook_restore,
-        pid = pid
-    );
+    let text = apply_script(&prepared, &exe, std::process::id());
     std::fs::write(&script, text).map_err(|e| e.to_string())?;
     use std::os::windows::process::CommandExt;
     Command::new("cmd.exe")
@@ -527,6 +452,99 @@ fn apply() -> Result<(), String> {
 pub fn install() -> Result<(), String> {
     prepare()?;
     apply()
+}
+
+/// The batch script that copies the downloaded files in place after the bar
+/// exits. The old hook DLL stays loaded in the programs it skins even after
+/// the bar closes, so the old file is renamed first (Windows allows this for
+/// a DLL in use) and the new file takes its name. The old files go to
+/// `<name>.<pid>.bak` and are put back if any copy fails.
+fn apply_script(prepared: &Prepared, exe: &Path, pid: u32) -> String {
+    let mut hook_sets = String::new();
+    let mut hook_calls = String::new();
+    let mut hook_restore = String::new();
+    let mut hook_cleanup = String::new();
+    for (i, name) in HOOK_FILES.iter().enumerate() {
+        let Some(src) = prepared
+            .extra
+            .iter()
+            .find(|path| path.file_name().and_then(|n| n.to_str()) == Some(*name))
+        else {
+            continue;
+        };
+        let dst = exe.with_file_name(name);
+        hook_sets.push_str(&format!(
+            "set \"HOOKSRC{i}={src}\"\r\nset \"HOOKDST{i}={dst}\"\r\n",
+            src = src.display(),
+            dst = dst.display()
+        ));
+        hook_calls.push_str(&format!(
+            "call :swap \"%HOOKSRC{i}%\" \"%HOOKDST{i}%\"\r\nif errorlevel 1 goto rollback\r\n"
+        ));
+        hook_restore.push_str(&format!("call :restore \"%HOOKDST{i}%\"\r\n"));
+        hook_cleanup.push_str(&format!(
+            "del /f /q \"%HOOKDST{i}%.{pid}.bak\" >nul 2>nul\r\n"
+        ));
+    }
+    format!(
+        "@echo off\r\n\
+         setlocal\r\n\
+         set \"SRC={src}\"\r\n\
+         set \"DST={dst}\"\r\n\
+         {hook_sets}\n         for /L %%i in (1,1,120) do (\r\n\
+         \x20 tasklist /FI \"PID eq {pid}\" 2>nul | find \"{pid}\" >nul\r\n\
+         \x20 if errorlevel 1 goto copy\r\n\
+         \x20 timeout /t 1 /nobreak >nul\r\n\
+         )\r\n\
+         :copy\r\n\
+         call :swap \"%SRC%\" \"%DST%\"\r\n\
+         if errorlevel 1 goto rollback\r\n\
+         {hook_calls}\n         start \"\" \"%DST%\"\r\n\
+         del /f /q \"%DST%.{pid}.bak\" >nul 2>nul\r\n\
+         {hook_cleanup}\n         goto done\r\n\
+         :rollback\r\n\
+         call :restore \"%DST%\"\r\n\
+         {hook_restore}\n         start \"\" \"%DST%\"\r\n\
+         goto done\r\n\
+         :swap\r\n\
+         set /a TRIES=0\r\n\
+         :swaploop\r\n\
+         set /a TRIES+=1\r\n\
+         if not exist \"%~2\" goto swapcopy\r\n\
+         move /Y \"%~2\" \"%~2.{pid}.bak\" >nul 2>nul\r\n\
+         if not errorlevel 1 goto swapcopy\r\n\
+         if %TRIES% GEQ 20 exit /b 1\r\n\
+         timeout /t 1 /nobreak >nul\r\n\
+         goto swaploop\r\n\
+         :swapcopy\r\n\
+         copy /Y \"%~1\" \"%~2\" >nul 2>nul\r\n\
+         if errorlevel 1 goto swaprestore\r\n\
+         for %%A in (\"%~1\") do set \"SRCSIZE=%%~zA\"\r\n\
+         for %%A in (\"%~2\") do set \"DSTSIZE=%%~zA\"\r\n\
+         if \"%SRCSIZE%\"==\"%DSTSIZE%\" exit /b 0\r\n\
+         :swaprestore\r\n\
+         if exist \"%~2.{pid}.bak\" del /f /q \"%~2\" >nul 2>nul\r\n\
+         if exist \"%~2.{pid}.bak\" move /Y \"%~2.{pid}.bak\" \"%~2\" >nul 2>nul\r\n\
+         if exist \"%~2.{pid}.bak\" if not exist \"%~2\" copy /Y \"%~2.{pid}.bak\" \"%~2\" >nul 2>nul\r\n\
+         if %TRIES% GEQ 20 exit /b 1\r\n\
+         timeout /t 1 /nobreak >nul\r\n\
+         goto swaploop\r\n\
+         :restore\r\n\
+         if not exist \"%~1.{pid}.bak\" exit /b 0\r\n\
+         del /f /q \"%~1\" >nul 2>nul\r\n\
+         move /Y \"%~1.{pid}.bak\" \"%~1\" >nul 2>nul\r\n\
+         if not exist \"%~1\" copy /Y \"%~1.{pid}.bak\" \"%~1\" >nul 2>nul\r\n\
+         exit /b 0\r\n\
+         :done\r\n\
+         del \"%~f0\" >nul 2>nul\r\n",
+        src = prepared.exe.display(),
+        dst = exe.display(),
+        hook_sets = hook_sets,
+        hook_calls = hook_calls,
+        hook_restore = hook_restore,
+        hook_cleanup = hook_cleanup,
+        pid = pid
+    )
 }
 
 /// A file with this name in a folder tree, for an unpacked release.
@@ -627,6 +645,33 @@ mod tests {
         assert_eq!(parse_checksum("no hash here"), None);
         assert!(sha_matches(&hash, &hash.to_ascii_uppercase()));
         assert!(!sha_matches(&hash, &"b".repeat(64)));
+    }
+
+    #[test]
+    fn the_update_script_renames_files_before_it_copies_new_ones() {
+        let dir = std::env::temp_dir().join(format!("desktailor-script-test-{}", std::process::id()));
+        let prepared = Prepared {
+            exe: dir.join("unpacked").join("desktailor.exe"),
+            extra: vec![
+                dir.join("unpacked").join("desktailor_hook.dll"),
+                dir.join("unpacked").join("desktailor_hook32.dll"),
+                dir.join("unpacked").join("support").join("desktailor_titlebar32.exe"),
+            ],
+            version: "0.16.2".into(),
+        };
+        let exe = dir.join("desktailor.exe");
+        let script = apply_script(&prepared, &exe, 4242);
+        // A hooked program keeps the old DLL open, so the old file must move
+        // out of the way before the new file takes its name.
+        let move_at = script.find("move /Y \"%~2\" \"%~2.4242.bak\"").unwrap();
+        let copy_at = script.find("copy /Y \"%~1\" \"%~2\"").unwrap();
+        assert!(move_at < copy_at);
+        for name in HOOK_FILES {
+            assert!(script.contains(&format!("set \"HOOKDST")));
+            assert!(script.contains(name));
+        }
+        assert!(script.contains(":restore"));
+        assert!(script.contains("goto rollback"));
     }
 
     #[test]
