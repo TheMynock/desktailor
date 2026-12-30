@@ -49,7 +49,8 @@ use crate::ui::{
     AlertWindow, AppItem, CalendarDay, CalendarWindow, CommandCenterPopup, CursorRow, LauncherPopup,
     LauncherSection, LayoutChoice, MenuEntry, MiniItem, MonitorPopup, MonitorRow, NoteItem, NotesWindow, NoticeItem,
     NotificationsPopup, OutputChoice, PanelMenu, PetWindow, PlayErrorWindow, PlaylistWindow, PopupTheme,
-    PreviewPart, SearchHit, SettingsState, SettingsWindow, StopwatchWindow, SystemPopup, TaskEntry,
+    PreviewPart, ProcRow, SearchHit, SettingsState, SettingsWindow, StopwatchWindow, SystemPopup,
+    TaskEntry, TaskManagerWindow,
     TasksPopup, TitlebarItem, ToastWindow, TrackItem, TrayItem, TrayPopup, UpdateWindow,
     WallpaperChoice, WeatherDayItem, WeatherHourItem, WeatherPopup, WeatherStat, WorldClockItem,
 };
@@ -70,6 +71,10 @@ const TIMER_CC: usize = 52;
 /// Checks where the pointer is and refreshes the readings while the command
 /// center is open.
 const TIMER_CC_POLL: usize = 53;
+const TIMER_TASKMGR: usize = 54;
+/// Pulls the newest process sample into the task manager window while it is
+/// open.
+const TIMER_TASKMGR_TICK: usize = 55;
 const TIMER_TASKS: usize = 28;
 /// Checks where the pointer is while the task overflow list is open.
 const TIMER_TASKS_POLL: usize = 29;
@@ -141,6 +146,9 @@ const WORLD_W: i32 = 200;
 /// The notes window, logical pixels. Must match NotesWindow in panel.slint.
 const NOTES_W: i32 = 380;
 const NOTES_H: i32 = 300;
+/// The task manager window, logical pixels.
+const TM_W: i32 = 760;
+const TM_H: i32 = 540;
 /// The pet panel, logical pixels. Must match PetWindow in panel.slint.
 const PET_W: i32 = 296;
 const PET_H: i32 = 252;
@@ -405,6 +413,36 @@ struct NotesPanel {
     ui: NotesWindow,
 }
 
+/// The task manager window: the process list, its search and sort, and the
+/// sampler thread while the window is open.
+struct TaskManagerPanel {
+    surface: Surface,
+    ui: TaskManagerWindow,
+    /// The process sampler while the window is open.
+    sampler: RefCell<Option<crate::processes::Sampler>>,
+    /// Every process in the newest sample.
+    procs: RefCell<Vec<crate::processes::ProcInfo>>,
+    /// The samples' serial number shown now.
+    serial: Cell<u64>,
+    /// The rows now shown, after the search filter and the sort.
+    rows: RefCell<Vec<crate::processes::ProcInfo>>,
+    /// The rows last put into the window's model.
+    shown: RefCell<Vec<ProcRow>>,
+    /// The model of the window's list, kept so a refresh can change rows in
+    /// place and the list keeps its scroll place.
+    model: RefCell<Option<Rc<slint::VecModel<ProcRow>>>>,
+    /// The search text, as typed in the window.
+    filter: RefCell<String>,
+    /// Sort column (0 name, 1 PID, 2 CPU, 3 memory) and descending order.
+    sort: Cell<(u8, bool)>,
+    /// The PID of the selected row, kept across list refreshes.
+    selected_pid: Cell<Option<u32>>,
+    /// A process that waits for a second End task click.
+    pending_end: Cell<Option<u32>>,
+    /// Where the window was when it last closed, in screen pixels.
+    last_pos: Cell<Option<(i32, i32)>>,
+}
+
 /// The pet panel, in game mode: the pet, its meters and the buttons.
 struct PetPanel {
     surface: Surface,
@@ -518,6 +556,7 @@ thread_local! {
     /// Refreshes the world clock times while the calendar is open.
     static CALENDAR_TICK: RefCell<slint::Timer> = RefCell::new(slint::Timer::default());
     static NOTES: RefCell<Option<Rc<NotesPanel>>> = const { RefCell::new(None) };
+    static TASK_MGR: RefCell<Option<Rc<TaskManagerPanel>>> = const { RefCell::new(None) };
     static PETPANEL: RefCell<Option<Rc<PetPanel>>> = const { RefCell::new(None) };
     static STOPWATCH: RefCell<Option<Rc<StopwatchPanel>>> = const { RefCell::new(None) };
     static TOAST: RefCell<Option<Rc<ToastPanel>>> = const { RefCell::new(None) };
@@ -604,6 +643,10 @@ fn current_monitor() -> Option<Rc<MonitorPanel>> {
 
 fn current_notes() -> Option<Rc<NotesPanel>> {
     NOTES.with(|n| n.borrow().clone())
+}
+
+fn current_task_manager() -> Option<Rc<TaskManagerPanel>> {
+    TASK_MGR.with(|t| t.borrow().clone())
 }
 
 fn current_pet_panel() -> Option<Rc<PetPanel>> {
@@ -926,6 +969,10 @@ pub fn init() {
         9 => {
             hide_system();
             crate::shut_down();
+        }
+        10 => {
+            hide_system();
+            open_task_manager();
         }
         _ => hide_system(),
     });
@@ -1622,6 +1669,82 @@ pub fn init() {
     };
     NOTES.with(|slot| {
         *slot.borrow_mut() = Some(Rc::new(NotesPanel { surface, ui }));
+    });
+
+    // The task manager window is a normal window of its own, made after the
+    // notes window so it gets the next adapter.
+    let hwnd = match create_task_manager_window() {
+        Ok(h) => h,
+        Err(e) => {
+            crate::warn!("task manager: could not create the window: {e}");
+            return;
+        }
+    };
+    let ui = match TaskManagerWindow::new() {
+        Ok(u) => u,
+        Err(e) => {
+            crate::warn!("task manager: could not create the UI: {e}");
+            return;
+        }
+    };
+    ui.on_filter_changed(|text| {
+        if let Some(t) = current_task_manager() {
+            *t.filter.borrow_mut() = text.to_string();
+            t.selected_pid.set(None);
+            t.ui.set_status("".into());
+            refresh_task_manager(&t);
+            t.surface.queue_pump();
+        }
+    });
+    ui.on_sort(|col| {
+        if let Some(t) = current_task_manager() {
+            let (old_col, old_desc) = t.sort.get();
+            let col = col.clamp(0, 3) as u8;
+            let desc = if col == old_col {
+                !old_desc
+            } else {
+                matches!(col, 2 | 3)
+            };
+            t.sort.set((col, desc));
+            refresh_task_manager(&t);
+            t.surface.queue_pump();
+        }
+    });
+    ui.on_pick(task_manager_pick);
+    ui.on_end_task(task_manager_end);
+    ui.on_open_location(task_manager_open_location);
+    ui.on_copy_path(task_manager_copy_path);
+    ui.on_open_windows_task_manager(|| {
+        if let Err(e) = std::process::Command::new("taskmgr.exe").spawn() {
+            crate::warn!("task manager: could not open Windows Task Manager: {e}");
+            if let Some(t) = current_task_manager() {
+                t.ui
+                    .set_status(format!("Could not open Windows Task Manager: {e}").into());
+                t.surface.queue_pump();
+            }
+        }
+    });
+    let _ = ui.show();
+    let Some(surface) = Surface::new(hwnd, TIMER_TASKMGR) else {
+        crate::warn!("task manager: Slint did not create a window");
+        return;
+    };
+    TASK_MGR.with(|slot| {
+        *slot.borrow_mut() = Some(Rc::new(TaskManagerPanel {
+            surface,
+            ui,
+            sampler: RefCell::new(None),
+            procs: RefCell::new(Vec::new()),
+            serial: Cell::new(0),
+            rows: RefCell::new(Vec::new()),
+            shown: RefCell::new(Vec::new()),
+            model: RefCell::new(None),
+            filter: RefCell::new(String::new()),
+            sort: Cell::new((2, true)),
+            selected_pid: Cell::new(None),
+            pending_end: Cell::new(None),
+            last_pos: Cell::new(None),
+        }))
     });
 
     // The pet panel, in game mode: the pet, its meters and its buttons.
@@ -8941,6 +9064,429 @@ unsafe extern "system" fn calendar_wnd_proc(
     }
 }
 
+// ----------------------------------------------------------- task manager ---
+
+/// The task manager window: a normal window with a title bar, like the notes
+/// window.
+fn create_task_manager_window() -> Result<HWND, String> {
+    create_tool_window(
+        w!("OfficiumseraTaskManagerWindow"),
+        w!("Desktailor Task Manager"),
+        task_manager_wnd_proc,
+        TM_W,
+        TM_H,
+    )
+}
+
+/// The rows for the window from the sample, filtered and sorted.
+fn task_manager_rows(p: &TaskManagerPanel) -> Vec<ProcRow> {
+    let filter = p.filter.borrow().clone();
+    let (col, desc) = p.sort.get();
+    let rows = crate::processes::view(&p.procs.borrow(), &filter, col, desc);
+    let out = rows
+        .iter()
+        .map(|proc| ProcRow {
+            name: proc.name.as_str().into(),
+            pid: proc.pid as i32,
+            cpu: format!("{:.1}%", proc.cpu).into(),
+            memory: crate::processes::format_memory(proc.memory).into(),
+        })
+        .collect::<Vec<_>>();
+    *p.rows.borrow_mut() = rows;
+    out
+}
+
+/// Put the newest rows, the selection and the summary into the window. When
+/// the row count stays the same, the rows change in place, so the list keeps
+/// its scroll place while the CPU values move.
+fn refresh_task_manager(p: &TaskManagerPanel) {
+    let rows = task_manager_rows(p);
+    let mut shown = p.shown.borrow_mut();
+    let model = p.model.borrow().clone();
+    match model {
+        Some(model) if shown.len() == rows.len() => {
+            for (i, row) in rows.into_iter().enumerate() {
+                let same = shown.get(i).is_some_and(|old| {
+                    old.name == row.name
+                        && old.pid == row.pid
+                        && old.cpu == row.cpu
+                        && old.memory == row.memory
+                });
+                if !same {
+                    model.set_row_data(i, row.clone());
+                    if let Some(slot) = shown.get_mut(i) {
+                        *slot = row;
+                    }
+                }
+            }
+        }
+        _ => {
+            let model = Rc::new(slint::VecModel::from(rows.clone()));
+            p.ui.set_procs(ModelRc::from(model.clone()));
+            *p.model.borrow_mut() = Some(model);
+            *shown = rows;
+        }
+    }
+    drop(shown);
+    let selected = p
+        .selected_pid
+        .get()
+        .and_then(|pid| p.rows.borrow().iter().position(|r| r.pid == pid))
+        .map(|i| i as i32)
+        .unwrap_or(-1);
+    if selected < 0 {
+        p.selected_pid.set(None);
+        if p.pending_end.get().is_some() {
+            p.pending_end.set(None);
+            p.ui.set_confirm_end(false);
+        }
+    }
+    if p.ui.get_selected() != selected {
+        p.ui.set_selected(selected);
+    }
+    let (col, desc) = p.sort.get();
+    if p.ui.get_sort_col() != col as i32 {
+        p.ui.set_sort_col(col as i32);
+    }
+    if p.ui.get_sort_desc() != desc {
+        p.ui.set_sort_desc(desc);
+    }
+    let summary = crate::processes::summary(
+        &p.procs.borrow(),
+        crate::processes::memory_used_percent(),
+    );
+    if p.ui.get_summary().as_str() != summary {
+        p.ui.set_summary(summary.into());
+    }
+}
+
+/// The process the selected row stands for, when there is one.
+fn task_manager_selected(p: &TaskManagerPanel) -> Option<crate::processes::ProcInfo> {
+    let pid = p.selected_pid.get()?;
+    p.rows.borrow().iter().find(|r| r.pid == pid).cloned()
+}
+
+/// A click on a row: select it and show its file path.
+fn task_manager_pick(row: i32) {
+    let Some(t) = current_task_manager() else {
+        return;
+    };
+    let Some(proc) = t.rows.borrow().get(row.max(0) as usize).cloned() else {
+        return;
+    };
+    t.selected_pid.set(Some(proc.pid));
+    t.pending_end.set(None);
+    t.ui.set_confirm_end(false);
+    t.ui.set_selected(row);
+    let path = crate::processes::path_of(proc.pid);
+    let status = if path.is_empty() {
+        proc.name.clone()
+    } else {
+        path
+    };
+    t.ui.set_status(status.into());
+    t.surface.queue_pump();
+}
+
+/// End the selected process. Windows shows an error for a process that runs
+/// as administrator.
+fn task_manager_end() {
+    let Some(t) = current_task_manager() else {
+        return;
+    };
+    let Some(proc) = task_manager_selected(&t) else {
+        return;
+    };
+    // A second click confirms, so a stray click cannot end a process (or
+    // Desktailor itself).
+    if t.pending_end.get() != Some(proc.pid) {
+        t.pending_end.set(Some(proc.pid));
+        t.ui.set_confirm_end(true);
+        t.ui
+            .set_status(format!("Click Confirm end? again to end {}.", proc.name).into());
+        t.surface.queue_pump();
+        return;
+    }
+    t.pending_end.set(None);
+    t.ui.set_confirm_end(false);
+    let status = match crate::processes::end(proc.pid) {
+        Ok(()) => format!("Ended {}", proc.name),
+        Err(e) => format!("Could not end {}: {e}", proc.name),
+    };
+    t.ui.set_status(status.into());
+    t.surface.queue_pump();
+}
+
+/// Open File Explorer with the selected process's file marked.
+fn task_manager_open_location() {
+    let Some(t) = current_task_manager() else {
+        return;
+    };
+    let Some(proc) = task_manager_selected(&t) else {
+        return;
+    };
+    let path = crate::processes::path_of(proc.pid);
+    if path.is_empty() {
+        t.ui.set_status("This process has no file path.".into());
+        t.surface.queue_pump();
+        return;
+    }
+    if !std::path::Path::new(&path).exists() {
+        t.ui.set_status("The file no longer exists.".into());
+        t.surface.queue_pump();
+        return;
+    }
+    use std::os::windows::process::CommandExt;
+    let status = match std::process::Command::new("explorer.exe")
+        .raw_arg(format!("/select,\"{}\"", path))
+        .spawn()
+    {
+        Ok(_) => "Opened in File Explorer".to_string(),
+        Err(e) => format!("Could not open File Explorer: {e}"),
+    };
+    t.ui.set_status(status.into());
+    t.surface.queue_pump();
+}
+
+/// Copy the selected process's file path to the clipboard.
+fn task_manager_copy_path() {
+    let Some(t) = current_task_manager() else {
+        return;
+    };
+    let Some(proc) = task_manager_selected(&t) else {
+        return;
+    };
+    let path = crate::processes::path_of(proc.pid);
+    if path.is_empty() {
+        t.ui.set_status("This process has no file path.".into());
+    } else {
+        crate::modules::clipboard::copy_text(&path);
+        t.ui.set_status("Copied the path.".into());
+    }
+    t.surface.queue_pump();
+}
+
+/// Show the task manager window in the middle of the bar's screen.
+pub fn open_task_manager() {
+    let Some(t) = current_task_manager() else {
+        return;
+    };
+    if t.surface.visible() {
+        unsafe {
+            let _ = SetForegroundWindow(t.surface.hwnd);
+        }
+        return;
+    }
+    close_panels(&[]);
+    let dpi = t.surface.dpi();
+    let scale = dpi as f32 / 96.0;
+    let w = (TM_W as f32 * scale).round() as i32;
+    let h = (TM_H as f32 * scale).round() as i32;
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: w,
+        bottom: h,
+    };
+    unsafe {
+        let _ = AdjustWindowRectExForDpi(
+            &mut rc,
+            CALENDAR_STYLE,
+            BOOL(0),
+            CALENDAR_EX_STYLE,
+            dpi as u32,
+        );
+    }
+    let outer_w = rc.right - rc.left;
+    let outer_h = rc.bottom - rc.top;
+    let (x, y) = match t.last_pos.get() {
+        Some((lx, ly)) => {
+            let mon = crate::monitor_rect();
+            let free = crate::free_rect(mon);
+            (
+                lx.clamp(free.left, (free.right - outer_w).max(free.left)),
+                ly.clamp(free.top, (free.bottom - outer_h).max(free.top)),
+            )
+        }
+        None => settings_place(outer_w, outer_h),
+    };
+    *t.filter.borrow_mut() = String::new();
+    t.ui.set_filter_text("".into());
+    t.ui.set_status("".into());
+    t.selected_pid.set(None);
+    t.pending_end.set(None);
+    t.ui.set_confirm_end(false);
+    t.serial.set(0);
+    t.procs.borrow_mut().clear();
+    t.rows.borrow_mut().clear();
+    t.shown.borrow_mut().clear();
+    *t.model.borrow_mut() = None;
+    *t.sampler.borrow_mut() = Some(crate::processes::Sampler::start());
+    t.surface.resize(w, h, dpi);
+    refresh_task_manager(&t);
+    t.surface.pump();
+    unsafe {
+        let _ = SetWindowPos(
+            t.surface.hwnd,
+            HWND_TOP,
+            x,
+            y,
+            outer_w,
+            outer_h,
+            SWP_SHOWWINDOW,
+        );
+    }
+    activate(t.surface.hwnd);
+    t.ui.invoke_focus_filter();
+    t.surface.pump();
+    t.surface.paint_now();
+    unsafe {
+        SetTimer(t.surface.hwnd, TIMER_TASKMGR_TICK, 250, None);
+    }
+}
+
+/// Close the task manager window. It stays alive, so it opens at once next
+/// time. The sampler thread stops too.
+pub fn hide_task_manager() {
+    if let Some(t) = current_task_manager() {
+        let mut rc = RECT::default();
+        if unsafe { GetWindowRect(t.surface.hwnd, &mut rc) }.is_ok() {
+            t.last_pos.set(Some((rc.left, rc.top)));
+        }
+        unsafe {
+            let _ = KillTimer(t.surface.hwnd, TIMER_TASKMGR_TICK);
+        }
+        *t.sampler.borrow_mut() = None;
+        t.surface.hide();
+    }
+    crate::tooltip::hide();
+    crate::host::request_pump();
+}
+
+/// Pull the newest process sample into the open window.
+fn task_manager_tick(t: &TaskManagerPanel) {
+    if !t.surface.visible() {
+        return;
+    }
+    let sample = t.sampler.borrow().as_ref().and_then(|s| s.latest());
+    let Some(sample) = sample else {
+        return;
+    };
+    if sample.serial == t.serial.get() {
+        return;
+    }
+    t.serial.set(sample.serial);
+    *t.procs.borrow_mut() = sample.procs;
+    refresh_task_manager(t);
+    t.surface.pump();
+}
+
+unsafe extern "system" fn task_manager_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let Some(m) = current_task_manager() else {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    };
+    let surface = &m.surface;
+    match msg {
+        WM_PAINT => {
+            surface.blit();
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_SIZE => {
+            let w = (lparam.0 & 0xFFFF) as i32;
+            let h = ((lparam.0 >> 16) & 0xFFFF) as i32;
+            surface.resize(w, h, surface.dpi());
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            hide_task_manager();
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            if wparam.0 == TIMER_TASKMGR_TICK {
+                task_manager_tick(&m);
+                return LRESULT(0);
+            }
+            if wparam.0 == TIMER_QUEUE_DRAW {
+                let _ = KillTimer(hwnd, TIMER_QUEUE_DRAW);
+            }
+            surface.pump();
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            surface.track_leave();
+            let (x, y) = mouse_pos(lparam);
+            surface.pointer_moved(x, y);
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            crate::tooltip::hide();
+            surface.pointer_exited();
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let notches = ((wparam.0 >> 16) as u16 as i16 as i32) / 120;
+            if notches != 0 {
+                let (sx, sy) = mouse_pos(lparam);
+                let mut pt = POINT { x: sx, y: sy };
+                let _ = ScreenToClient(hwnd, &mut pt);
+                surface.pointer_scrolled(pt.x, pt.y, notches);
+            }
+            LRESULT(0)
+        }
+        WM_CHAR => {
+            if let Some(ch) = char::from_u32(wparam.0 as u32) {
+                if !ch.is_control() {
+                    surface.key_pressed(ch.to_string());
+                }
+            }
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            let vk = wparam.0 as u32;
+            if let Some(key) = special_key(vk) {
+                surface.key_pressed(key);
+            }
+            LRESULT(0)
+        }
+        WM_KEYUP => {
+            let vk = wparam.0 as u32;
+            if let Some(key) = special_key(vk) {
+                surface.key_released(key);
+            }
+            LRESULT(0)
+        }
+        WM_SETFOCUS => {
+            surface.active(true);
+            m.ui.invoke_focus_filter();
+            LRESULT(0)
+        }
+        WM_KILLFOCUS => {
+            surface.active(false);
+            crate::tooltip::hide();
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let (x, y) = mouse_pos(lparam);
+            SetCapture(hwnd);
+            surface.pointer_button(x, y, PointerEventButton::Left, true);
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = mouse_pos(lparam);
+            surface.pointer_button(x, y, PointerEventButton::Left, false);
+            surface.release_capture();
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
 // --------------------------------------------------------------- notes ---
 
 fn create_tool_window(
@@ -11689,10 +12235,8 @@ pub fn show_monitor(
     m.ui.set_content_height((layout.height - MONITOR_BUTTON).max(0) as f32);
     m.ui.set_view_y(0.0);
     m.ui.on_task_manager(|| {
-        if let Err(e) = std::process::Command::new("taskmgr.exe").spawn() {
-            crate::warn!("monitor: could not open Task Manager: {e}");
-        }
         hide_monitor();
+        open_task_manager();
     });
     m.surface.resize(w, h, m.surface.dpi());
     m.outside.set(0);

@@ -25,6 +25,7 @@ mod opus;
 mod pack;
 mod player;
 mod popup;
+mod processes;
 mod power;
 mod radio;
 mod search;
