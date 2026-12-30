@@ -91,6 +91,36 @@ fn build_hooks() {
     );
 }
 
+/// Copy a hook file into place, unless it already holds the same bytes. A
+/// running Desktailor or an app with the hook DLL loaded locks the copy beside
+/// the bar program, so an unchanged file is left alone. A changed file is
+/// copied after a few retries, or by renaming the old file first.
+fn copy_hook_file(src: &std::path::Path, dst: &std::path::Path) {
+    if let (Ok(new), Ok(old)) = (std::fs::read(src), std::fs::read(dst)) {
+        if new == old {
+            return;
+        }
+    }
+    for _ in 0..5 {
+        if std::fs::copy(src, dst).is_ok() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    // Windows does not overwrite a loaded DLL, but it lets it be renamed.
+    let old = dst.with_extension("old");
+    let _ = std::fs::remove_file(&old);
+    if std::fs::rename(dst, &old).is_ok() && std::fs::copy(src, dst).is_ok() {
+        let _ = std::fs::remove_file(&old);
+        return;
+    }
+    panic!(
+        "could not copy {} to {}: the file is in use. Close Desktailor and every app it adds a title bar to, then build again.",
+        src.display(),
+        dst.display()
+    );
+}
+
 /// Compiles one hook package and copies its files into OUT_DIR (for
 /// include_bytes!) and beside the bar program (for loading in place).
 fn build_hook_package(
@@ -135,9 +165,7 @@ fn build_hook_package(
     for (from, to) in files {
         let src = built.join(from);
         for dst in [out.join(to), beside.join(to)] {
-            std::fs::copy(&src, &dst).unwrap_or_else(|e| {
-                panic!("could not copy {} to {}: {e}", src.display(), dst.display())
-            });
+            copy_hook_file(&src, &dst);
         }
     }
     let mut watched = vec![

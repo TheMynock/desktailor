@@ -36,6 +36,8 @@ impl Size {
 pub struct Item {
     pub name: String,
     pub size: Size,
+    /// True for a "spacer" module: its size is a maximum, not a demand.
+    pub spacer: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -84,6 +86,81 @@ fn fixed_total(items: &[Item], spacing: i32) -> i32 {
 
 fn has_fill(items: &[Item]) -> bool {
     items.iter().any(|i| i.size == Size::Fill)
+}
+
+/// A spacer with a fixed size: it takes its size only when there is room.
+fn shrinkable_spacer(item: &Item) -> bool {
+    item.spacer && matches!(item.size, Size::Fixed(_))
+}
+
+/// Trim spacers so they never push another module off the bar. Fixed modules
+/// keep their full size. When there are fill modules, they and the spacers
+/// each get a share of the free space.
+fn fit_spacers(r: &Regions, m: Metrics) -> Regions {
+    let mut out = r.clone();
+    let mut spacers = 0i32;
+    let mut fills = 0i32;
+    let mut desired = 0i32;
+    let mut fixed_other = 0i32;
+    for list in [&r.start, &r.center, &r.end] {
+        for item in list {
+            match item.size {
+                Size::Fill => fills += 1,
+                Size::Fixed(v) if shrinkable_spacer(item) => {
+                    spacers += 1;
+                    desired += v.max(0);
+                }
+                Size::Fixed(v) => fixed_other += v.max(0),
+            }
+        }
+    }
+    if spacers == 0 || desired == 0 {
+        return out;
+    }
+    let mut spacing = 0;
+    for list in [&r.start, &r.center, &r.end] {
+        if !list.is_empty() {
+            spacing += m.spacing * (list.len() as i32 - 1);
+        }
+    }
+    if !r.center.is_empty() {
+        if !r.start.is_empty() {
+            spacing += m.spacing;
+        }
+        if !r.end.is_empty() {
+            spacing += m.spacing;
+        }
+    } else if !r.start.is_empty() && !r.end.is_empty() {
+        spacing += m.spacing;
+    }
+    let length = m.length - 2 * m.padding - fixed_other - spacing;
+    let free = length.max(0);
+    let budget = if fills > 0 {
+        (free as i64 * spacers as i64 / (spacers as i64 + fills as i64)) as i32
+    } else {
+        free
+    };
+    if desired <= budget {
+        return out;
+    }
+    let mut allocated = 0i32;
+    let mut seen = 0i32;
+    for list in [&mut out.start, &mut out.center, &mut out.end] {
+        for item in list.iter_mut() {
+            if !shrinkable_spacer(item) {
+                continue;
+            }
+            if let Size::Fixed(v) = item.size {
+                let want = v.max(0);
+                seen += want;
+                let target = (budget as i64 * seen as i64 / desired as i64) as i32;
+                let share = (target - allocated).clamp(0, want);
+                allocated += share;
+                item.size = Size::Fixed(share);
+            }
+        }
+    }
+    out
 }
 
 fn place_region(
@@ -136,6 +213,7 @@ fn place_region(
 }
 
 pub fn compute(r: &Regions, m: Metrics) -> Vec<Placed> {
+    let r = &fit_spacers(r, m);
     let lo = m.padding;
     let hi = (m.length - m.padding).max(lo);
     let gap = |items: &[Item]| if items.is_empty() { 0 } else { m.spacing };
@@ -205,6 +283,15 @@ mod tests {
         Item {
             name: name.into(),
             size,
+            spacer: false,
+        }
+    }
+
+    fn spacer(name: &str, size: i32) -> Item {
+        Item {
+            name: name.into(),
+            size: Size::Fixed(size),
+            spacer: true,
         }
     }
 
@@ -326,6 +413,55 @@ mod tests {
         // 8..497 and 503..992, with one gap between them.
         assert_eq!((get(&p, "a").offset, get(&p, "a").length), (8, 489));
         assert_eq!((get(&p, "b").offset, get(&p, "b").length), (503, 489));
+    }
+
+    #[test]
+    fn a_huge_spacer_does_not_push_fixed_modules_off_the_bar() {
+        let r = Regions {
+            start: vec![
+                item("launcher", Size::Fixed(48)),
+                spacer("spacer", 4000),
+                item("clock", Size::Fixed(90)),
+            ],
+            center: vec![],
+            end: vec![item("system", Size::Fixed(40))],
+        };
+        let p = compute(
+            &r,
+            Metrics {
+                length: 600,
+                padding: 8,
+                spacing: 6,
+            },
+        );
+        // The spacer shrinks to the room left after the fixed modules.
+        assert_eq!(get(&p, "spacer").length, 388);
+        assert_eq!(get(&p, "clock").length, 90);
+        assert_eq!(get(&p, "clock").offset + 90, 546);
+        assert_eq!(get(&p, "system").length, 40);
+        assert_eq!(get(&p, "system").offset + 40, 592);
+    }
+
+    #[test]
+    fn a_huge_spacer_leaves_a_fill_module_a_share() {
+        let r = Regions {
+            start: vec![item("launcher", Size::Fixed(48)), spacer("spacer", 4000)],
+            center: vec![item("tasks", Size::Fill)],
+            end: vec![item("clock", Size::Fixed(90))],
+        };
+        let p = compute(
+            &r,
+            Metrics {
+                length: 600,
+                padding: 8,
+                spacing: 6,
+            },
+        );
+        // One fill module and one spacer split the free space.
+        assert_eq!(get(&p, "spacer").length, 214);
+        assert_eq!(get(&p, "tasks").length, 214);
+        assert_eq!(get(&p, "clock").length, 90);
+        assert_eq!(get(&p, "clock").offset + 90, 592);
     }
 
     #[test]

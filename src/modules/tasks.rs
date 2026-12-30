@@ -145,6 +145,11 @@ struct State {
     icon_version: u64,
     /// The look the task icons are drawn in now.
     look: IconLook,
+    /// Dock zoom: the pointer position along this module, logical pixels from
+    /// its start, while the pointer is on the list in a dock.
+    zoom_x: Option<f32>,
+    /// The zoom shown on the last pushed buttons, to push them again on change.
+    last_zoom: Vec<(f32, f32)>,
     /// Length the centred task list asked for last, logical pixels.
     centered_need: i32,
     /// With `group` on: the other windows behind each grouped button.
@@ -427,6 +432,27 @@ impl Module for TasksModule {
             crate::host::set_cursor_kind(0);
         }
 
+        // Dock zoom follows the pointer along the dock and goes away while
+        // the Quick Launch divider or a button is dragged.
+        let zoom_here = zoomable(&st.cfg);
+        let length = st.slot_length as f32 / scale;
+        let want_zoom = if zoom_here
+            && st.drag.is_none()
+            && !st.section_drag
+            && local >= 0.0
+            && local <= length
+        {
+            Some(local)
+        } else {
+            None
+        };
+        if st.zoom_x != want_zoom {
+            st.zoom_x = want_zoom;
+            st.layout_dirty = true;
+            TASKS_DIRTY.store(true, Ordering::SeqCst);
+            crate::host::request_pump();
+        }
+
         // A drag of the Quick Launch divider sets that section's width, and
         // the divider follows the pointer.
         if st.section_drag {
@@ -446,11 +472,21 @@ impl Module for TasksModule {
         let gap = st.cfg.tasks.spacing.clamp(0, 24) as f32;
         let split = st.split;
         let split_shown = split_shown(&st);
+        // Dock zoom widens the buttons near the pointer, so the button under
+        // the pointer is the one at its zoomed place. A drag uses the resting
+        // places.
+        let zoom = zoom_in(&st);
+        let (z_offsets, z_widths) = zoomed(&st.offsets, &st.widths, &zoom);
+        let (offsets, widths) = if st.drag.is_some() {
+            (&st.offsets, &st.widths)
+        } else {
+            (&z_offsets, &z_widths)
+        };
         // The divider itself takes no tooltip.
         let under = if on_divider {
             None
         } else {
-            index_at(&st.widths, &st.offsets, local, gap, split_shown)
+            index_at(offsets, widths, local, gap, split_shown)
         };
 
         if let Some(drag) = st.drag {
@@ -516,7 +552,7 @@ impl Module for TasksModule {
                     }
                 }
             }
-            let offset = st.offsets[pos];
+            let offset = offsets[pos];
             let along = st.slot_offset + (offset * scale) as i32;
             let (px, py) = if st.cfg.panel.edge.is_horizontal() {
                 (along, 0)
@@ -524,7 +560,7 @@ impl Module for TasksModule {
                 (0, along)
             };
             let (sx, sy) = crate::host::to_screen(px, py);
-            let length = (st.widths[pos] * scale) as i32;
+            let length = (widths[pos] * scale) as i32;
             item = crate::tooltip::Item {
                 x: sx,
                 y: sy,
@@ -564,6 +600,16 @@ impl Module for TasksModule {
         }
         TASKS_DIRTY.store(true, Ordering::SeqCst);
         crate::request_reload();
+    }
+
+    fn pointer_left(&mut self) {
+        let mut st = self.state.borrow_mut();
+        if st.zoom_x.take().is_some() {
+            st.layout_dirty = true;
+            drop(st);
+            TASKS_DIRTY.store(true, Ordering::SeqCst);
+            crate::host::request_pump();
+        }
     }
 }
 
@@ -711,6 +757,31 @@ fn enumerate() -> Vec<isize> {
 
 // ----------------------------------------------------------- refresh -------
 
+/// The icon size a task button has at rest and the largest it can grow to.
+fn zoom_limits(cfg: &BarCfg) -> (f32, f32) {
+    let icon = cfg.tasks.icon_logical(cfg.panel.thickness);
+    let max_icon = (cfg.panel.thickness as f32 - 8.0).max(icon);
+    (icon, max_icon)
+}
+
+/// True when this bar can show dock zoom: the setting is on, and the bar is a
+/// dock.
+fn zoomable(cfg: &BarCfg) -> bool {
+    cfg.tasks.zoom && cfg.panel.mode == Mode::Dock
+}
+
+/// The zoom of the shown buttons at the stored pointer position.
+fn zoom_in(st: &State) -> Vec<(f32, f32)> {
+    let (icon, max_icon) = zoom_limits(&st.cfg);
+    let gap = st.cfg.tasks.spacing.clamp(0, 24) as f32;
+    match st.zoom_x {
+        Some(local) if zoomable(&st.cfg) && st.drag.is_none() && !st.section_drag => {
+            zoom_at(local, &st.offsets, &st.widths, icon, max_icon, gap)
+        }
+        _ => no_zoom(st.widths.len(), icon),
+    }
+}
+
 fn icon_px_for(cfg: &BarCfg) -> i32 {
     (cfg.tasks.icon_logical(cfg.panel.thickness) * dpi() as f32 / 96.0).round() as i32
 }
@@ -792,6 +863,7 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
         mut default_icon,
         order,
         last,
+        last_zoom,
         layout_dirty,
         available,
         vertical,
@@ -800,6 +872,7 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
         quick,
         ql_width,
         look,
+        zoom_x,
     ) = {
         let mut st = state.borrow_mut();
         let scale = dpi() as f32 / 96.0;
@@ -810,6 +883,7 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
             std::mem::take(&mut st.default_icon),
             std::mem::take(&mut st.order),
             std::mem::take(&mut st.last_snapshot),
+            std::mem::take(&mut st.last_zoom),
             std::mem::take(&mut st.layout_dirty),
             st.slot_length as f32 / scale,
             !st.cfg.panel.edge.is_horizontal(),
@@ -818,6 +892,7 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
             st.cfg.tasks.quick_launch,
             st.cfg.tasks.quick_launch_width.max(0) as f32,
             st.look,
+            st.zoom_x,
         )
     };
 
@@ -1038,8 +1113,6 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
             }
         })
         .collect();
-    let changed = snapshot != last || layout_dirty || worker_icons_changed || icons_added;
-
     // Geometry for this list: button sizes along the main axis, then their
     // offsets. Dragging uses the same numbers.
     let m = metrics_in(&cfg, split);
@@ -1056,6 +1129,24 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
         section_x,
         show_section,
     } = lay;
+
+    // Dock zoom: the buttons near the pointer grow, about their own centers.
+    // A stored pointer position means the pointer is resting on the list; a
+    // drag clears it first.
+    let (icon, max_icon) = zoom_limits(&cfg);
+    let zoom = if zoomable(&cfg) {
+        match zoom_x {
+            Some(local) => zoom_at(local, &offsets, &widths, icon, max_icon, m.gap),
+            None => no_zoom(widths.len(), icon),
+        }
+    } else {
+        no_zoom(widths.len(), icon)
+    };
+    let changed = snapshot != last
+        || layout_dirty
+        || worker_icons_changed
+        || icons_added
+        || zoom != last_zoom;
 
     // A dock is only as long as its modules need, and `preferred_size` says
     // how long this list is. When that changes, the bar must be laid out
@@ -1087,6 +1178,7 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
             .map(|(pos, &row_idx)| {
                 let r = &rows[row_idx];
                 let place = (offsets[pos], widths[pos]);
+                let (grow, icon) = zoom[pos];
                 let entry = r.hwnd.and_then(|h| entries.iter().find(|e| e.hwnd == h));
                 match r.pinned {
                     Some(i) => TaskItem {
@@ -1097,6 +1189,8 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
                         running: r.hwnd.is_some(),
                         x: place.0,
                         width: place.1,
+                        icon_size: icon,
+                        grow,
                     },
                     None => match entry {
                         Some(e) => TaskItem {
@@ -1110,6 +1204,8 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
                             running: true,
                             x: place.0,
                             width: place.1,
+                            icon_size: icon,
+                            grow,
                         },
                         None => TaskItem {
                             title: "".into(),
@@ -1119,6 +1215,8 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
                             running: false,
                             x: place.0,
                             width: place.1,
+                            icon_size: icon,
+                            grow,
                         },
                     },
                 }
@@ -1150,6 +1248,7 @@ fn refresh(state: &Rc<RefCell<State>>, ui: &PanelWindow) {
         st.rows = rows;
         st.groups = groups;
         st.last_snapshot = snapshot;
+        st.last_zoom = zoom;
     }
     if let Some(items) = items {
         ui.global::<TasksState>()
@@ -1231,6 +1330,12 @@ fn drag_begin(state: &Rc<RefCell<State>>, ui: &PanelWindow, index: usize) {
         from: row,
         target: row,
     });
+    // Dock zoom goes away while a button is dragged.
+    if st.zoom_x.take().is_some() {
+        st.layout_dirty = true;
+        TASKS_DIRTY.store(true, Ordering::SeqCst);
+        crate::host::request_pump();
+    }
     drop(st);
     let global = ui.global::<TasksState>();
     global.set_drag_from(index as i32);
@@ -1802,5 +1907,53 @@ mod tests {
         assert!(!lay.quick_more);
         assert!(lay.more);
         assert!(lay.show_section);
+    }
+
+    #[test]
+    fn dock_zoom_grows_the_buttons_near_the_pointer() {
+        let offsets = vec![0.0, 56.0, 112.0, 168.0, 224.0];
+        let widths = vec![52.0; 5];
+        // Pointer on the middle button: it gets the largest icon, its two
+        // neighbours grow a little, and the far ends stay at rest.
+        let zoom = zoom_at(138.0, &offsets, &widths, 32.0, 56.0, 4.0);
+        assert!(zoom[2].0 > 12.0 && zoom[2].1 > 44.0);
+        assert!(zoom[1].0 > 0.0 && zoom[1].0 < zoom[2].0);
+        assert!(zoom[3].0 > 0.0 && zoom[3].0 < zoom[2].0);
+        assert_eq!(zoom[0], (0.0, 32.0));
+        assert_eq!(zoom[4], (0.0, 32.0));
+        // Each zoomed button stays centred on its resting place.
+        let (z_offsets, z_widths) = zoomed(&offsets, &widths, &zoom);
+        for i in 0..5 {
+            let center = z_offsets[i] + z_widths[i] / 2.0;
+            let rest = offsets[i] + widths[i] / 2.0;
+            assert!((center - rest).abs() < 0.001);
+        }
+        // An icon never grows past the bar.
+        let capped = zoom_at(138.0, &offsets, &widths, 32.0, 36.0, 4.0);
+        assert!(capped.iter().all(|z| z.1 <= 36.0 + 0.001));
+        // Far from the list nothing changes.
+        let none = zoom_at(900.0, &offsets, &widths, 32.0, 56.0, 4.0);
+        assert!(none.iter().all(|z| *z == (0.0, 32.0)));
+    }
+
+    #[test]
+    fn dock_zoom_works_on_every_screen_edge() {
+        let mut cfg = BarCfg::default();
+        cfg.tasks.zoom = true;
+        cfg.panel.mode = Mode::Dock;
+        for edge in [
+            crate::config::Edge::Top,
+            crate::config::Edge::Bottom,
+            crate::config::Edge::Left,
+            crate::config::Edge::Right,
+        ] {
+            cfg.panel.edge = edge;
+            assert!(zoomable(&cfg));
+        }
+        cfg.panel.mode = Mode::Full;
+        assert!(!zoomable(&cfg));
+        cfg.panel.mode = Mode::Dock;
+        cfg.tasks.zoom = false;
+        assert!(!zoomable(&cfg));
     }
 }

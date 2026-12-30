@@ -40,6 +40,7 @@ mod update;
 mod volume;
 mod volume_osd;
 mod weather;
+mod world_clock;
 mod brightness;
 
 use std::cell::{Cell, RefCell};
@@ -503,6 +504,20 @@ pub fn bar_edge_at(index: usize) -> Edge {
         .get(index)
         .map(|b| b.panel.edge)
         .unwrap_or(Edge::Bottom)
+}
+
+/// The length of the screen edge one bar sits along, in logical pixels. A dock
+/// or island cannot be longer than this: the settings slider stops here.
+pub fn monitor_edge_length(cfg: &Config, index: usize, edge: Edge) -> i32 {
+    let mon = monitor_of_bar(cfg, index);
+    let hwnd = bar_hwnd(index);
+    let dpi = if hwnd.0.is_null() { 96 } else { panel_dpi(hwnd) };
+    let px = if edge.is_horizontal() {
+        mon.right - mon.left
+    } else {
+        mon.bottom - mon.top
+    };
+    (px * 96 / dpi).max(1)
 }
 
 pub fn current_config() -> Config {

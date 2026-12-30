@@ -225,6 +225,11 @@ gradient = "none"              # "none" | "horizontal" | "vertical"
 surface = "solid"
 tab = "none"                   # "none" | "left" | "right"
 corner_radius = 0              # round the window corners, 0 ... 24 pixels
+# Per-corner rounding, 0 ... 24 pixels. A corner left out uses corner_radius.
+# corner_radius_top_left = 0
+# corner_radius_top_right = 0
+# corner_radius_bottom_left = 0
+# corner_radius_bottom_right = 0
 
 # The launcher button keeps its own colors, so a button color from the last
 # layout does not stay here.
@@ -257,6 +262,11 @@ background = "#EEF1F5"
 text_color = "#1B2430"     # color of the clock and the window titles
 font = "Segoe UI"          # font of the text on the bar
 radius = 0                 # round the bar's corners, 0 ... 40 pixels
+# Per-corner rounding, 0 ... 40 pixels. A corner left out uses radius.
+# radius_top_left = 0
+# radius_top_right = 0
+# radius_bottom_left = 0
+# radius_bottom_right = 0
 opacity = 100              # how solid the bar is, percent
                            # "off" | "clear" | "glass" | "frosted": what the
                            # desktop behind the bar does. "off" is solid;

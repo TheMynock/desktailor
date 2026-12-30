@@ -77,6 +77,12 @@ pub struct Shared {
     pub custom_accent_line: AtomicU32,
     pub custom_accent_title: AtomicU32,
     pub custom_accent_hover: AtomicU32,
+    /// Per-corner window rounding in logical pixels: top left, top right,
+    /// bottom left and bottom right.
+    pub custom_corner_tl: AtomicU32,
+    pub custom_corner_tr: AtomicU32,
+    pub custom_corner_bl: AtomicU32,
+    pub custom_corner_br: AtomicU32,
 }
 
 // Parts of the custom title bar layout, packed four bits each in a zone.
@@ -408,6 +414,30 @@ pub struct CustomStyle {
     pub accent_title: bool,
     /// True: the button hover fill uses the accent color.
     pub accent_hover: bool,
+    /// Per-corner window rounding in logical pixels, 0 to 24: top left, top
+    /// right, bottom left and bottom right.
+    pub corner_tl: u32,
+    pub corner_tr: u32,
+    pub corner_bl: u32,
+    pub corner_br: u32,
+}
+
+impl CustomStyle {
+    /// The four corner radii in logical pixels: top left, top right, bottom
+    /// left and bottom right. A look that only sets `corner_radius` keeps its
+    /// old rounded corners on all four sides.
+    pub fn corner_radii(&self) -> [u32; 4] {
+        if self.corner_tl == 0
+            && self.corner_tr == 0
+            && self.corner_bl == 0
+            && self.corner_br == 0
+            && self.corner_radius > 0
+        {
+            [self.corner_radius; 4]
+        } else {
+            [self.corner_tl, self.corner_tr, self.corner_bl, self.corner_br]
+        }
+    }
 }
 
 impl Default for CustomStyle {
@@ -455,6 +485,10 @@ impl Default for CustomStyle {
             accent_line: false,
             accent_title: false,
             accent_hover: false,
+            corner_tl: 0,
+            corner_tr: 0,
+            corner_bl: 0,
+            corner_br: 0,
         }
     }
 }
@@ -526,6 +560,10 @@ impl Shared {
             .store(u32::from(s.accent_title), Ordering::SeqCst);
         self.custom_accent_hover
             .store(u32::from(s.accent_hover), Ordering::SeqCst);
+        self.custom_corner_tl.store(s.corner_tl, Ordering::SeqCst);
+        self.custom_corner_tr.store(s.corner_tr, Ordering::SeqCst);
+        self.custom_corner_bl.store(s.corner_bl, Ordering::SeqCst);
+        self.custom_corner_br.store(s.corner_br, Ordering::SeqCst);
     }
 
     fn custom(&self) -> CustomStyle {
@@ -572,6 +610,10 @@ impl Shared {
             accent_line: self.custom_accent_line.load(Ordering::Relaxed) != 0,
             accent_title: self.custom_accent_title.load(Ordering::Relaxed) != 0,
             accent_hover: self.custom_accent_hover.load(Ordering::Relaxed) != 0,
+            corner_tl: self.custom_corner_tl.load(Ordering::Relaxed),
+            corner_tr: self.custom_corner_tr.load(Ordering::Relaxed),
+            corner_bl: self.custom_corner_bl.load(Ordering::Relaxed),
+            corner_br: self.custom_corner_br.load(Ordering::Relaxed),
         }
     }
 }

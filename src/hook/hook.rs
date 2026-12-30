@@ -27,12 +27,13 @@ use windows::Win32::Graphics::Dwm::{
     DWMWINDOWATTRIBUTE,
 };
 use windows::Win32::Graphics::Gdi::{
-    BitBlt, ClientToScreen, CombineRgn, CreateFontIndirectW, CreateRectRgn, CreateRoundRectRgn,
-    DeleteObject, DrawTextW, ExcludeClipRect, FillRect, GdiFlush, GetMonitorInfoW, GetSysColor,
+    BitBlt, ClientToScreen, CombineRgn, CreateFontIndirectW, CreatePolygonRgn, CreateRectRgn,
+    CreateRoundRectRgn, DeleteObject, DrawTextW, ExcludeClipRect, FillRect, GdiFlush,
+    GetMonitorInfoW, GetSysColor,
     GetSysColorBrush, GetWindowDC, MonitorFromRect, RedrawWindow, ReleaseDC, SelectObject,
     SetBkMode, SetTextColor, SetViewportOrgEx, SetWindowRgn, COLOR_MENU, COLOR_MENUTEXT, DT_CENTER,
     DT_HIDEPREFIX, DT_SINGLELINE, DT_VCENTER, HGDIOBJ, HRGN, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-    RDW_ALLCHILDREN, RDW_FRAME, RDW_INVALIDATE, RGN_DIFF, RGN_OR, SRCCOPY, TRANSPARENT,
+    RDW_ALLCHILDREN, RDW_FRAME, RDW_INVALIDATE, RGN_DIFF, RGN_OR, SRCCOPY, TRANSPARENT, WINDING,
 };
 use windows::Win32::System::LibraryLoader::{
     GetModuleHandleExW, GetModuleHandleW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
@@ -339,6 +340,57 @@ unsafe fn sync_backdrop(hwnd: HWND, st: &WinState, shaped: bool) {
     }
 }
 
+/// One rectangle with four corner radii in pixels: top left, top right,
+/// bottom left and bottom right. GDI has only a single-radius rounded
+/// rectangle, so other curves use a polygon that follows each corner's arc.
+unsafe fn rounded_region(r: &RECT, radii: [i32; 4]) -> HRGN {
+    let w = (r.right - r.left).max(1);
+    let h = (r.bottom - r.top).max(1);
+    let cap = (w / 2).min(h / 2);
+    let rad = radii.map(|v| v.clamp(0, cap));
+    if rad[0] == rad[1] && rad[1] == rad[2] && rad[2] == rad[3] {
+        let r0 = rad[0];
+        if r0 > 0 {
+            let corner = (2 * r0 + 1).min(w).min(h);
+            return CreateRoundRectRgn(
+                r.left,
+                r.top,
+                r.right + 1,
+                r.bottom + 1,
+                corner,
+                corner,
+            );
+        }
+        return CreateRectRgn(r.left, r.top, r.right, r.bottom);
+    }
+    let mut pts: Vec<POINT> = Vec::new();
+    let mut arc = |cx: f32, cy: f32, radius: i32, a0: f32, a1: f32| {
+        if radius <= 0 {
+            pts.push(POINT {
+                x: cx.round() as i32,
+                y: cy.round() as i32,
+            });
+            return;
+        }
+        let steps = ((radius as f32) / 2.0).sqrt().ceil() as i32;
+        let steps = steps.clamp(4, 16);
+        for i in 0..=steps {
+            let a = a0 + (a1 - a0) * (i as f32 / steps as f32);
+            pts.push(POINT {
+                x: (cx + radius as f32 * a.cos()).round() as i32,
+                y: (cy + radius as f32 * a.sin()).round() as i32,
+            });
+        }
+    };
+    use std::f32::consts::PI;
+    let (l, t, rr, b) = (r.left as f32, r.top as f32, r.right as f32, r.bottom as f32);
+    arc(l + rad[0] as f32, t + rad[0] as f32, rad[0], PI, 1.5 * PI);
+    arc(rr - rad[1] as f32, t + rad[1] as f32, rad[1], 1.5 * PI, 2.0 * PI);
+    arc(rr - rad[3] as f32, b - rad[3] as f32, rad[3], 0.0, 0.5 * PI);
+    arc(l + rad[2] as f32, b - rad[2] as f32, rad[2], 0.5 * PI, PI);
+    CreatePolygonRgn(&pts, WINDING)
+}
+
 /// Give the window the shape its skin asks for, or the full rectangle when
 /// the skin has none. A shaped window (the BeOS tab) clips away the rest of
 /// the top strip: the desktop shows there and clicks pass through it.
@@ -352,10 +404,10 @@ unsafe fn sync_shape(hwnd: HWND, st: &WinState) {
     // keeps its old shape when the window grows (a maximized window would
     // show only its old top-left part).
     let info = frame_info(hwnd, st, skin, native);
-    let radius = info
+    let radii = info
         .as_ref()
-        .map(|(f, _, _)| skin.corner_radius(f))
-        .unwrap_or(0);
+        .map(|(f, _, _)| skin.corner_radii(f))
+        .unwrap_or([0; 4]);
     let shape = info.and_then(|(f, _, _)| skin.shape(&f).map(|rects| (f.w, f.h, rects)));
     let (w, h, rects, cut) = match shape {
         Some((w, h, rects)) if w > 0 && h > 0 && !rects.is_empty() => (w, h, rects, true),
@@ -396,7 +448,9 @@ unsafe fn sync_shape(hwnd: HWND, st: &WinState) {
         return;
     }
     mix(valid.len() as i32);
-    mix(radius);
+    for r in radii {
+        mix(r);
+    }
     for r in &valid {
         mix(r.left);
         mix(r.top);
@@ -406,17 +460,7 @@ unsafe fn sync_shape(hwnd: HWND, st: &WinState) {
     if st.shape.get() == Some(sig) {
         return;
     }
-    let rad = radius.max(0);
-    let piece_of = |r: &RECT| -> HRGN {
-        if rad > 0 {
-            let corner = (2 * rad + 1)
-                .min((r.right - r.left).max(1))
-                .min((r.bottom - r.top).max(1));
-            CreateRoundRectRgn(r.left, r.top, r.right + 1, r.bottom + 1, corner, corner)
-        } else {
-            CreateRectRgn(r.left, r.top, r.right, r.bottom)
-        }
-    };
+    let piece_of = |r: &RECT| -> HRGN { rounded_region(r, radii) };
     let rgn = piece_of(&valid[0]);
     if rgn.0.is_null() {
         return;

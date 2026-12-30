@@ -30,14 +30,20 @@ export global SettingsState {
 
     // 0 is shown as "no limit"
     in property <int> dock-max-length: 0;
+    // The length of the screen edge this bar sits on: the top of the slider.
+    in property <int> dock-max-limit: 3840;
     in property <int> dock-margin: 8;
     in property <int> padding: 8;
     in property <int> spacing: 6;
     // `[bar.panel] module_style`: 0 plain, 1 pills, 2 underline.
     in property <int> bar-module-style: 0;
     in property <bool> bar-dividers: false;
-    // 0 square, up to 40 rounded.
-    in property <int> radius: 0;
+    // Per-corner bar rounding: 0 square, up to 40 rounded. Top left, top
+    // right, bottom left, bottom right.
+    in property <int> radius-tl: 0;
+    in property <int> radius-tr: 0;
+    in property <int> radius-bl: 0;
+    in property <int> radius-br: 0;
     in property <int> opacity: 100;
     // 0 off, 1 clear, 2 glass, 3 frosted.
     in property <int> transparency: 0;
@@ -147,8 +153,12 @@ export global SettingsState {
     in property <color> titlebar-light-close: #ff5f57;
     // 0 full width, 1 tab on the left, 2 tab on the right.
     in property <int> titlebar-tab: 0;
-    // Rounded window corners, 0 to 24 pixels.
-    in property <int> titlebar-corner-radius: 0;
+    // Per-corner window rounding, 0 to 24 pixels. Top left, top right,
+    // bottom left, bottom right.
+    in property <int> titlebar-corner-tl: 0;
+    in property <int> titlebar-corner-tr: 0;
+    in property <int> titlebar-corner-bl: 0;
+    in property <int> titlebar-corner-br: 0;
     // True: draw a shadow under the title text.
     in property <bool> titlebar-shadow: false;
     // True: a click on the App icon opens the window menu.
@@ -242,6 +252,8 @@ export global SettingsState {
     in property <bool> update-ready: false;
     // Check for updates at startup and download them for the restart dialog.
     in property <bool> update-auto: false;
+    // Show the world clock column beside the month in the calendar panel.
+    in property <bool> world-clocks-enabled: true;
     // A line under "Copy system info", e.g. that it reached the clipboard.
     in-out property <string> about-note: "";
     callback check-updates();
@@ -344,6 +356,8 @@ export global SettingsState {
     in property <int> tasks-spacing: 4;
     // 1 = the task icons sit centred on the bar.
     in property <int> tasks-centered: 0;
+    // 1 = in a dock, task buttons grow as the pointer nears them.
+    in property <int> tasks-zoom: 0;
     // 1 = one task button per program.
     in property <int> tasks-group: 0;
     // Size the task icons show now, logical pixels.
@@ -581,87 +595,35 @@ export global SettingsState {
     callback scroll-side(int);
 }
 
-// A number with a minus and a plus button.
-component Stepper inherits Rectangle {
-    in property <int> value;
-    // Shown in place of the number when it is 0, when this is set.
-    in property <string> zero-text: "";
-    callback minus();
-    callback plus();
-
-    height: 26px;
-    border-radius: 4px;
-    background: PopupTheme.faint;
-
-    HorizontalLayout {
-        padding: 0px;
-        spacing: 0px;
-
-        Rectangle {
-            width: 26px;
-            height: 26px;
-            border-radius: 4px;
-            background: minus-ta.has-hover ? PopupTheme.hover : transparent;
-            Text {
-                text: "-";
-                width: 100%;
-                height: 100%;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                color: PopupTheme.text;
-                font-size: 15px;
-            }
-            minus-ta := TouchArea { clicked => { root.minus(); } }
-        }
-
-        Text {
-            horizontal-stretch: 1;
-            height: 26px;
-            text: (root.value == 0 && root.zero-text != "") ? root.zero-text : "\{root.value}";
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            color: PopupTheme.text;
-            font-size: 13px;
-        }
-
-        Rectangle {
-            width: 26px;
-            height: 26px;
-            border-radius: 4px;
-            background: plus-ta.has-hover ? PopupTheme.hover : transparent;
-            Text {
-                text: "+";
-                width: 100%;
-                height: 100%;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                color: PopupTheme.text;
-                font-size: 15px;
-            }
-            plus-ta := TouchArea { clicked => { root.plus(); } }
-        }
-    }
-}
-
 // A number dragged along a track, between low and high, with the value beside
-// it. The value saves when the mouse button is let go, so a drag does not
-// write the config file for every pixel it passes.
+// it. `step` rounds the number to a multiple of itself. `zero-text` shows in
+// place of the number when it is 0. `text-w` is the room kept for the value on
+// the right. The value saves when the mouse button is let go, so a drag does
+// not write the config file for every pixel it passes.
 component Slider inherits Rectangle {
     in property <int> value: 0;
     in property <int> low: 0;
     in property <int> high: 100;
+    in property <int> step: 1;
     // Text after the number, such as " px".
     in property <string> suffix: "";
+    // Shown in place of the number when it is 0, when this is set.
+    in property <string> zero-text: "";
+    // Room kept on the right for the value text.
+    in property <length> text-w: 52px;
     callback changed(int);
 
     height: 26px;
-    property <length> track-w: root.width - 52px;
+    property <length> track-w: root.width - root.text-w;
     property <bool> dragging: false;
     // Where the pointer is on the track while dragging, 0 to 1.
     property <float> drag-t: 0;
     // The number under the pointer while dragging, else the saved value.
     property <int> shown: root.dragging
-        ? Math.round(root.low + root.drag-t * (root.high - root.low))
+        ? Math.min(
+            root.high,
+            root.low + Math.round((root.drag-t * (root.high - root.low)) / Math.max(1, root.step)) * Math.max(1, root.step)
+        )
         : root.value;
     property <float> t: Math.clamp(
         (root.shown - root.low) / Math.max(1, root.high - root.low),
@@ -700,7 +662,7 @@ component Slider inherits Rectangle {
         y: 0px;
         width: parent.width - root.track-w - 8px;
         height: parent.height;
-        text: "\{root.shown}\{root.suffix}";
+        text: (root.shown == 0 && root.zero-text != "") ? root.zero-text : "\{root.shown}\{root.suffix}";
         horizontal-alignment: right;
         vertical-alignment: center;
         color: PopupTheme.text;
@@ -717,7 +679,7 @@ component Slider inherits Rectangle {
                 root.drag-t = Math.clamp((self.mouse-x - 6px) / Math.max(1px, root.track-w - 12px), 0, 1);
                 root.dragging = true;
             } else if (event.kind == PointerEventKind.up && root.dragging) {
-                root.changed(Math.round(root.low + root.drag-t * (root.high - root.low)));
+                root.changed(root.shown);
                 root.dragging = false;
             }
         }
@@ -2043,7 +2005,10 @@ component TitleBarPreview inherits Rectangle {
     property <length> win-h: 100px;
     property <length> bar-h: SettingsState.titlebar-height * 1px;
     property <bool> tabbed: SettingsState.titlebar-tab != 0;
-    property <int> corners: Math.max(0, SettingsState.titlebar-corner-radius);
+    property <int> corners-tl: Math.max(0, SettingsState.titlebar-corner-tl);
+    property <int> corners-tr: Math.max(0, SettingsState.titlebar-corner-tr);
+    property <int> corners-bl: Math.max(0, SettingsState.titlebar-corner-bl);
+    property <int> corners-br: Math.max(0, SettingsState.titlebar-corner-br);
     property <length> tab-w: Math.min(root.win-w, 260px);
     property <length> cap-x: SettingsState.titlebar-tab == 2 ? root.win-x + root.win-w - root.tab-w : root.win-x;
     property <length> cap-w: root.tabbed ? root.tab-w : root.win-w;
@@ -2074,7 +2039,10 @@ component TitleBarPreview inherits Rectangle {
         y: root.tabbed ? root.body-y : root.win-y;
         width: root.win-w;
         height: root.tabbed ? root.body-h : root.win-h;
-        border-radius: root.corners * 1px;
+        border-top-left-radius: root.corners-tl * 1px;
+        border-top-right-radius: root.corners-tr * 1px;
+        border-bottom-left-radius: root.corners-bl * 1px;
+        border-bottom-right-radius: root.corners-br * 1px;
         background: SettingsState.titlebar-caption;
         border-width: root.tabbed ? 0px : root.thick * 1px;
         border-color: SettingsState.titlebar-accent-border ? PopupTheme.accent : SettingsState.titlebar-border;
@@ -2093,7 +2061,8 @@ component TitleBarPreview inherits Rectangle {
         y: root.win-y;
         width: root.cap-w;
         height: root.bar-h;
-        border-radius: root.corners * 1px;
+        border-top-left-radius: root.corners-tl * 1px;
+        border-top-right-radius: root.corners-tr * 1px;
         background: SettingsState.titlebar-gradient == 1
             ? @linear-gradient(90deg, SettingsState.titlebar-caption 0%, SettingsState.titlebar-caption-end 100%)
             : (SettingsState.titlebar-gradient == 2
@@ -2106,7 +2075,8 @@ component TitleBarPreview inherits Rectangle {
         y: root.win-y;
         width: root.cap-w;
         height: root.bar-h;
-        border-radius: root.corners * 1px;
+        border-top-left-radius: root.corners-tl * 1px;
+        border-top-right-radius: root.corners-tr * 1px;
         background: @linear-gradient(180deg, #ffffff4c 0%, #ffffff00 48%, #0000002c 100%);
     }
     if SettingsState.titlebar-surface == 2 : Rectangle {
@@ -2114,7 +2084,8 @@ component TitleBarPreview inherits Rectangle {
         y: root.win-y;
         width: root.cap-w;
         height: root.bar-h;
-        border-radius: root.corners * 1px;
+        border-top-left-radius: root.corners-tl * 1px;
+        border-top-right-radius: root.corners-tr * 1px;
         background: @linear-gradient(180deg, #f2f5f956 0%, #e2eaf22c 100%);
     }
     // The frame around the whole window.
@@ -2123,7 +2094,10 @@ component TitleBarPreview inherits Rectangle {
         y: root.win-y;
         width: root.win-w;
         height: root.win-h;
-        border-radius: root.corners * 1px;
+        border-top-left-radius: root.corners-tl * 1px;
+        border-top-right-radius: root.corners-tr * 1px;
+        border-bottom-left-radius: root.corners-bl * 1px;
+        border-bottom-right-radius: root.corners-br * 1px;
         border-width: root.thick * 1px;
         border-color: SettingsState.titlebar-accent-border ? PopupTheme.accent : SettingsState.titlebar-border;
         background: transparent;
@@ -3133,17 +3107,19 @@ export component SettingsWindow inherits Window {
             }
         }
 
-        SettingRow {
+        if SettingsState.volume-enabled : SettingRow {
             label: "Wheel step";
             help: "How many percent one notch of the mouse wheel changes the volume. It works over any bar, whether or not a bar shows the volume module.";
             help-id: 4093;
-            Stepper {
+            Slider {
                 x: 150px;
                 width: 250px;
                 y: 1px;
+                low: 1;
+                high: 10;
                 value: SettingsState.volume-steps;
-                minus => { SettingsState.step("volume.steps", -1); }
-                plus => { SettingsState.step("volume.steps", 1); }
+                suffix: "%";
+                changed(v) => { SettingsState.choose("volume.steps", v); }
             }
         }
 
@@ -3625,42 +3601,93 @@ export component SettingsWindow inherits Window {
             }
         }
         SettingRow {
-            label: "Corners";
-            help: "Round the window corners, 0 to 24 px. The cut corners show the desktop and the mouse passes through.";
+            label: "Top left corner";
+            help: "Round the window's top left corner, 0 to 24 px. The cut corners show the desktop and the mouse passes through.";
             help-id: 4049;
-            Stepper {
+            Slider {
                 x: 150px;
                 width: 250px;
                 y: 1px;
-                value: SettingsState.titlebar-corner-radius;
-                minus => { SettingsState.step("titlebar.corner_radius", -1); }
-                plus => { SettingsState.step("titlebar.corner_radius", 1); }
+                low: 0;
+                high: 24;
+                value: SettingsState.titlebar-corner-tl;
+                suffix: " px";
+                changed(v) => { SettingsState.choose("titlebar.corner_radius_top_left", v); }
+            }
+        }
+        SettingRow {
+            label: "Top right corner";
+            help: "Round the window's top right corner, 0 to 24 px. The cut corners show the desktop and the mouse passes through.";
+            help-id: 4098;
+            Slider {
+                x: 150px;
+                width: 250px;
+                y: 1px;
+                low: 0;
+                high: 24;
+                value: SettingsState.titlebar-corner-tr;
+                suffix: " px";
+                changed(v) => { SettingsState.choose("titlebar.corner_radius_top_right", v); }
+            }
+        }
+        SettingRow {
+            label: "Bottom left corner";
+            help: "Round the window's bottom left corner, 0 to 24 px. The cut corners show the desktop and the mouse passes through.";
+            help-id: 4099;
+            Slider {
+                x: 150px;
+                width: 250px;
+                y: 1px;
+                low: 0;
+                high: 24;
+                value: SettingsState.titlebar-corner-bl;
+                suffix: " px";
+                changed(v) => { SettingsState.choose("titlebar.corner_radius_bottom_left", v); }
+            }
+        }
+        SettingRow {
+            label: "Bottom right corner";
+            help: "Round the window's bottom right corner, 0 to 24 px. The cut corners show the desktop and the mouse passes through.";
+            help-id: 4100;
+            Slider {
+                x: 150px;
+                width: 250px;
+                y: 1px;
+                low: 0;
+                high: 24;
+                value: SettingsState.titlebar-corner-br;
+                suffix: " px";
+                changed(v) => { SettingsState.choose("titlebar.corner_radius_bottom_right", v); }
             }
         }
         SettingRow {
             label: "Caption height";
             help: "Height of the title bar caption, 18 to 48 px.";
             help-id: 4007;
-            Stepper {
+            Slider {
                 x: 150px;
                 width: 250px;
                 y: 1px;
+                low: 18;
+                high: 48;
                 value: SettingsState.titlebar-height;
-                minus => { SettingsState.step("titlebar.height", -1); }
-                plus => { SettingsState.step("titlebar.height", 1); }
+                suffix: " px";
+                changed(v) => { SettingsState.choose("titlebar.height", v); }
             }
         }
         SettingRow {
             label: "Border thickness";
             help: "Thickness of the border around the window, 1 to 4 px.";
             help-id: 4008;
-            Stepper {
+            Slider {
                 x: 150px;
                 width: 250px;
                 y: 1px;
+                low: 1;
+                high: 4;
                 value: SettingsState.titlebar-thickness;
-                minus => { SettingsState.step("titlebar.thickness", -1); }
-                plus => { SettingsState.step("titlebar.thickness", 1); }
+                suffix: " px";
+                changed(v) => { SettingsState.choose("titlebar.thickness", v); }
             }
         }
         SettingRow {
@@ -3781,26 +3808,30 @@ export component SettingsWindow inherits Window {
             label: "Button size";
             help: "Width of each title bar button, 24 to 80 px.";
             help-id: 4044;
-            Stepper {
+            Slider {
                 x: 150px;
                 width: 250px;
                 y: 1px;
+                low: 24;
+                high: 80;
                 value: SettingsState.titlebar-button-width;
-                minus => { SettingsState.step("titlebar.button_width", -1); }
-                plus => { SettingsState.step("titlebar.button_width", 1); }
+                suffix: " px";
+                changed(v) => { SettingsState.choose("titlebar.button_width", v); }
             }
         }
         SettingRow {
             label: "Button spacing";
             help: "Empty space between title bar buttons, 0 to 16 px.";
             help-id: 4045;
-            Stepper {
+            Slider {
                 x: 150px;
                 width: 250px;
                 y: 1px;
+                low: 0;
+                high: 16;
                 value: SettingsState.titlebar-button-gap;
-                minus => { SettingsState.step("titlebar.button_gap", -1); }
-                plus => { SettingsState.step("titlebar.button_gap", 1); }
+                suffix: " px";
+                changed(v) => { SettingsState.choose("titlebar.button_gap", v); }
             }
         }
         if SettingsState.titlebar-button-style != 3 : SettingRow {
@@ -4514,13 +4545,16 @@ export component SettingsWindow inherits Window {
         // while a spacer on the bar is picked.
         if SettingsState.spacer-zone >= 0 && SettingsState.spacer-index >= 0 : SettingRow {
             label: "Spacer size";
-            Stepper {
+            Slider {
                 x: 150px;
                 width: 250px;
                 y: 1px;
+                low: 0;
+                high: 4000;
+                step: 4;
                 value: SettingsState.spacer-size;
-                minus => { SettingsState.set-spacer-size(SettingsState.spacer-size - 4); }
-                plus => { SettingsState.set-spacer-size(SettingsState.spacer-size + 4); }
+                suffix: " px";
+                changed(v) => { SettingsState.set-spacer-size(v); }
             }
         }
 
@@ -4584,7 +4618,7 @@ export component SettingsWindow inherits Window {
             }
         }
 
-        SettingRow {
+        if SettingsState.mode != 2 : SettingRow {
             label: "Auto-hide";
             help: "Yes takes the bar off its edge. Move the mouse to that edge and the bar comes back. It goes away again when the mouse leaves it.";
             help-id: 4011;
@@ -4602,42 +4636,51 @@ export component SettingsWindow inherits Window {
             label: "Bar thickness";
             help: "Bar thickness, 32 to 120 px. On an island this is the height of the open row; the closed capsule stays 32 px.";
             help-id: 4012;
-            Stepper {
+            Slider {
                 x: 150px;
                 width: 250px;
                 y: 1px;
+                low: 32;
+                high: 120;
+                step: 2;
                 value: SettingsState.thickness;
-                minus => { SettingsState.step("thickness", -2); }
-                plus => { SettingsState.step("thickness", 2); }
+                suffix: " px";
+                changed(v) => { SettingsState.choose("thickness", v); }
             }
         }
 
-        SettingRow {
+        if SettingsState.mode != 0 : SettingRow {
             label: "Dock maximum";
-            help: "Longest dock or island, in dock or island mode. 0 means one third of the screen edge for a dock, and the whole edge for an island.";
+            help: "Longest dock or island, in dock or island mode. It cannot be longer than the screen edge. 0 means one third of the screen edge for a dock, and the whole edge for an island.";
             help-id: 4013;
-            Stepper {
+            Slider {
                 x: 150px;
                 width: 250px;
                 y: 1px;
+                low: 0;
+                high: SettingsState.dock-max-limit;
+                step: 20;
                 value: SettingsState.dock-max-length;
+                suffix: " px";
                 zero-text: "1/3 of the edge";
-                minus => { SettingsState.step("dock_max_length", -20); }
-                plus => { SettingsState.step("dock_max_length", 20); }
+                text-w: 96px;
+                changed(v) => { SettingsState.choose("dock_max_length", v); }
             }
         }
 
-        SettingRow {
+        if SettingsState.mode != 0 : SettingRow {
             label: "Dock margin";
             help: "Gap between the dock or island and the screen edge, in dock or island mode.";
             help-id: 4014;
-            Stepper {
+            Slider {
                 x: 150px;
                 width: 250px;
                 y: 1px;
+                low: 0;
+                high: 200;
                 value: SettingsState.dock-margin;
-                minus => { SettingsState.step("dock_margin", -1); }
-                plus => { SettingsState.step("dock_margin", 1); }
+                suffix: " px";
+                changed(v) => { SettingsState.choose("dock_margin", v); }
             }
         }
 
@@ -4645,13 +4688,15 @@ export component SettingsWindow inherits Window {
             label: "End padding";
             help: "Empty space at both ends of the bar.";
             help-id: 4015;
-            Stepper {
+            Slider {
                 x: 150px;
                 width: 250px;
                 y: 1px;
+                low: 0;
+                high: 200;
                 value: SettingsState.padding;
-                minus => { SettingsState.step("padding", -1); }
-                plus => { SettingsState.step("padding", 1); }
+                suffix: " px";
+                changed(v) => { SettingsState.choose("padding", v); }
             }
         }
 
@@ -4659,13 +4704,15 @@ export component SettingsWindow inherits Window {
             label: "Item spacing";
             help: "Gap between two items.";
             help-id: 4016;
-            Stepper {
+            Slider {
                 x: 150px;
                 width: 250px;
                 y: 1px;
+                low: 0;
+                high: 200;
                 value: SettingsState.spacing;
-                minus => { SettingsState.step("spacing", -1); }
-                plus => { SettingsState.step("spacing", 1); }
+                suffix: " px";
+                changed(v) => { SettingsState.choose("spacing", v); }
             }
         }
 
@@ -4698,17 +4745,71 @@ export component SettingsWindow inherits Window {
         }
 
         SettingRow {
-            label: "Corners";
-            help: "Round the bar's corners, 0 to 40 px.";
+            label: "Top left corner";
+            help: "Round the bar's top left corner, 0 to 40 px.";
             help-id: 4017;
-            Stepper {
+            Slider {
                 x: 150px;
                 width: 250px;
                 y: 1px;
-                value: SettingsState.radius;
+                low: 0;
+                high: 40;
+                step: 2;
+                value: SettingsState.radius-tl;
+                suffix: " px";
                 zero-text: "Square";
-                minus => { SettingsState.step("radius", -2); }
-                plus => { SettingsState.step("radius", 2); }
+                changed(v) => { SettingsState.choose("radius_top_left", v); }
+            }
+        }
+        SettingRow {
+            label: "Top right corner";
+            help: "Round the bar's top right corner, 0 to 40 px.";
+            help-id: 4101;
+            Slider {
+                x: 150px;
+                width: 250px;
+                y: 1px;
+                low: 0;
+                high: 40;
+                step: 2;
+                value: SettingsState.radius-tr;
+                suffix: " px";
+                zero-text: "Square";
+                changed(v) => { SettingsState.choose("radius_top_right", v); }
+            }
+        }
+        SettingRow {
+            label: "Bottom left corner";
+            help: "Round the bar's bottom left corner, 0 to 40 px.";
+            help-id: 4102;
+            Slider {
+                x: 150px;
+                width: 250px;
+                y: 1px;
+                low: 0;
+                high: 40;
+                step: 2;
+                value: SettingsState.radius-bl;
+                suffix: " px";
+                zero-text: "Square";
+                changed(v) => { SettingsState.choose("radius_bottom_left", v); }
+            }
+        }
+        SettingRow {
+            label: "Bottom right corner";
+            help: "Round the bar's bottom right corner, 0 to 40 px.";
+            help-id: 4103;
+            Slider {
+                x: 150px;
+                width: 250px;
+                y: 1px;
+                low: 0;
+                high: 40;
+                step: 2;
+                value: SettingsState.radius-br;
+                suffix: " px";
+                zero-text: "Square";
+                changed(v) => { SettingsState.choose("radius_bottom_right", v); }
             }
         }
 
@@ -4716,13 +4817,15 @@ export component SettingsWindow inherits Window {
             label: "Opacity";
             help: "How solid the bar is, 20 to 100.";
             help-id: 4018;
-            Stepper {
+            Slider {
                 x: 150px;
                 width: 250px;
                 y: 1px;
+                low: 20;
+                high: 100;
                 value: SettingsState.opacity;
-                minus => { SettingsState.step("opacity", -5); }
-                plus => { SettingsState.step("opacity", 5); }
+                suffix: "%";
+                changed(v) => { SettingsState.choose("opacity", v); }
             }
         }
 
@@ -5363,13 +5466,16 @@ export component SettingsWindow inherits Window {
         }
         if SettingsState.wallpaper-mode == 2 && SettingsState.wallpaper-target == 0 : SettingRow {
             label: "Every (minutes)";
-            Stepper {
+            Slider {
                 x: 150px;
                 width: 250px;
                 y: 1px;
+                low: 1;
+                high: 1440;
+                step: 5;
                 value: SettingsState.wallpaper-interval;
-                minus => { SettingsState.step("wallpaper.interval", -5); }
-                plus => { SettingsState.step("wallpaper.interval", 5); }
+                suffix: " min";
+                changed(v) => { SettingsState.choose("wallpaper.interval", v); }
             }
         }
         if SettingsState.wallpaper-mode == 2 && SettingsState.wallpaper-target == 0 : SettingRow {
@@ -6093,13 +6199,15 @@ export component SettingsWindow inherits Window {
             label: "Contrast";
             help: "How sharply the icon changes from the dark color to the light color, 0 to 100. Each 20 points doubles the sharpness. 0 blends the two colors smoothly; 100 makes a hard cut.";
             help-id: 4083;
-            Stepper {
+            Slider {
                 x: 150px;
                 width: 250px;
                 y: 1px;
+                low: 0;
+                high: 100;
+                step: 5;
                 value: SettingsState.icons-contrast;
-                minus => { SettingsState.step("icons.contrast", -5); }
-                plus => { SettingsState.step("icons.contrast", 5); }
+                changed(v) => { SettingsState.choose("icons.contrast", v); }
             }
         }
 
@@ -6276,19 +6384,35 @@ export component SettingsWindow inherits Window {
                     key: "clock.background";
                 }
             }
+            // World clocks: shared by the Clock and Date modules, because both
+            // open the same calendar panel.
+            if SettingsState.module-kinds[SettingsState.page - 10] == "clock" || SettingsState.module-kinds[SettingsState.page - 10] == "calendar" : SettingRow {
+                label: "World clocks";
+                help: "When on, the calendar panel shows a column of clocks for other cities beside the month. Add or remove cities in that column. This option is shared by the Clock and Date modules.";
+                help-id: 4096;
+                Check {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    text: "Show world clocks";
+                    checked: SettingsState.world-clocks-enabled;
+                    toggled(v) => { SettingsState.choose("world_clocks.enabled", v ? 1 : 0); }
+                }
+            }
 
             // Launcher: how many rows the automatic app list shows.
             if SettingsState.module-kinds[SettingsState.page - 10] == "launcher" : SettingRow {
                 label: "App rows";
                 help: "The automatic layout shows this many app rows before it scrolls. A custom layout uses the section sizes you set.";
                 help-id: 4023;
-                Stepper {
+                Slider {
                     x: 150px;
                     width: 250px;
                     y: 1px;
+                    low: 3;
+                    high: 40;
                     value: SettingsState.launcher-rows;
-                    minus => { SettingsState.step("launcher.max_rows", -1); }
-                    plus => { SettingsState.step("launcher.max_rows", 1); }
+                    changed(v) => { SettingsState.choose("launcher.max_rows", v); }
                 }
             }
 
@@ -6733,13 +6857,16 @@ export component SettingsWindow inherits Window {
             }
             if SettingsState.module-kinds[SettingsState.page - 10] == "tasks" : SettingRow {
                 label: "Spacing";
-                Stepper {
+                Slider {
                     x: 150px;
                     width: 250px;
                     y: 1px;
+                    low: 0;
+                    high: 24;
+                    step: 2;
                     value: SettingsState.tasks-spacing;
-                    minus => { SettingsState.step("tasks.spacing", -2); }
-                    plus => { SettingsState.step("tasks.spacing", 2); }
+                    suffix: " px";
+                    changed(v) => { SettingsState.choose("tasks.spacing", v); }
                 }
             }
             if SettingsState.module-kinds[SettingsState.page - 10] == "tasks" : SettingRow {
@@ -6751,6 +6878,19 @@ export component SettingsWindow inherits Window {
                     options: ["Off", "On"];
                     selected: SettingsState.tasks-centered;
                     picked(v) => { SettingsState.choose("tasks.centered", v); }
+                }
+            }
+            if SettingsState.module-kinds[SettingsState.page - 10] == "tasks" && SettingsState.dock : SettingRow {
+                label: "Dock zoom";
+                help: "In a dock, task buttons grow as the pointer nears them, like the macOS dock. Off keeps every button the same size.";
+                help-id: 4097;
+                Pick {
+                    x: 150px;
+                    width: 250px;
+                    y: 1px;
+                    options: ["Off", "On"];
+                    selected: SettingsState.tasks-zoom;
+                    picked(v) => { SettingsState.choose("tasks.zoom", v); }
                 }
             }
             if SettingsState.module-kinds[SettingsState.page - 10] == "tasks" : SettingRow {
@@ -7432,26 +7572,28 @@ export component SettingsWindow inherits Window {
                 label: "Recent items";
                 help: "The menu keeps this many recent items. The oldest drops off the list.";
                 help-id: 4049;
-                Stepper {
+                Slider {
                     x: 150px;
                     y: 1px;
                     width: 250px;
+                    low: 3;
+                    high: 10;
                     value: SettingsState.clipboard-items;
-                    minus => { SettingsState.step("clipboard.items", -1); }
-                    plus => { SettingsState.step("clipboard.items", 1); }
+                    changed(v) => { SettingsState.choose("clipboard.items", v); }
                 }
             }
             if SettingsState.module-kinds[SettingsState.page - 10] == "clipboard" : SettingRow {
                 label: "Pinned items";
                 help: "The menu can hold this many pinned items. A new pin beyond the limit drops the oldest pin.";
                 help-id: 4050;
-                Stepper {
+                Slider {
                     x: 150px;
                     y: 1px;
                     width: 250px;
+                    low: 1;
+                    high: 5;
                     value: SettingsState.clipboard-pins;
-                    minus => { SettingsState.step("clipboard.pins", -1); }
-                    plus => { SettingsState.step("clipboard.pins", 1); }
+                    changed(v) => { SettingsState.choose("clipboard.pins", v); }
                 }
             }
 
@@ -7494,13 +7636,15 @@ export component SettingsWindow inherits Window {
                 label: "Snooze";
                 help: "The Snooze button on an alarm toast rings the alarm again after this many minutes (1 to 60).";
                 help-id: 4057;
-                Stepper {
+                Slider {
                     x: 150px;
                     y: 1px;
                     width: 250px;
+                    low: 1;
+                    high: 60;
                     value: SettingsState.alerts-snooze;
-                    minus => { SettingsState.step("alerts.snooze", -1); }
-                    plus => { SettingsState.step("alerts.snooze", 1); }
+                    suffix: " min";
+                    changed(v) => { SettingsState.choose("alerts.snooze", v); }
                 }
             }
         }

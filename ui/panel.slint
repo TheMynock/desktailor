@@ -36,6 +36,10 @@ export struct TaskItem {
     // the same geometry the buttons have.
     x: length,
     width: length,
+    // Dock zoom: the icon size this button shows now, and how much bigger the
+    // button is than its place in the layout (centred on it).
+    icon-size: length,
+    grow: length,
 }
 
 export struct AppItem {
@@ -75,6 +79,14 @@ export struct CalendarDay {
     holiday: bool,
     reminder: bool,
     selected: bool,
+}
+
+// One world clock in the calendar window: the city, the time there, and the
+// short weekday when its date is not today here.
+export struct WorldClockItem {
+    city: string,
+    time: string,
+    day: string,
 }
 
 // One row of a right-click menu.
@@ -585,17 +597,17 @@ component TasksModule inherits Rectangle {
         idx: i;
         data: task;
         vertical: root.vertical;
-        icon-size: root.icon-size;
         raised: root.raised;
         bar-background: root.bar-background;
         tint: root.tint;
         has-tint: root.has-tint;
         // The raised buttons have a 1 px gap, so each one reads as its own
         // pressed or raised box. Only running windows are raised.
-        x: root.vertical ? 1px : task.x + ((root.raised && task.running) ? 1px : 0px);
-        y: root.vertical ? task.x + ((root.raised && task.running) ? 1px : 0px) : ((root.raised && task.running) ? 1px : 0px);
-        width: root.vertical ? root.width - ((root.raised && task.running) ? 2px : 0px) : task.width - ((root.raised && task.running) ? 2px : 0px);
-        height: root.vertical ? 40px : root.height - ((root.raised && task.running) ? 2px : 0px);
+        x: root.vertical ? 1px : task.x - task.grow / 2 + ((root.raised && task.running) ? 1px : 0px);
+        y: root.vertical ? task.x - task.grow / 2 + ((root.raised && task.running) ? 1px : 0px) : ((root.raised && task.running) ? 1px : 0px);
+        width: root.vertical ? root.width - ((root.raised && task.running) ? 2px : 0px) : task.width + task.grow - ((root.raised && task.running) ? 2px : 0px);
+        height: root.vertical ? task.width + task.grow - ((root.raised && task.running) ? 2px : 0px) : root.height - ((root.raised && task.running) ? 2px : 0px);
+        icon-size: task.icon-size;
     }
 
     // Quick Launch: the divider between the pinned apps and the open windows.
@@ -5545,6 +5557,13 @@ export component CalendarWindow inherits Window {
     in-out property <string> alarm-input: "";
     // The new alarm rings once instead of every day.
     in-out property <bool> alarm-once: false;
+    // World clocks beside the month: whether the column shows, the cities
+    // shown, and the cities that can still be added while the city list is
+    // open. The window is wider while the column shows.
+    in property <bool> world-enabled: false;
+    in property <[WorldClockItem]> world-clocks;
+    in property <[string]> world-options;
+    in-out property <bool> world-menu: false;
     // Alarm time: hour is always 0..23 here; the display and the pickers
     // follow the clock's 12/24-hour setting.
     in property <bool> clock-24h: false;
@@ -5561,7 +5580,11 @@ export component CalendarWindow inherits Window {
     property <string> alarm-minute-text: (root.alarm-minute < 10 ? "0" : "") + "\{root.alarm-minute}";
     property <string> alarm-ampm-text: root.alarm-hour < 12 ? "AM" : "PM";
     property <length> alarm-label-x: root.clock-24h ? 130px : 180px;
-    property <length> cell-w: (root.width - 16px) / 7;
+    // The month and alarm side keeps its width; the world clock column adds
+    // to the window on the right.
+    property <length> left-w: 360px;
+    property <length> world-w: 200px;
+    property <length> cell-w: (root.left-w - 16px) / 7;
     property <length> cell-h: 32px;
     property <length> grid-top: 68px;
     // Move the keyboard focus into the reminder box.
@@ -5578,6 +5601,8 @@ export component CalendarWindow inherits Window {
     callback add-alarm(int, int, bool);
     callback remove-alarm(int);
     callback alarm-input-changed(string);
+    callback add-world(string);
+    callback remove-world(int);
 
     background: PopupTheme.background;
     default-font-family: PopupTheme.font;
@@ -5683,7 +5708,7 @@ export component CalendarWindow inherits Window {
     Text {
         x: 12px;
         y: 268px;
-        width: root.width - 24px;
+        width: root.left-w - 24px;
         height: 20px;
         text: root.selected-label;
         color: PopupTheme.text;
@@ -5695,7 +5720,7 @@ export component CalendarWindow inherits Window {
     if root.selected-holiday != "" : Text {
         x: 12px;
         y: 288px;
-        width: root.width - 24px;
+        width: root.left-w - 24px;
         height: 14px;
         text: root.selected-holiday;
         color: PopupTheme.holiday;
@@ -5707,7 +5732,7 @@ export component CalendarWindow inherits Window {
     Rectangle {
         x: 10px;
         y: 304px;
-        width: root.width - 20px;
+        width: root.left-w - 20px;
         height: 114px;
         border-radius: 5px;
         background: PopupTheme.faint;
@@ -5762,7 +5787,7 @@ export component CalendarWindow inherits Window {
     Rectangle {
         x: 10px;
         y: 424px;
-        width: root.width - 88px;
+        width: root.left-w - 88px;
         height: 30px;
         border-radius: 4px;
         background: PopupTheme.faint;
@@ -5791,7 +5816,7 @@ export component CalendarWindow inherits Window {
         }
     }
     Rectangle {
-        x: root.width - 74px;
+        x: root.left-w - 74px;
         y: 424px;
         width: 64px;
         height: 30px;
@@ -5813,7 +5838,7 @@ export component CalendarWindow inherits Window {
     Text {
         x: 12px;
         y: 464px;
-        width: root.width - 128px;
+        width: root.left-w - 128px;
         height: 18px;
         text: "Alarms";
         color: PopupTheme.dim;
@@ -5823,7 +5848,7 @@ export component CalendarWindow inherits Window {
         overflow: elide;
     }
     Rectangle {
-        x: root.width - 108px;
+        x: root.left-w - 108px;
         y: 460px;
         width: 96px;
         height: 22px;
@@ -5869,7 +5894,7 @@ export component CalendarWindow inherits Window {
     Rectangle {
         x: 10px;
         y: 484px;
-        width: root.width - 20px;
+        width: root.left-w - 20px;
         height: 80px;
         border-radius: 5px;
         background: PopupTheme.faint;
@@ -5991,7 +6016,7 @@ export component CalendarWindow inherits Window {
     Rectangle {
         x: root.alarm-label-x;
         y: 570px;
-        width: root.width - 74px - 6px - root.alarm-label-x;
+        width: root.left-w - 74px - 6px - root.alarm-label-x;
         height: 30px;
         border-radius: 4px;
         background: PopupTheme.faint;
@@ -6020,7 +6045,7 @@ export component CalendarWindow inherits Window {
         }
     }
     Rectangle {
-        x: root.width - 74px;
+        x: root.left-w - 74px;
         y: 570px;
         width: 64px;
         height: 30px;
@@ -6038,17 +6063,162 @@ export component CalendarWindow inherits Window {
         alarm-add := TouchArea { clicked => { root.add-alarm(root.alarm-hour, root.alarm-minute, root.alarm-once); } }
     }
 
+    // World clocks: a column beside the month with the time in each chosen
+    // city. The column shows only when the option is on.
+    if root.world-enabled : Rectangle {
+        x: root.left-w;
+        y: 0px;
+        width: root.world-w;
+        height: root.height;
+        background: transparent;
+        Rectangle {
+            x: 0px;
+            y: 12px;
+            width: 1px;
+            height: parent.height - 24px;
+            background: PopupTheme.faint;
+        }
+        Text {
+            x: 12px;
+            y: 10px;
+            width: parent.width - 24px;
+            height: 24px;
+            text: "World clocks";
+            color: PopupTheme.dim;
+            font-size: 11px;
+            font-weight: 600;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        for wc[i] in root.world-clocks : Rectangle {
+            x: 0px;
+            y: 40px + i * 46px;
+            width: parent.width;
+            height: 44px;
+            Text {
+                x: 12px;
+                y: 2px;
+                width: parent.width - 50px;
+                height: 20px;
+                text: wc.city;
+                color: PopupTheme.text;
+                font-size: 12px;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Text {
+                x: 12px;
+                y: 21px;
+                width: parent.width - 50px;
+                height: 18px;
+                text: wc.day == "" ? wc.time : wc.time + "  " + wc.day;
+                color: PopupTheme.dim;
+                font-size: 11px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Rectangle {
+                x: parent.width - 32px;
+                y: 11px;
+                width: 24px;
+                height: 22px;
+                border-radius: 3px;
+                background: world-remove.has-hover ? PopupTheme.hover : transparent;
+                Text {
+                    width: 100%;
+                    height: 100%;
+                    text: "×";
+                    color: world-remove.has-hover ? PopupTheme.text : PopupTheme.dim;
+                    font-size: 11px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                world-remove := TouchArea { clicked => { root.remove-world(i); } }
+            }
+        }
+        // Add city: opens the list of cities not shown yet.
+        Rectangle {
+            x: 12px;
+            y: 44px + root.world-clocks.length * 46px;
+            width: parent.width - 24px;
+            height: 28px;
+            border-radius: 4px;
+            background: world-add.has-hover ? PopupTheme.hover : PopupTheme.faint;
+            Text {
+                width: 100%;
+                height: 100%;
+                text: root.world-clocks.length >= 8 || root.world-options.length == 0 ? "No more cities" : "+ Add city";
+                color: root.world-options.length == 0 && root.world-clocks.length < 8 ? PopupTheme.dim : PopupTheme.text;
+                font-size: 11px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            world-add := TouchArea {
+                clicked => {
+                    if root.world-clocks.length < 8 && root.world-options.length > 0 {
+                        root.world-menu = true;
+                    }
+                }
+            }
+        }
+    }
+
+    // The city list, over the world clock column.
+    if root.world-menu : Rectangle {
+        x: root.left-w;
+        y: 0px;
+        width: root.world-w;
+        height: root.height;
+        TouchArea { clicked => { root.world-menu = false; } }
+        Rectangle {
+            x: 6px;
+            y: 8px;
+            width: parent.width - 12px;
+            height: Math.min(root.height - 16px, root.world-options.length * 26px + 8px);
+            border-radius: 6px;
+            background: PopupTheme.background;
+            border-color: PopupTheme.hover;
+            border-width: 1px;
+            for option[i] in root.world-options : Rectangle {
+                x: 4px;
+                y: 4px + i * 26px;
+                width: parent.width - 8px;
+                height: 24px;
+                border-radius: 4px;
+                background: wo-ta.has-hover ? PopupTheme.hover : transparent;
+                Text {
+                    x: 8px;
+                    y: 0px;
+                    width: parent.width - 16px;
+                    height: 24px;
+                    text: option;
+                    color: PopupTheme.text;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                wo-ta := TouchArea {
+                    clicked => {
+                        root.world-menu = false;
+                        root.add-world(option);
+                    }
+                }
+            }
+        }
+    }
+
     // The hour list, over the window above the alarm row.
     if root.alarm-menu == 1 : Rectangle {
         x: 0px;
         y: 0px;
-        width: root.width;
+        width: root.left-w;
         height: root.height;
         TouchArea { clicked => { root.alarm-menu = 0; } }
         hour-menu := Rectangle {
             x: 10px;
             y: 566px - self.height;
-            width: root.width - 20px;
+            width: root.left-w - 20px;
             height: (root.clock-24h ? 4 : 3) * 28px + 8px;
             border-radius: 6px;
             background: PopupTheme.background;
@@ -6092,13 +6262,13 @@ export component CalendarWindow inherits Window {
     if root.alarm-menu == 2 : Rectangle {
         x: 0px;
         y: 0px;
-        width: root.width;
+        width: root.left-w;
         height: root.height;
         TouchArea { clicked => { root.alarm-menu = 0; } }
         minute-menu := Rectangle {
             x: 10px;
             y: 566px - self.height;
-            width: root.width - 20px;
+            width: root.left-w - 20px;
             height: 10 * 28px + 8px;
             border-radius: 6px;
             background: PopupTheme.background;
@@ -6132,13 +6302,13 @@ export component CalendarWindow inherits Window {
     if root.alarm-menu == 3 : Rectangle {
         x: 0px;
         y: 0px;
-        width: root.width;
+        width: root.left-w;
         height: root.height;
         TouchArea { clicked => { root.alarm-menu = 0; } }
         ampm-menu := Rectangle {
             x: 10px;
             y: 566px - self.height;
-            width: root.width - 20px;
+            width: root.left-w - 20px;
             height: 36px;
             border-radius: 6px;
             background: PopupTheme.background;
@@ -7546,8 +7716,11 @@ export component PanelWindow inherits Window {
     in property <color> launcher-glyph-edge: #404040;
     // 0 no date, 1 the date below the time, 2 beside it.
     in property <int> clock-date: 1;
-    // `[bar.panel] radius`: round corners, in logical pixels.
-    in property <length> corner-radius: 0px;
+    // `[bar.panel] radius_*`: round each corner, in logical pixels.
+    in property <length> corner-radius-tl: 0px;
+    in property <length> corner-radius-tr: 0px;
+    in property <length> corner-radius-bl: 0px;
+    in property <length> corner-radius-br: 0px;
     // `[bar.panel] module_style`: 0 plain, 1 pills, 2 underline.
     in property <int> module-style: 0;
     // `[bar.panel] dividers`: a thin line between modules.
@@ -7559,6 +7732,12 @@ export component PanelWindow inherits Window {
     in property <bool> island: false;
     // True while the island shows only its small pill, not the module row.
     in property <bool> island-compact: false;
+    // An island with every corner radius left at 0 keeps its pill shape.
+    property <bool> island-pill: root.island
+        && root.corner-radius-tl <= 0px
+        && root.corner-radius-tr <= 0px
+        && root.corner-radius-bl <= 0px
+        && root.corner-radius-br <= 0px;
     // The time shown in the compact pill, from host.rs. The short one has
     // no am/pm mark, for the narrow pill along a side.
     in property <string> compact-time: "";
@@ -7594,7 +7773,10 @@ export component PanelWindow inherits Window {
         y: 0px;
         width: 100%;
         height: 100%;
-        border-radius: root.island && root.corner-radius <= 0px ? root.height / 2 : root.corner-radius;
+        border-top-left-radius: root.island-pill ? root.height / 2 : root.corner-radius-tl;
+        border-top-right-radius: root.island-pill ? root.height / 2 : root.corner-radius-tr;
+        border-bottom-left-radius: root.island-pill ? root.height / 2 : root.corner-radius-bl;
+        border-bottom-right-radius: root.island-pill ? root.height / 2 : root.corner-radius-br;
         background: root.bar-background;
     }
 

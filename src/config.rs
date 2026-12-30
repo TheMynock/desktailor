@@ -186,6 +186,11 @@ pub struct PanelCfg {
     pub font: String,
     /// Round the bar's corners by this many logical pixels. 0 is square.
     pub radius: i32,
+    /// Per-corner rounding, logical pixels. None uses `radius`.
+    pub radius_top_left: Option<i32>,
+    pub radius_top_right: Option<i32>,
+    pub radius_bottom_left: Option<i32>,
+    pub radius_bottom_right: Option<i32>,
     /// How solid the bar is, percent. Only a `transparency` other than "off"
     /// shows the desktop through it.
     pub opacity: i32,
@@ -249,6 +254,19 @@ impl ModuleStyle {
     }
 }
 
+impl PanelCfg {
+    /// The four corner radii: top left, top right, bottom left, bottom right.
+    /// A corner with no value of its own uses `radius`.
+    pub fn radii(&self) -> [i32; 4] {
+        [
+            self.radius_top_left.unwrap_or(self.radius),
+            self.radius_top_right.unwrap_or(self.radius),
+            self.radius_bottom_left.unwrap_or(self.radius),
+            self.radius_bottom_right.unwrap_or(self.radius),
+        ]
+    }
+}
+
 impl Default for PanelCfg {
     fn default() -> Self {
         PanelCfg {
@@ -266,6 +284,10 @@ impl Default for PanelCfg {
             text_color: "#FFFFFF".into(),
             font: "Segoe UI".into(),
             radius: 0,
+            radius_top_left: None,
+            radius_top_right: None,
+            radius_bottom_left: None,
+            radius_bottom_right: None,
             opacity: 100,
             transparency: Transparency::Off,
             classic: false,
@@ -430,6 +452,9 @@ pub struct TasksCfg {
     /// Keep the task buttons centred on the bar: the module takes only the
     /// room its buttons need, so the layout can centre it.
     pub centered: bool,
+    /// True: in a dock, a task button grows as the pointer nears it, like the
+    /// macOS dock.
+    pub zoom: bool,
     /// One button per program: the other windows of the program are listed
     /// in the button's menu.
     pub group: bool,
@@ -454,6 +479,7 @@ impl Default for TasksCfg {
             style: TaskStyle::Flat,
             spacing: 4,
             centered: false,
+            zoom: false,
             group: false,
             icon_size: 0,
             only_this_screen: false,
@@ -2225,6 +2251,29 @@ pub struct UpdateCfg {
     pub automatic: bool,
 }
 
+/// World clocks in the calendar panel, from the top-level `[world_clocks]`
+/// table. They belong to the whole program.
+#[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub struct WorldClocksCfg {
+    /// Show the world clock column in the calendar panel.
+    pub enabled: bool,
+    /// The cities shown, in order.
+    pub clocks: Vec<String>,
+}
+
+impl Default for WorldClocksCfg {
+    fn default() -> Self {
+        WorldClocksCfg {
+            enabled: true,
+            clocks: crate::world_clock::DEFAULT_CLOCKS
+                .iter()
+                .map(|name| name.to_string())
+                .collect(),
+        }
+    }
+}
+
 /// How the bar draws the icons that programs provide, from the top-level
 /// `[icons]` table. A layout with its own `[icons]` table brings those
 /// settings; one without it keeps the settings in use.
@@ -3346,6 +3395,11 @@ pub struct TitleBarCustomCfg {
     pub tab: TitleBarTab,
     /// Round the window's corners by this many logical pixels, 0 to 24.
     pub corner_radius: i32,
+    /// Per-corner rounding, logical pixels. None uses `corner_radius`.
+    pub corner_radius_top_left: Option<i32>,
+    pub corner_radius_top_right: Option<i32>,
+    pub corner_radius_bottom_left: Option<i32>,
+    pub corner_radius_bottom_right: Option<i32>,
     /// True: draw a shadow under the title text.
     pub title_shadow: bool,
     /// True: a click on the app icon opens the window menu.
@@ -3403,6 +3457,10 @@ impl Default for TitleBarCustomCfg {
             surface: TitleBarSurface::Solid,
             tab: TitleBarTab::None,
             corner_radius: 0,
+            corner_radius_top_left: None,
+            corner_radius_top_right: None,
+            corner_radius_bottom_left: None,
+            corner_radius_bottom_right: None,
             title_shadow: false,
             icon_menu: true,
             button_width: 44,
@@ -3418,6 +3476,19 @@ impl Default for TitleBarCustomCfg {
 }
 
 impl TitleBarCustomCfg {
+    /// The four corner radii: top left, top right, bottom left, bottom right.
+    /// A corner with no value of its own uses `corner_radius`.
+    pub fn corner_radii(&self) -> [i32; 4] {
+        let base = self.corner_radius.clamp(0, TITLEBAR_RADIUS_MAX);
+        [
+            self.corner_radius_top_left.unwrap_or(base),
+            self.corner_radius_top_right.unwrap_or(base),
+            self.corner_radius_bottom_left.unwrap_or(base),
+            self.corner_radius_bottom_right.unwrap_or(base),
+        ]
+        .map(|v| v.clamp(0, TITLEBAR_RADIUS_MAX))
+    }
+
     /// True when the look keeps the three-zone layout keys.
     pub fn has_layout_keys(&self) -> bool {
         self.layout_left.is_some() || self.layout_center.is_some() || self.layout_right.is_some()
@@ -3638,6 +3709,10 @@ impl BarCfg {
             p.padding = p.padding.clamp(0, 200);
             p.spacing = p.spacing.clamp(0, 200);
             p.radius = p.radius.clamp(0, RADIUS_MAX);
+            p.radius_top_left = p.radius_top_left.map(|v| v.clamp(0, RADIUS_MAX));
+            p.radius_top_right = p.radius_top_right.map(|v| v.clamp(0, RADIUS_MAX));
+            p.radius_bottom_left = p.radius_bottom_left.map(|v| v.clamp(0, RADIUS_MAX));
+            p.radius_bottom_right = p.radius_bottom_right.map(|v| v.clamp(0, RADIUS_MAX));
             p.opacity = p.opacity.clamp(20, 100);
         }
         let p = &mut self.panel;
@@ -3706,6 +3781,7 @@ impl BarCfg {
                 .map(|i| Item {
                     name: i.module.clone(),
                     size: i.resolved_size().scaled(dpi),
+                    spacer: i.module == "spacer",
                 })
                 .collect()
         };
@@ -3848,6 +3924,9 @@ pub struct Config {
     /// Automatic updates from GitHub releases, from the top-level `[update]`
     /// table.
     pub update: UpdateCfg,
+    /// The world clocks of the calendar panel, from the top-level
+    /// `[world_clocks]` table. They belong to the whole program.
+    pub world_clocks: WorldClocksCfg,
     /// The icon style and where it applies, from the top-level `[icons]`
     /// table.
     pub icons: IconsCfg,
@@ -4147,6 +4226,23 @@ impl Config {
 
     fn validate(&mut self) {
         self.volume.steps = self.volume.steps.clamp(1, 10);
+        self.world_clocks.clocks = crate::world_clock::clean_clocks(&self.world_clocks.clocks);
+        {
+            let c = &mut self.titlebar.custom;
+            c.corner_radius = c.corner_radius.clamp(0, TITLEBAR_RADIUS_MAX);
+            c.corner_radius_top_left = c
+                .corner_radius_top_left
+                .map(|v| v.clamp(0, TITLEBAR_RADIUS_MAX));
+            c.corner_radius_top_right = c
+                .corner_radius_top_right
+                .map(|v| v.clamp(0, TITLEBAR_RADIUS_MAX));
+            c.corner_radius_bottom_left = c
+                .corner_radius_bottom_left
+                .map(|v| v.clamp(0, TITLEBAR_RADIUS_MAX));
+            c.corner_radius_bottom_right = c
+                .corner_radius_bottom_right
+                .map(|v| v.clamp(0, TITLEBAR_RADIUS_MAX));
+        }
         self.volume.osd_position =
             volume_osd_word(volume_osd_index(&self.volume.osd_position)).to_string();
         // A file always has a bar, so the program has something to show.
@@ -5049,6 +5145,34 @@ fn keep_keys(path: &Path, old: &KeysCfg) -> Result<(), String> {
     write_config(path, &text, new)
 }
 
+/// Replace the world clocks in the top-level `[world_clocks]` table, keeping
+/// the rest of the file. The calendar panel writes the list here.
+pub fn set_world_clocks(path: &Path, cfg: &WorldClocksCfg) -> Result<(), String> {
+    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let clocks = list_literal(&crate::world_clock::clean_clocks(&cfg.clocks));
+    let mut new = set_table_key(&old, "world_clocks", "enabled", &cfg.enabled.to_string())?;
+    new = set_table_key(&new, "world_clocks", "clocks", &clocks)?;
+    write_config(path, &old, new)
+}
+
+/// Set one key in the shared top-level `[world_clocks]` table. The settings
+/// window writes the on and off switch here.
+pub fn set_world_clocks_value(path: &Path, key: &str, value: &str) -> Result<(), String> {
+    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let new = set_table_key(&old, "world_clocks", key, value)?;
+    write_config(path, &old, new)
+}
+
+/// Keep the world clocks when another layout becomes the config. They belong
+/// to the whole program, like the weather.
+fn keep_world_clocks(path: &Path, old: &WorldClocksCfg) -> Result<(), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let clocks = list_literal(&crate::world_clock::clean_clocks(&old.clocks));
+    let mut new = set_table_key(&text, "world_clocks", "enabled", &old.enabled.to_string())?;
+    new = set_table_key(&new, "world_clocks", "clocks", &clocks)?;
+    write_config(path, &text, new)
+}
+
 /// Set one key in the shared top-level `[volume]` table, keeping the rest of
 /// the file. The settings window writes the mouse wheel options here.
 pub fn set_volume_value(path: &Path, key: &str, value: &str) -> Result<(), String> {
@@ -5422,6 +5546,18 @@ fn titlebar_custom_pairs(c: &TitleBarCustomCfg) -> Vec<(&'static str, String)> {
         ("accent_title", c.accent_title.to_string()),
         ("accent_hover", c.accent_hover.to_string()),
     ];
+    // Write a per-corner value only when it has one of its own; the others
+    // keep following `corner_radius`.
+    for (key, value) in [
+        ("corner_radius_top_left", c.corner_radius_top_left),
+        ("corner_radius_top_right", c.corner_radius_top_right),
+        ("corner_radius_bottom_left", c.corner_radius_bottom_left),
+        ("corner_radius_bottom_right", c.corner_radius_bottom_right),
+    ] {
+        if let Some(v) = value {
+            pairs.push((key, v.to_string()));
+        }
+    }
     if c.has_layout_keys() {
         pairs.push(("layout_left", list_literal(&layout[0])));
         pairs.push(("layout_center", list_literal(&layout[1])));
@@ -5460,6 +5596,18 @@ pub fn set_titlebar_layout(
 pub fn set_titlebar_custom(path: &Path, cfg: &TitleBarCustomCfg) -> Result<(), String> {
     let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let mut new = old.clone();
+    // A corner with no value of its own follows `corner_radius`; remove any
+    // old per-corner key so it does not stay in charge.
+    for (key, value) in [
+        ("corner_radius_top_left", cfg.corner_radius_top_left),
+        ("corner_radius_top_right", cfg.corner_radius_top_right),
+        ("corner_radius_bottom_left", cfg.corner_radius_bottom_left),
+        ("corner_radius_bottom_right", cfg.corner_radius_bottom_right),
+    ] {
+        if value.is_none() {
+            new = remove_table_key(&new, "titlebar.custom", key)?;
+        }
+    }
     for (key, value) in titlebar_custom_pairs(cfg) {
         new = set_table_key(&new, "titlebar.custom", key, &value)?;
     }
@@ -5606,6 +5754,33 @@ fn keep_titlebar_blacklist(path: &Path, old: &[String]) -> Result<(), String> {
 
 /// Set one key inside the top-level `[table]` of the file, and add the table at
 /// the end when it is not there yet.
+/// Remove one key from a top-level `[table]` of the file, when it is there.
+fn remove_table_key(text: &str, table: &str, key: &str) -> Result<String, String> {
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut lines: Vec<String> = text.lines().map(|l| l.to_string()).collect();
+    let header = format!("[{table}]");
+    let Some(start) = lines.iter().position(|l| l.trim() == header) else {
+        return Ok(text.to_string());
+    };
+    let end = lines[start + 1..]
+        .iter()
+        .position(|l| l.trim_start().starts_with('['))
+        .map(|i| start + 1 + i)
+        .unwrap_or(lines.len());
+    let found = lines[start + 1..end]
+        .iter()
+        .position(|l| {
+            let t = l.trim_start();
+            t.starts_with(key) && t[key.len()..].trim_start().starts_with('=')
+        })
+        .map(|i| start + 1 + i);
+    if let Some(i) = found {
+        lines.remove(i);
+        return Ok(join_lines(&lines, newline));
+    }
+    Ok(text.to_string())
+}
+
 fn set_table_key(text: &str, table: &str, key: &str, value: &str) -> Result<String, String> {
     let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let mut lines: Vec<String> = text.lines().map(|l| l.to_string()).collect();
@@ -5880,6 +6055,7 @@ fn write_bar_look(
         Mode::Island => "island",
     };
     let taskbar = p.hide_native_taskbar.word();
+    let radii = p.radii();
     let values = [
         ("mode", toml_string(mode)),
         ("autohide", p.autohide.to_string()),
@@ -5892,6 +6068,10 @@ fn write_bar_look(
         ("text_color", toml_string(&p.text_color)),
         ("font", toml_string(&p.font)),
         ("radius", p.radius.to_string()),
+        ("radius_top_left", radii[0].to_string()),
+        ("radius_top_right", radii[1].to_string()),
+        ("radius_bottom_left", radii[2].to_string()),
+        ("radius_bottom_right", radii[3].to_string()),
         ("opacity", p.opacity.to_string()),
         ("transparency", toml_string(p.transparency.word())),
         ("classic", p.classic.to_string()),
@@ -5938,6 +6118,7 @@ fn write_bar_look(
         ("tasks", "style", toml_string(src.tasks.style.word())),
         ("tasks", "spacing", src.tasks.spacing.to_string()),
         ("tasks", "centered", src.tasks.centered.to_string()),
+        ("tasks", "zoom", src.tasks.zoom.to_string()),
         ("tasks", "group", src.tasks.group.to_string()),
         ("tasks", "icon_size", src.tasks.icon_size.to_string()),
         (
@@ -6774,6 +6955,9 @@ pub fn load_layout(name: &str) -> Result<String, String> {
         if let Err(e) = keep_update(&config_path(), &old.update) {
             crate::warn!("could not keep the update option: {e}");
         }
+        if let Err(e) = keep_world_clocks(&config_path(), &old.world_clocks) {
+            crate::warn!("could not keep the world clocks: {e}");
+        }
         if keep_old_icons {
             if let Err(e) = keep_icons(&config_path(), &old.icons) {
                 crate::warn!("could not keep the icon settings: {e}");
@@ -7007,6 +7191,7 @@ pub fn load_builtin(index: usize) -> Result<String, String> {
         let _ = keep_keys(&path, &old.keys);
         let _ = keep_volume(&path, &old.volume);
         let _ = keep_update(&path, &old.update);
+        let _ = keep_world_clocks(&path, &old.world_clocks);
         if keep_old_icons {
             let _ = keep_icons(&path, &old.icons);
         }
@@ -10168,6 +10353,39 @@ mod tests {
     }
 
     #[test]
+    fn world_clocks_are_saved_and_default_on() {
+        let base = Config::parse("[[bar]]\n").unwrap();
+        assert!(base.world_clocks.enabled);
+        assert_eq!(base.world_clocks.clocks, vec!["New York", "London", "Tokyo"]);
+        let path = std::env::temp_dir().join(format!(
+            "desktailor-world-clocks-{}-{:?}.toml",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let text = "[[bar]]\n\n[update]\nautomatic = true\n";
+        std::fs::write(&path, text).unwrap();
+        let cfg = WorldClocksCfg {
+            enabled: false,
+            clocks: vec![
+                "Tokyo".into(),
+                "Nowhere".into(),
+                "tokyo".into(),
+                "London".into(),
+            ],
+        };
+        set_world_clocks(&path, &cfg).unwrap();
+        let after = Config::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(!after.world_clocks.enabled);
+        assert_eq!(after.world_clocks.clocks, vec!["Tokyo", "London"]);
+        assert!(after.update.automatic, "the rest of the file stays");
+        set_world_clocks_value(&path, "enabled", "true").unwrap();
+        let after = Config::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(after.world_clocks.enabled);
+        assert_eq!(after.world_clocks.clocks, vec!["Tokyo", "London"]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn config_writes_keep_three_backups() {
         let path = std::env::temp_dir().join(format!(
             "officiumsera-backup-{}-{:?}.toml",
@@ -10191,5 +10409,43 @@ mod tests {
         for i in 1..=3 {
             let _ = std::fs::remove_file(bak(i));
         }
+    }
+
+    #[test]
+    fn per_corner_rounding_reads_and_clamps() {
+        let c = Config::parse("[[bar]]\n\n[bar.panel]\nradius = 12\n").unwrap();
+        assert_eq!(c.bars[0].panel.radii(), [12, 12, 12, 12]);
+        let c = Config::parse(
+            "[[bar]]\n\n[bar.panel]\nradius = 12\nradius_top_left = 24\nradius_bottom_right = 0\n\n[titlebar.custom]\ncorner_radius = 8\ncorner_radius_top_right = 20\ncorner_radius_bottom_left = 0\n",
+        )
+        .unwrap();
+        assert_eq!(c.bars[0].panel.radii(), [24, 12, 12, 0]);
+        assert_eq!(c.titlebar.custom.corner_radii(), [8, 20, 0, 8]);
+        let c = Config::parse(
+            "[[bar]]\n\n[bar.panel]\nradius_top_left = 99\nradius_top_right = -4\n\n[titlebar.custom]\ncorner_radius_top_right = 99\n",
+        )
+        .unwrap();
+        assert_eq!(c.bars[0].panel.radii(), [40, 0, 0, 0]);
+        assert_eq!(c.titlebar.custom.corner_radii(), [0, 24, 0, 0]);
+    }
+
+    #[test]
+    fn per_corner_titlebar_values_round_trip_and_clear() {
+        let path = temp_config(
+            "officiumsera_test_titlebar_corners.toml",
+            "[[bar]]\n\n[titlebar]\nenabled = true\nskin = \"custom\"\n\n[titlebar.custom]\ncorner_radius = 10\ncorner_radius_top_left = 20\n",
+        );
+        let cfg = Config::load(&path).unwrap();
+        assert_eq!(cfg.titlebar.custom.corner_radii(), [20, 10, 10, 10]);
+        let saved = titlebar_custom_text(&cfg.titlebar.custom);
+        assert!(saved.contains("corner_radius_top_left = 20"));
+        let mut plain = TitleBarCustomCfg::default();
+        plain.corner_radius = 6;
+        set_titlebar_custom(&path, &plain).unwrap();
+        let after = Config::load(&path).unwrap();
+        assert_eq!(after.titlebar.custom.corner_radii(), [6, 6, 6, 6]);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("corner_radius_top_left"));
+        let _ = std::fs::remove_file(&path);
     }
 }

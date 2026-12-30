@@ -240,6 +240,60 @@ pub(super) fn index_at(
     None
 }
 
+// -------------------------------------------------------------- zoom -------
+
+/// Largest factor a task button's icon grows by near the pointer.
+pub(super) const ZOOM_MAX: f32 = 1.5;
+
+/// Dock zoom: how much bigger each shown button gets along the bar and the
+/// icon size it shows for the pointer at `local` logical pixels from the
+/// module start.
+/// `offsets` and `widths` are the resting layout of the shown buttons. The
+/// bump follows a smooth curve and reaches no further than 1.7 button pitches.
+/// Returns one (grow, icon) pair per shown button.
+pub(super) fn zoom_at(
+    local: f32,
+    offsets: &[f32],
+    widths: &[f32],
+    icon: f32,
+    max_icon: f32,
+    gap: f32,
+) -> Vec<(f32, f32)> {
+    let reach = (icon + gap).max(1.0) * 1.7;
+    offsets
+        .iter()
+        .zip(widths)
+        .map(|(off, w)| {
+            let center = off + w / 2.0;
+            let t = (1.0 - (local - center).abs() / reach).clamp(0.0, 1.0);
+            let bump = t * t * (3.0 - 2.0 * t);
+            let want = (icon * (1.0 + (ZOOM_MAX - 1.0) * bump)).min(max_icon);
+            let grow = (want - icon).max(0.0);
+            (grow, (icon + grow).min(max_icon))
+        })
+        .collect()
+}
+
+/// Every shown button at rest, with no zoom growth.
+pub(super) fn no_zoom(count: usize, icon: f32) -> Vec<(f32, f32)> {
+    vec![(0.0, icon); count]
+}
+
+/// Place zoomed buttons: each grows about its resting center. Returns the
+/// left offset and width of each shown button.
+pub(super) fn zoomed(
+    offsets: &[f32],
+    widths: &[f32],
+    zoom: &[(f32, f32)],
+) -> (Vec<f32>, Vec<f32>) {
+    offsets
+        .iter()
+        .zip(widths)
+        .zip(zoom)
+        .map(|((off, w), (grow, _))| (off - grow / 2.0, w + grow))
+        .unzip()
+}
+
 // ------------------------------------------------------------ layout -------
 
 /// Where every button goes: the shown ones on the bar, the rest behind the

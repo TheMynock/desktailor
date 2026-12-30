@@ -589,7 +589,11 @@ impl Host {
         self.ui.set_launcher_glyph_edge(edge);
         self.ui.set_clock_date(cfg.clock.date.code());
         self.ui.set_showdesktop_icon(cfg.showdesktop.icon.code());
-        self.ui.set_corner_radius(cfg.panel.radius as f32);
+        let radii = cfg.panel.radii();
+        self.ui.set_corner_radius_tl(radii[0] as f32);
+        self.ui.set_corner_radius_tr(radii[1] as f32);
+        self.ui.set_corner_radius_bl(radii[2] as f32);
+        self.ui.set_corner_radius_br(radii[3] as f32);
         self.ui.set_module_style(cfg.panel.module_style.code());
         self.ui.set_dividers(cfg.panel.dividers);
         let island = cfg.panel.mode == config::Mode::Island;
@@ -1153,6 +1157,24 @@ impl Host {
                     | (s.green as u32) << 8
                     | s.blue as u32;
             }
+            // Keep every module inside the bar's rounded shape. Slint clips a
+            // module only to its rectangle, so a hover highlight on an end
+            // module could reach the clear corner of the bar.
+            let cfg = self.cfg.borrow();
+            let radii = cfg.panel.radii();
+            let scale = self.dpi.get() as f32 / 96.0;
+            let logical = if cfg.panel.mode == config::Mode::Island && radii == [0, 0, 0, 0] {
+                // An island with no radius of its own keeps its pill shape.
+                [h as f32 / scale / 2.0; 4]
+            } else {
+                [
+                    radii[0] as f32,
+                    radii[1] as f32,
+                    radii[2] as f32,
+                    radii[3] as f32,
+                ]
+            };
+            mask_bar_corners(&mut dib, w, h, logical, scale);
         }
         self.present();
     }
@@ -1296,6 +1318,7 @@ impl Host {
             crate::with_bar(self.index, || {
                 for m in mods.iter_mut() {
                     m.released();
+                    m.pointer_left();
                 }
             });
         }
@@ -1490,9 +1513,121 @@ fn module_color(name: &str) -> Color {
     Color::from_rgb_u8(r, g, b)
 }
 
+/// Clear the pixels outside the bar's rounded corners. Slint clips a module
+/// only to its rectangle, not to the bar's rounded surface, so a highlight on
+/// an end module can show in the clear corner. The radius follows Slint's own
+/// rule: logical pixels times the window scale, then all four corners shrink
+/// together when two corners on one side would overlap. Edge pixels fade by
+/// their coverage so the corner stays smooth.
+fn mask_bar_corners(dib: &mut [u32], w: i32, h: i32, logical: [f32; 4], scale: f32) {
+    if w <= 0 || h <= 0 || dib.len() < (w as usize) * (h as usize) {
+        return;
+    }
+    let mut r = logical.map(|v| v.max(0.0) * scale);
+    let (wf, hf) = (w as f32, h as f32);
+    let sides = [(wf, r[0] + r[1]), (wf, r[2] + r[3]), (hf, r[0] + r[2]), (hf, r[1] + r[3])];
+    if sides.iter().any(|(side, sum)| sum > side) {
+        let k = sides
+            .iter()
+            .map(|(side, sum)| side / sum)
+            .fold(1.0f32, |acc, v| if v < acc { v } else { acc });
+        r = r.map(|v| v * k);
+    }
+    for (i, &rad) in r.iter().enumerate() {
+        if rad <= 0.0 {
+            continue;
+        }
+        let n = rad.ceil() as i32;
+        let (cx, cy) = match i {
+            0 => (rad, rad),
+            1 => (wf - rad, rad),
+            2 => (rad, hf - rad),
+            _ => (wf - rad, hf - rad),
+        };
+        let (x0, x1) = match i {
+            0 | 2 => (0, n.min(w)),
+            _ => ((w - n).max(0), w),
+        };
+        let (y0, y1) = match i {
+            0 | 1 => (0, n.min(h)),
+            _ => ((h - n).max(0), h),
+        };
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let px = x as f32 + 0.5;
+                let py = y as f32 + 0.5;
+                let d = ((px - cx).powi(2) + (py - cy).powi(2)).sqrt();
+                if d <= rad - 0.71 {
+                    continue;
+                }
+                let idx = (y * w + x) as usize;
+                if d >= rad + 0.71 {
+                    dib[idx] = 0;
+                    continue;
+                }
+                let mut inside = 0u32;
+                for sy in 0..4 {
+                    for sx in 0..4 {
+                        let qx = x as f32 + (sx as f32 + 0.5) / 4.0;
+                        let qy = y as f32 + (sy as f32 + 0.5) / 4.0;
+                        if (qx - cx).powi(2) + (qy - cy).powi(2) <= rad * rad {
+                            inside += 1;
+                        }
+                    }
+                }
+                if inside == 16 {
+                    continue;
+                }
+                if inside == 0 {
+                    dib[idx] = 0;
+                    continue;
+                }
+                let p = dib[idx];
+                let cov = inside as f32 / 16.0;
+                let fade = |shift: u32| (((p >> shift) & 0xFF) as f32 * cov).round() as u32;
+                dib[idx] = fade(24) << 24 | fade(16) << 16 | fade(8) << 8 | fade(0);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::stadium_path;
+    use super::{mask_bar_corners, stadium_path};
+
+    #[test]
+    fn rounded_bar_corners_clear_end_modules() {
+        // 100x40 bar with 20 px top corners only: the top corners are clear,
+        // the bottom corners and the middle stay.
+        let (w, h) = (100i32, 40i32);
+        let pixel = 0xFF80_4080u32;
+        let mut dib = vec![pixel; (w * h) as usize];
+        mask_bar_corners(&mut dib, w, h, [20.0, 20.0, 0.0, 0.0], 1.0);
+        let at = |x: i32, y: i32| dib[(y * w + x) as usize];
+        assert_eq!(at(0, 0), 0);
+        assert_eq!(at(w - 1, 0), 0);
+        assert_eq!(at(0, h - 1), pixel);
+        assert_eq!(at(w - 1, h - 1), pixel);
+        assert_eq!(at(w / 2, h / 2), pixel);
+        // A pixel on the straight edge past the corner keeps its colour.
+        assert_eq!(at(30, 0), pixel);
+        // The arc edge is partly faded, not cut hard.
+        let edge = at(15, 0);
+        assert!(edge != 0 && edge != pixel, "edge pixel {edge:#x}");
+    }
+
+    #[test]
+    fn rounded_bar_corners_shrink_like_slint() {
+        // A 40 px wide bar with 40 px corners on the left side: the corners
+        // shrink to fit the side, as Slint draws them.
+        let (w, h) = (40i32, 40i32);
+        let pixel = 0xFF80_4080u32;
+        let mut dib = vec![pixel; (w * h) as usize];
+        mask_bar_corners(&mut dib, w, h, [40.0, 0.0, 40.0, 0.0], 1.0);
+        let at = |x: i32, y: i32| dib[(y * w + x) as usize];
+        assert_eq!(at(0, 0), 0);
+        assert_eq!(at(w / 2, h / 2), pixel);
+    }
 
     fn points(path: &str) -> Vec<(f32, f32)> {
         path.split_whitespace()

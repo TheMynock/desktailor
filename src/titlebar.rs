@@ -141,6 +141,14 @@ fn custom_style(c: &crate::config::TitleBarCustomCfg) -> shared::CustomStyle {
     };
     let layout = c.layout();
     let zone = |i: usize| shared::pack_zone(layout[i].iter().map(|s| s.as_str()));
+    let radii = c.corner_radii();
+    // An older hook knows only one corner radius. Give it a uniform radius, or
+    // the largest of the four when they differ.
+    let legacy_radius = if radii.iter().all(|r| *r == radii[0]) {
+        radii[0]
+    } else {
+        radii.iter().copied().max().unwrap_or(0)
+    };
     shared::CustomStyle {
         caption: color(&c.caption, d.caption),
         caption_inactive: color(&c.caption_inactive, d.caption_inactive),
@@ -171,7 +179,11 @@ fn custom_style(c: &crate::config::TitleBarCustomCfg) -> shared::CustomStyle {
         light_max: color(&c.light_max, d.light_max),
         light_close: color(&c.light_close, d.light_close),
         tab: c.tab.code().clamp(0, 2) as u32,
-        corner_radius: c.corner_radius.clamp(0, crate::config::TITLEBAR_RADIUS_MAX) as u32,
+        corner_radius: legacy_radius.max(0) as u32,
+        corner_tl: radii[0].max(0) as u32,
+        corner_tr: radii[1].max(0) as u32,
+        corner_bl: radii[2].max(0) as u32,
+        corner_br: radii[3].max(0) as u32,
         layout_left: zone(0),
         layout_center: zone(1),
         layout_right: zone(2),

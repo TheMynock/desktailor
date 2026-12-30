@@ -433,27 +433,30 @@ fn luma(rgb: u32) -> f32 {
     (0.299 * r + 0.587 * g + 0.114 * b) / 255.0
 }
 
-/// The window corners in pixels: 0 when square or maximized.
-fn corner_px(f: &FrameInfo, s: &CustomStyle) -> i32 {
+/// The four window corner radii in pixels: top left, top right, bottom left
+/// and bottom right. All zero when square or maximized.
+fn corner_px(f: &FrameInfo, s: &CustomStyle) -> [i32; 4] {
     if f.maximized {
-        return 0;
+        return [0; 4];
     }
-    let logical = (s.corner_radius as i32).clamp(0, 24);
-    ((logical as f32) * f.scale).round().max(0.0) as i32
+    s.corner_radii().map(|r| {
+        let logical = (r as i32).clamp(0, 24);
+        ((logical as f32) * f.scale).round().max(0.0) as i32
+    })
 }
 
-/// The left and right inset of a rounded corner at row `y` of a shape `h`
-/// high with corner radius `rad`.
-fn corner_inset(y: i32, h: i32, rad: i32) -> i32 {
-    if rad <= 0 || h <= 0 {
+/// The inset of one side of a rounded corner at row `y` of a shape `h` high,
+/// with `top` and `bottom` corner radii on that side.
+fn corner_inset(y: i32, h: i32, top: i32, bottom: i32) -> i32 {
+    if h <= 0 {
         return 0;
     }
-    let dy = if y < rad {
-        rad - 1 - y
-    } else if y >= h - rad {
-        y - (h - rad)
+    let (rad, dy) = if top > 0 && y < top {
+        (top, top - 1 - y)
+    } else if bottom > 0 && y >= h - bottom {
+        (bottom, y - (h - bottom))
     } else {
-        0
+        return 0;
     };
     if dy > 0 {
         let d = (rad * rad - dy * dy).max(0) as f32;
@@ -463,24 +466,29 @@ fn corner_inset(y: i32, h: i32, rad: i32) -> i32 {
     }
 }
 
-/// A rounded frame ring, `t` thick, drawn inside `r` in one colour.
-fn round_frame(c: &Canvas, r: RECT, t: i32, radius: i32, col: u32) {
+/// A rounded frame ring, `t` thick, drawn inside `r` in one colour. `radii`
+/// are the four corner radii: top left, top right, bottom left, bottom right.
+fn round_frame(c: &Canvas, r: RECT, t: i32, radii: [i32; 4], col: u32) {
     let w = r.right - r.left;
     let h = r.bottom - r.top;
     if w <= 0 || h <= 0 || t <= 0 {
         return;
     }
-    let rad = radius.min(w / 2).min(h / 2).max(0);
-    if rad <= 0 {
+    let cap = (w / 2).min(h / 2).max(0);
+    let rad = radii.map(|v| v.clamp(0, cap));
+    if rad.iter().all(|v| *v <= 0) {
         c.frame(r, t, col);
         return;
     }
     let inner_h = h - 2 * t;
-    let inner_rad = (rad - t).max(0);
+    let inner_w = w - 2 * t;
+    let inner_cap = (inner_w / 2).min(inner_h / 2).max(0);
+    let inner = rad.map(|v| (v - t).max(0).min(inner_cap));
     for y in 0..h {
-        let o = corner_inset(y, h, rad);
-        let left = r.left + o;
-        let right = r.right - o;
+        let ol = corner_inset(y, h, rad[0], rad[2]);
+        let or = corner_inset(y, h, rad[1], rad[3]);
+        let left = r.left + ol;
+        let right = r.right - or;
         if right <= left {
             continue;
         }
@@ -489,14 +497,15 @@ fn round_frame(c: &Canvas, r: RECT, t: i32, radius: i32, col: u32) {
             c.fill(rc(left, r.top + y, right, r.top + y + 1), col);
             continue;
         }
-        let io = corner_inset(iy, inner_h, inner_rad);
-        let il = (r.left + t + io).max(left);
-        let ir = (r.right - t - io).min(right);
-        if il > left {
-            c.fill(rc(left, r.top + y, il, r.top + y + 1), col);
+        let il = corner_inset(iy, inner_h, inner[0], inner[2]);
+        let ir = corner_inset(iy, inner_h, inner[1], inner[3]);
+        let il_abs = (r.left + t + il).max(left);
+        let ir_abs = (r.right - t - ir).min(right);
+        if il_abs > left {
+            c.fill(rc(left, r.top + y, il_abs, r.top + y + 1), col);
         }
-        if right > ir {
-            c.fill(rc(ir, r.top + y, right, r.top + y + 1), col);
+        if right > ir_abs {
+            c.fill(rc(ir_abs, r.top + y, right, r.top + y + 1), col);
         }
     }
 }
@@ -659,7 +668,7 @@ impl<T: Look> Skin for T {
         Some(vec![tab_rect(f, &s), rc(0, th, f.w, f.h)])
     }
 
-    fn corner_radius(&self, f: &FrameInfo) -> i32 {
+    fn corner_radii(&self, f: &FrameInfo) -> [i32; 4] {
         let s = Look::style(self);
         corner_px(f, &s)
     }
@@ -748,7 +757,7 @@ impl<T: Look> Skin for T {
             fill_caption(c, bar, &s, f.active);
             if f.border > 0 && !f.maximized {
                 let full = rc(0, 0, f.w, f.h);
-                if rad > 0 {
+                if rad.iter().any(|v| *v > 0) {
                     round_frame(c, full, t_border, rad, border);
                 } else {
                     c.frame(full, t_border, border);

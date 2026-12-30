@@ -68,6 +68,9 @@ pub trait Module {
     fn set_slot(&mut self, _offset: i32, _length: i32) {}
     /// The pointer moved over the bar, in device pixels of the panel window.
     fn pointer(&mut self, _x: i32, _y: i32) {}
+    /// The pointer left the bar. A module that follows the pointer (dock zoom)
+    /// puts its resting look back here.
+    fn pointer_left(&mut self) {}
     /// A mouse button came up. A module that follows a drag ends it here, so it
     /// also ends when the pointer is outside the module.
     fn released(&mut self) {}

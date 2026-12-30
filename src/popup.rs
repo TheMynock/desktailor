@@ -51,7 +51,7 @@ use crate::ui::{
     NotificationsPopup, OutputChoice, PanelMenu, PetWindow, PlayErrorWindow, PlaylistWindow, PopupTheme,
     PreviewPart, SearchHit, SettingsState, SettingsWindow, StopwatchWindow, SystemPopup, TaskEntry,
     TasksPopup, TitlebarItem, ToastWindow, TrackItem, TrayItem, TrayPopup, UpdateWindow,
-    WallpaperChoice, WeatherDayItem, WeatherHourItem, WeatherPopup, WeatherStat,
+    WallpaperChoice, WeatherDayItem, WeatherHourItem, WeatherPopup, WeatherStat, WorldClockItem,
 };
 
 /// Not exported by the windows-crate modules we import.
@@ -135,6 +135,9 @@ const NOTIF_MAX_ROWS: usize = 8;
 /// panel.slint.
 const CALENDAR_W: i32 = 360;
 const CALENDAR_H: i32 = 610;
+/// The width of the world clock column beside the month. Must match the
+/// `world-w` property of CalendarWindow in ui/panel.slint.
+const WORLD_W: i32 = 200;
 /// The notes window, logical pixels. Must match NotesWindow in panel.slint.
 const NOTES_W: i32 = 380;
 const NOTES_H: i32 = 300;
@@ -512,6 +515,8 @@ thread_local! {
     static UPDATE: RefCell<Option<Rc<UpdatePanel>>> = const { RefCell::new(None) };
     static ALERT: RefCell<Option<Rc<AlertPanel>>> = const { RefCell::new(None) };
     static CALENDAR: RefCell<Option<Rc<CalendarPanel>>> = const { RefCell::new(None) };
+    /// Refreshes the world clock times while the calendar is open.
+    static CALENDAR_TICK: RefCell<slint::Timer> = RefCell::new(slint::Timer::default());
     static NOTES: RefCell<Option<Rc<NotesPanel>>> = const { RefCell::new(None) };
     static PETPANEL: RefCell<Option<Rc<PetPanel>>> = const { RefCell::new(None) };
     static STOPWATCH: RefCell<Option<Rc<StopwatchPanel>>> = const { RefCell::new(None) };
@@ -1449,6 +1454,8 @@ pub fn init() {
     set_calendar_clock(&ui, calendar_is_24h());
     ui.on_add_alarm(add_calendar_alarm);
     ui.on_remove_alarm(remove_calendar_alarm);
+    ui.on_add_world(add_calendar_world);
+    ui.on_remove_world(remove_calendar_world);
     let _ = ui.show();
     let Some(surface) = Surface::new(hwnd, TIMER_CALENDAR) else {
         crate::warn!("calendar: Slint did not create a window");
@@ -2353,10 +2360,15 @@ fn push_values() {
     g.set_monitor((p.monitor.max(1) - 1).min(screens - 1));
     g.set_thickness(p.thickness);
     g.set_dock_max_length(p.dock_max_length);
+    g.set_dock_max_limit(crate::monitor_edge_length(&all, sel, p.edge));
     g.set_dock_margin(p.dock_margin);
     g.set_padding(p.padding);
     g.set_spacing(p.spacing);
-    g.set_radius(p.radius);
+    let radii = p.radii();
+    g.set_radius_tl(radii[0]);
+    g.set_radius_tr(radii[1]);
+    g.set_radius_bl(radii[2]);
+    g.set_radius_br(radii[3]);
     g.set_opacity(p.opacity);
     g.set_bar_module_style(p.module_style.code());
     g.set_bar_dividers(p.dividers);
@@ -2396,6 +2408,7 @@ fn push_values() {
     g.set_volume_osd(all.volume.osd);
     g.set_volume_osd_position(crate::config::volume_osd_index(&all.volume.osd_position));
     g.set_update_auto(all.update.automatic);
+    g.set_world_clocks_enabled(all.world_clocks.enabled);
     g.set_follow_windows(all.theme.follow_windows);
     g.set_windows_mode(if crate::theme::system_light() { 1 } else { 0 });
     g.set_accent_source(crate::config::accent_source_index(
@@ -2478,11 +2491,11 @@ fn push_values() {
     g.set_titlebar_light_max(color(&custom.light_max, (0x28, 0xC8, 0x40)));
     g.set_titlebar_light_close(color(&custom.light_close, (0xFF, 0x5F, 0x57)));
     g.set_titlebar_tab(custom.tab.code());
-    g.set_titlebar_corner_radius(
-        custom
-            .corner_radius
-            .clamp(0, crate::config::TITLEBAR_RADIUS_MAX),
-    );
+    let radii = custom.corner_radii();
+    g.set_titlebar_corner_tl(radii[0]);
+    g.set_titlebar_corner_tr(radii[1]);
+    g.set_titlebar_corner_bl(radii[2]);
+    g.set_titlebar_corner_br(radii[3]);
     g.set_titlebar_shadow(custom.title_shadow);
     g.set_titlebar_icon_menu(custom.icon_menu);
     g.set_titlebar_button_width(custom.button_width.clamp(24, 80));
@@ -2831,6 +2844,7 @@ fn push_values() {
     });
     g.set_tasks_spacing(cfg.tasks.spacing);
     g.set_tasks_centered(if cfg.tasks.centered { 1 } else { 0 });
+    g.set_tasks_zoom(if cfg.tasks.zoom { 1 } else { 0 });
     g.set_tasks_group(if cfg.tasks.group { 1 } else { 0 });
     // The size the task icons show now: the chosen size, or half the bar when
     // the config leaves it automatic.
@@ -5518,6 +5532,73 @@ fn write_panel_option(key: &str, value: &str) {
     push_values();
 }
 
+/// The value a number option holds now. Keys that step_option does not handle
+/// return None.
+fn number_value(key: &str) -> Option<i32> {
+    if matches!(
+        key,
+        "titlebar.height"
+            | "titlebar.thickness"
+            | "titlebar.button_width"
+            | "titlebar.button_gap"
+            | "titlebar.corner_radius"
+            | "titlebar.corner_radius_top_left"
+            | "titlebar.corner_radius_top_right"
+            | "titlebar.corner_radius_bottom_left"
+            | "titlebar.corner_radius_bottom_right"
+    ) {
+        let c = file_config().titlebar.custom;
+        let radii = c.corner_radii();
+        return Some(match key {
+            "titlebar.height" => c.height,
+            "titlebar.button_width" => c.button_width,
+            "titlebar.button_gap" => c.button_gap,
+            "titlebar.corner_radius" => c.corner_radius,
+            "titlebar.corner_radius_top_left" => radii[0],
+            "titlebar.corner_radius_top_right" => radii[1],
+            "titlebar.corner_radius_bottom_left" => radii[2],
+            "titlebar.corner_radius_bottom_right" => radii[3],
+            _ => c.thickness,
+        });
+    }
+    if key == "clipboard.items" {
+        return Some(file_config().clipboard.items);
+    }
+    if key == "clipboard.pins" {
+        return Some(file_config().clipboard.pins);
+    }
+    if key == "alerts.snooze" {
+        return Some(file_config().alerts.snooze);
+    }
+    if key == "icons.contrast" {
+        return Some(file_config().icons.contrast);
+    }
+    if key == "volume.steps" {
+        return Some(file_config().volume.steps);
+    }
+    if key == "wallpaper.interval" {
+        return Some(file_config().wallpaper.interval);
+    }
+    let cfg = settings_bar_cfg(&file_config());
+    let radii = cfg.panel.radii();
+    match key {
+        "tasks.spacing" => Some(cfg.tasks.spacing),
+        "launcher.max_rows" => Some(cfg.launcher.max_rows),
+        "thickness" => Some(cfg.panel.thickness),
+        "dock_max_length" => Some(cfg.panel.dock_max_length),
+        "dock_margin" => Some(cfg.panel.dock_margin),
+        "padding" => Some(cfg.panel.padding),
+        "spacing" => Some(cfg.panel.spacing),
+        "radius" => Some(cfg.panel.radius),
+        "radius_top_left" => Some(radii[0]),
+        "radius_top_right" => Some(radii[1]),
+        "radius_bottom_left" => Some(radii[2]),
+        "radius_bottom_right" => Some(radii[3]),
+        "opacity" => Some(cfg.panel.opacity),
+        _ => None,
+    }
+}
+
 /// A number went up or down. The limits are the ones the bar clamps to.
 fn step_option(key: &str, delta: i32) {
     // The custom title bar skin belongs to the program, not to a bar.
@@ -5526,8 +5607,13 @@ fn step_option(key: &str, delta: i32) {
         || key == "titlebar.button_width"
         || key == "titlebar.button_gap"
         || key == "titlebar.corner_radius"
+        || key == "titlebar.corner_radius_top_left"
+        || key == "titlebar.corner_radius_top_right"
+        || key == "titlebar.corner_radius_bottom_left"
+        || key == "titlebar.corner_radius_bottom_right"
     {
         let c = file_config().titlebar.custom;
+        let radii = c.corner_radii();
         let (value, min, max, field) = match key {
             "titlebar.height" => (c.height, 18, 48, "height"),
             "titlebar.button_width" => (c.button_width, 24, 80, "button_width"),
@@ -5537,6 +5623,30 @@ fn step_option(key: &str, delta: i32) {
                 0,
                 crate::config::TITLEBAR_RADIUS_MAX,
                 "corner_radius",
+            ),
+            "titlebar.corner_radius_top_left" => (
+                radii[0],
+                0,
+                crate::config::TITLEBAR_RADIUS_MAX,
+                "corner_radius_top_left",
+            ),
+            "titlebar.corner_radius_top_right" => (
+                radii[1],
+                0,
+                crate::config::TITLEBAR_RADIUS_MAX,
+                "corner_radius_top_right",
+            ),
+            "titlebar.corner_radius_bottom_left" => (
+                radii[2],
+                0,
+                crate::config::TITLEBAR_RADIUS_MAX,
+                "corner_radius_bottom_left",
+            ),
+            "titlebar.corner_radius_bottom_right" => (
+                radii[3],
+                0,
+                crate::config::TITLEBAR_RADIUS_MAX,
+                "corner_radius_bottom_right",
             ),
             _ => (c.thickness, 1, 4, "thickness"),
         };
@@ -5628,6 +5738,7 @@ fn step_option(key: &str, delta: i32) {
         return;
     }
     let p = &cfg.panel;
+    let radii = p.radii();
     let (value, min, max) = match key {
         "thickness" => (
             p.thickness,
@@ -5641,6 +5752,10 @@ fn step_option(key: &str, delta: i32) {
         "padding" => (p.padding, 0, 200),
         "spacing" => (p.spacing, 0, 200),
         "radius" => (p.radius, 0, crate::config::RADIUS_MAX),
+        "radius_top_left" => (radii[0], 0, crate::config::RADIUS_MAX),
+        "radius_top_right" => (radii[1], 0, crate::config::RADIUS_MAX),
+        "radius_bottom_left" => (radii[2], 0, crate::config::RADIUS_MAX),
+        "radius_bottom_right" => (radii[3], 0, crate::config::RADIUS_MAX),
         "opacity" => (p.opacity, 20, 100),
         _ => return,
     };
@@ -5777,6 +5892,12 @@ fn titlebar_setup_save_over(index: i32) {
 
 /// A choice was picked: write the key and the word the config file uses.
 fn choose_option(key: &str, value: i32) {
+    // A slider picks a number directly. The step function applies the same
+    // limits and writes the value.
+    if let Some(current) = number_value(key) {
+        step_option(key, value - current);
+        return;
+    }
     if key == "module_style" {
         let word = crate::config::ModuleStyle::from_choice(value).word();
         write_panel_option("module_style", &format!("\"{word}\""));
@@ -5953,6 +6074,26 @@ fn choose_option(key: &str, value: i32) {
         push_values();
         return;
     }
+    // World clocks belong to the program too.
+    if key == "world_clocks.enabled" {
+        let on = value != 0;
+        let path = config_path();
+        if let Err(e) = crate::config::set_world_clocks_value(
+            &path,
+            "enabled",
+            if on { "true" } else { "false" },
+        ) {
+            note(&format!("Could not save the world clocks option: {e}"));
+        } else {
+            crate::mark_program_save();
+        }
+        push_values();
+        if let Some(c) = current_calendar() {
+            update_calendar_world(&c);
+            c.surface.queue_pump();
+        }
+        return;
+    }
     // The Windows mode option belongs to the program too.
     if key == "theme.follow_windows" {
         let on = value != 0;
@@ -6091,6 +6232,10 @@ fn choose_option(key: &str, value: i32) {
             "centered",
             if value == 0 { "false" } else { "true" },
         );
+        return;
+    }
+    if key == "tasks.zoom" {
+        write_option("tasks", "zoom", if value == 0 { "false" } else { "true" });
         return;
     }
     if key == "tasks.group" {
@@ -6875,7 +7020,7 @@ fn opt(title: &str, page: &str, target: i32, words: &'static str) -> SearchOptio
 /// The options of one module page, by module kind.
 fn module_options(kind: &str) -> &'static [&'static str] {
     match kind {
-        "clock" => &["Face", "Box", "Date", "Background"],
+        "clock" => &["Face", "Box", "Date", "Background", "World clocks"],
         "clipboard" => &[
             "Save recent items",
             "Recent items",
@@ -6885,7 +7030,7 @@ fn module_options(kind: &str) -> &'static [&'static str] {
         ],
         "stopwatch" => &["Sound", "Toast", "Snooze", "Style", "Background"],
         "keyboard" => &["Style", "Background"],
-        "calendar" => &["Style", "Background"],
+        "calendar" => &["Style", "Background", "World clocks"],
         "recycle" => &["Style", "Background"],
         "notes" => &["Style", "Background"],
         "pet" => &["Kind", "Name", "Size", "Needs", "Style", "Background"],
@@ -6907,6 +7052,7 @@ fn module_options(kind: &str) -> &'static [&'static str] {
             "Style",
             "Spacing",
             "Center icons",
+            "Dock zoom",
             "Group by app",
             "Icon size",
             "Only this screen",
@@ -6958,10 +7104,10 @@ fn module_words(kind: &str) -> &'static str {
     match kind {
         "system" => "gear bell notifications menu settings power",
         "monitor" => "system monitor performance",
-        "clock" => "time date 12h 24h",
+        "clock" => "time date 12h 24h world clocks time zone cities",
         "launcher" => "start menu apps pin recent documents folder separator label panel layout section outline chips drag shortcuts user",
         "tray" => "icons hidden chevron",
-        "tasks" => "taskbar windows buttons",
+        "tasks" => "taskbar windows buttons dock zoom magnify grow",
         "title" => "window title",
         "volume" => "sound speaker mute",
         "weather" => "temperature forecast",
@@ -6969,7 +7115,7 @@ fn module_words(kind: &str) -> &'static str {
         "wallpaper" => "desktop background picture slideshow solid color preset monitor screen",
         "desktops" => "virtual desktops workspaces names",
         "keyboard" => "language input layout",
-        "calendar" => "date day calendar",
+        "calendar" => "date day calendar world clocks time zone cities",
         "recycle" => "trash bin",
         "notes" => "notepad memo text",
         "stopwatch" => "timer countdown alarm sound toast snooze",
@@ -7066,7 +7212,7 @@ fn search_hits(g: &SettingsState, text: &str) -> Vec<SearchHit> {
             "Custom title bar",
             "Title bars",
             7,
-            "custom colors border caption height font glyph buttons style titlebar preview gradient surface glass frosted tab corner rounded corners center left right lights bars vertical lines drag layout icon menu help below shadow spacing size double click hover pressed",
+            "custom colors border caption height font glyph buttons style titlebar preview gradient surface glass frosted tab corner rounded corners top left right bottom center lights bars vertical lines drag layout icon menu help below shadow spacing size double click hover pressed",
         ),
         opt(
             "Save custom title bar",
@@ -7097,7 +7243,12 @@ fn search_hits(g: &SettingsState, text: &str) -> Vec<SearchHit> {
             "module pills underline shape background",
         ),
         opt("Dividers", "Bar", 1, "line separator between modules"),
-        opt("Corners", "Bar", 1, "round radius"),
+        opt(
+            "Corners",
+            "Bar",
+            1,
+            "round radius top left right bottom corners each corner",
+        ),
         opt("Opacity", "Bar", 1, "solid transparent"),
         opt("Transparency", "Bar", 1, "clear glass frosted"),
         opt("Background", "Bar", 1, "color"),
@@ -8363,9 +8514,102 @@ fn sync_calendar(c: &CalendarPanel) {
         })
         .collect();
     c.ui.set_alarms(ModelRc::new(slint::VecModel::from(alarms)));
+    update_calendar_world(c);
     if c.surface.visible() {
         c.surface.pump();
     }
+}
+
+/// Put the world clock column into the calendar window: the chosen cities,
+/// their times now, and the cities that can still be added. Reads the config,
+/// so a change in the settings window or the calendar is always current.
+fn update_calendar_world(c: &CalendarPanel) {
+    let wc = file_config().world_clocks;
+    let is24 = calendar_is_24h();
+    c.ui.set_world_enabled(wc.enabled);
+    let items: Vec<WorldClockItem> = if wc.enabled {
+        wc.clocks
+            .iter()
+            .filter_map(|name| {
+                let city = crate::world_clock::city(name)?;
+                let t = crate::world_clock::time_now(city, is24)?;
+                Some(WorldClockItem {
+                    city: city.name.into(),
+                    time: t.time.into(),
+                    day: t.day.into(),
+                })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    c.ui
+        .set_world_clocks(ModelRc::new(slint::VecModel::from(items)));
+    let options: Vec<slint::SharedString> = if wc.enabled {
+        crate::world_clock::CITIES
+            .iter()
+            .filter(|city| {
+                !wc.clocks
+                    .iter()
+                    .any(|n| n.eq_ignore_ascii_case(city.name))
+            })
+            .map(|city| slint::SharedString::from(city.name))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    c.ui
+        .set_world_options(ModelRc::new(slint::VecModel::from(options)));
+    if !wc.enabled || wc.clocks.len() >= crate::world_clock::MAX_CLOCKS {
+        c.ui.set_world_menu(false);
+    }
+}
+
+/// Add a city to the world clock column.
+fn add_calendar_world(name: slint::SharedString) {
+    let mut cfg = file_config().world_clocks;
+    cfg.clocks = crate::world_clock::clean_clocks(&cfg.clocks);
+    let Some(city) = crate::world_clock::city(name.as_str()) else {
+        return;
+    };
+    let shown = cfg
+        .clocks
+        .iter()
+        .any(|n| n.eq_ignore_ascii_case(city.name));
+    if !shown && cfg.clocks.len() < crate::world_clock::MAX_CLOCKS {
+        cfg.clocks.push(city.name.to_string());
+        if let Err(e) = crate::config::set_world_clocks(&config_path(), &cfg) {
+            crate::warn!("calendar: could not save the world clocks: {e}");
+        } else {
+            crate::mark_program_save();
+            push_values();
+        }
+    }
+    if let Some(c) = current_calendar() {
+        c.ui.set_world_menu(false);
+        sync_calendar(&c);
+    }
+    crate::host::request_pump();
+}
+
+/// Remove one city from the world clock column.
+fn remove_calendar_world(index: i32) {
+    let mut cfg = file_config().world_clocks;
+    cfg.clocks = crate::world_clock::clean_clocks(&cfg.clocks);
+    let i = index.max(0) as usize;
+    if i < cfg.clocks.len() {
+        cfg.clocks.remove(i);
+        if let Err(e) = crate::config::set_world_clocks(&config_path(), &cfg) {
+            crate::warn!("calendar: could not save the world clocks: {e}");
+        } else {
+            crate::mark_program_save();
+            push_values();
+        }
+    }
+    if let Some(c) = current_calendar() {
+        sync_calendar(&c);
+    }
+    crate::host::request_pump();
 }
 
 /// Move the shown month by `delta` months and select a day in it.
@@ -8531,9 +8775,11 @@ pub fn open_calendar(offset: i32, length: i32) {
     set_calendar_clock(&c.ui, calendar_is_24h());
     c.ui.set_alarm_menu(0);
     c.ui.set_alarm_once(false);
+    c.ui.set_world_menu(false);
     let dpi = c.surface.dpi();
     let scale = dpi as f32 / 96.0;
-    let w = (CALENDAR_W as f32 * scale).round() as i32;
+    let logical_w = CALENDAR_W + if file_config().world_clocks.enabled { WORLD_W } else { 0 };
+    let w = (logical_w as f32 * scale).round() as i32;
     let h = (CALENDAR_H as f32 * scale).round() as i32;
     let mut rc = RECT {
         left: 0,
@@ -8572,10 +8818,26 @@ pub fn open_calendar(offset: i32, length: i32) {
     c.ui.invoke_focus_input();
     c.surface.pump();
     c.surface.paint_now();
+    // The world clock times follow the minute while the window stays open.
+    CALENDAR_TICK.with(|timer| {
+        timer.borrow().start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_secs(15),
+            || {
+                if let Some(c) = current_calendar() {
+                    if c.surface.visible() {
+                        update_calendar_world(&c);
+                        c.surface.queue_pump();
+                    }
+                }
+            },
+        );
+    });
 }
 
 /// Close the calendar window. It stays alive for next time.
 pub fn hide_calendar() {
+    CALENDAR_TICK.with(|timer| timer.borrow().stop());
     if let Some(c) = current_calendar() {
         c.surface.hide();
     }
