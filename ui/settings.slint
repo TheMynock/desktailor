@@ -220,6 +220,10 @@ export global SettingsState {
     // wallpapers and pointer sets.
     callback export-pack();
     callback import-pack();
+    // One file with the current settings, saved layouts and looks, and the
+    // music playlist.
+    callback export-backup();
+    callback import-backup();
     // The Windows mode of the layout in use: 0 dark, 1 light, 2 follow.
     in property <int> layout-mode: 0;
     // Dark and Light, plus Follow Windows when the layout is based on a pair.
@@ -3227,6 +3231,34 @@ export component SettingsWindow inherits Window {
             }
         }
 
+        SubTitle { text: "Backup"; }
+
+        // One file with everything needed to set up another PC.
+        SettingRow {
+            label: "Settings backup";
+            help: "Back up writes your current settings (bars, looks and modules), saved layouts, launcher panel layouts, saved title bars, custom wallpapers, saved pointer sets and music playlist into one file. Restore puts them back from that file and applies the settings at once. Files with the same name are replaced.";
+            help-id: 4070;
+            HorizontalLayout {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                height: 28px;
+                spacing: 4px;
+                ChoiceButton {
+                    width: 123px;
+                    height: 28px;
+                    text: "Back up...";
+                    hit() => { SettingsState.export-backup(); }
+                }
+                ChoiceButton {
+                    width: 123px;
+                    height: 28px;
+                    text: "Restore...";
+                    hit() => { SettingsState.import-backup(); }
+                }
+            }
+        }
+
     }
     }
 
@@ -3273,7 +3305,7 @@ export component SettingsWindow inherits Window {
 
         SettingRow {
             label: "Window title bars";
-            help: "When on, the bar redraws the title bar and borders of other windows in an old style. The switch, the skin and the Custom look are saved with each layout. Games with anti-cheat software, the desktop, UWP apps and programs that draw their own title bar are always left alone. The hook DLL desktailor_hook.dll must sit beside the bar program.";
+            help: "When on, the bar redraws the title bar and borders of other windows in an old style. The switch, the skin and the Custom look are saved with each layout. Games with anti-cheat software, the desktop, UWP apps and programs that draw their own title bar are always left alone. The title bar hook DLL must sit beside the bar program.";
             help-id: 4004;
             Check {
                 x: 150px;
@@ -6982,7 +7014,7 @@ export component SettingsWindow inherits Window {
             }
             if SettingsState.module-kinds[SettingsState.page - 10] == "system" : SettingRow {
                 label: "Style";
-                help: "Left click opens the command center: the Windows media session's song when one plays, Wi-Fi, Bluetooth, dark mode, the layout list, volume, brightness when a screen answers, the sound output picker, wallpaper slideshow controls while the slideshow can move, and the buttons for settings and power. Right click opens the system menu: network, Bluetooth, printer pages, power, the settings window and the bar's own shutdown.";
+                help: "Left click opens the command center: the Windows media session's song when one plays, Wi-Fi, Bluetooth, dark mode, the layout list, volume, brightness when a screen answers, the sound output picker, wallpaper slideshow controls while the slideshow can move, the buttons for settings, and the quick actions row: Recycle bin (right click empties it), screenshot, keep awake, lock and power. Right click opens the system menu: network, Bluetooth, printer pages, power, the settings window and the bar's own shutdown.";
                 help-id: 4032;
                 Pick {
                     x: 150px;

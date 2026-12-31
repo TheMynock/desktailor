@@ -242,12 +242,13 @@ pub fn check_now() -> String {
     }
 }
 
-/// The other files in the release zip that sit beside the bar program.
-const HOOK_FILES: [&str; 3] = [
-    "desktailor_hook.dll",
-    "desktailor_hook32.dll",
-    "desktailor_titlebar32.exe",
-];
+/// The other files in the release zip that sit beside the bar program: the
+/// hook DLLs (named with their build tag) and the 32-bit helper.
+fn is_hook_file(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    (lower.starts_with("desktailor_hook") && lower.ends_with(".dll"))
+        || lower == "desktailor_titlebar32.exe"
+}
 
 /// The downloaded files of an update, ready to copy in place at restart.
 #[derive(Clone)]
@@ -344,10 +345,8 @@ fn prepare() -> Result<(), String> {
     // program when they are part of this update, so hook changes arrive with
     // the update. The 32-bit helper sits in a support folder in the zip.
     let search = new_exe.parent().unwrap_or(&dir);
-    let extra = HOOK_FILES
-        .iter()
-        .filter_map(|name| find_named(search, name))
-        .collect();
+    let mut extra: Vec<PathBuf> = Vec::new();
+    find_hook_files(search, &mut extra);
     *PREPARED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Prepared {
         exe: new_exe,
         extra,
@@ -464,12 +463,8 @@ fn apply_script(prepared: &Prepared, exe: &Path, pid: u32) -> String {
     let mut hook_calls = String::new();
     let mut hook_restore = String::new();
     let mut hook_cleanup = String::new();
-    for (i, name) in HOOK_FILES.iter().enumerate() {
-        let Some(src) = prepared
-            .extra
-            .iter()
-            .find(|path| path.file_name().and_then(|n| n.to_str()) == Some(*name))
-        else {
+    for (i, src) in prepared.extra.iter().enumerate() {
+        let Some(name) = src.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
         let dst = exe.with_file_name(name);
@@ -547,7 +542,31 @@ fn apply_script(prepared: &Prepared, exe: &Path, pid: u32) -> String {
     )
 }
 
+/// Add every hook DLL and the 32-bit helper in a folder tree, for an unpacked
+/// release.
+fn find_hook_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(folder) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(is_hook_file)
+            {
+                out.push(path);
+            }
+        }
+    }
+}
+
 /// A file with this name in a folder tree, for an unpacked release.
+#[cfg(test)]
 fn find_named(dir: &Path, wanted: &str) -> Option<PathBuf> {
     let mut dirs = vec![dir.to_path_buf()];
     while let Some(folder) = dirs.pop() {
@@ -666,8 +685,9 @@ mod tests {
         let move_at = script.find("move /Y \"%~2\" \"%~2.4242.bak\"").unwrap();
         let copy_at = script.find("copy /Y \"%~1\" \"%~2\"").unwrap();
         assert!(move_at < copy_at);
-        for name in HOOK_FILES {
-            assert!(script.contains(&format!("set \"HOOKDST")));
+        for path in &prepared.extra {
+            let name = path.file_name().unwrap().to_str().unwrap();
+            assert!(script.contains("set \"HOOKDST"));
             assert!(script.contains(name));
         }
         assert!(script.contains(":restore"));

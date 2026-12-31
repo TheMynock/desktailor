@@ -10,10 +10,20 @@ use serde::{Deserialize, Serialize};
 
 /// The pack format this program writes and reads.
 const PACK_VERSION: u32 = 1;
+/// The settings backup format this program writes and reads.
+const BACKUP_VERSION: u32 = 1;
 
 #[derive(Serialize, Deserialize)]
 struct Pack {
     desktailor_pack: u32,
+    files: Vec<PackFile>,
+}
+
+/// A settings backup: the live config, the saved layouts and looks, and the
+/// music playlist. It is a JSON file like a layout pack.
+#[derive(Serialize, Deserialize)]
+struct Backup {
+    desktailor_backup: u32,
     files: Vec<PackFile>,
 }
 
@@ -137,6 +147,12 @@ fn real_stem(name: &str, extension: &str) -> bool {
         && name.to_ascii_lowercase().ends_with(extension)
 }
 
+/// True when a settings backup may hold this path: the live config, the
+/// music playlist files, or one of the saved items a layout pack holds.
+fn backup_path(rel: &str) -> bool {
+    matches!(rel, "config.toml" | "playlist.m3u" | "playlist.cache") || allowed_path(rel)
+}
+
 /// The files in one folder, of the given extensions, as pack entries.
 fn collect_flat(from: &Path, rel_dir: &str, extensions: &[&str], out: &mut Vec<PackFile>) {
     let Ok(entries) = std::fs::read_dir(from) else {
@@ -204,6 +220,96 @@ fn collect(dir: &Path) -> Vec<PackFile> {
         }
     }
     out
+}
+
+/// Write the current settings of `config_dir` into one settings backup file:
+/// the live config, the saved layouts, panel layouts, title bars, custom
+/// wallpapers, pointer sets, and the music playlist with its cache. Gives the
+/// number of files in the backup.
+pub fn export_backup(config_dir: &Path, target: &Path) -> Result<usize, String> {
+    let mut files = collect(config_dir);
+    for rel in ["config.toml", "playlist.m3u", "playlist.cache"] {
+        if let Ok(data) = std::fs::read(config_dir.join(rel)) {
+            files.retain(|file| file.path != rel);
+            files.push(PackFile {
+                path: rel.to_string(),
+                data: b64_encode(&data),
+            });
+        }
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    if !files.iter().any(|file| file.path == "config.toml") {
+        return Err("there is no config file to back up".to_string());
+    }
+    let count = files.len();
+    let backup = Backup {
+        desktailor_backup: BACKUP_VERSION,
+        files,
+    };
+    let text = serde_json::to_string_pretty(&backup).map_err(|e| e.to_string())?;
+    std::fs::write(target, text).map_err(|e| e.to_string())?;
+    Ok(count)
+}
+
+/// Read a settings backup and write its files into `config_dir`. A file with
+/// a saved name is replaced. A config or layout that does not read is refused
+/// before anything is written, so a broken backup cannot break the setup.
+/// Bad entries are left out and counted.
+pub fn import_backup(config_dir: &Path, source: &Path) -> Result<Summary, String> {
+    let text = std::fs::read_to_string(source).map_err(|e| e.to_string())?;
+    let backup: Backup = serde_json::from_str(&text)
+        .map_err(|_| "the file is not a Desktailor settings backup".to_string())?;
+    if backup.desktailor_backup != BACKUP_VERSION {
+        return Err(format!(
+            "the backup has version {}, but this program reads version {BACKUP_VERSION}",
+            backup.desktailor_backup
+        ));
+    }
+    // Decode each file once. A config or layout that does not read refuses
+    // the whole backup before any file is written; other bad entries are
+    // skipped. Nothing is written until every check has passed.
+    let mut summary = Summary {
+        files: 0,
+        skipped: 0,
+    };
+    let mut writes: Vec<(String, Vec<u8>)> = Vec::new();
+    for file in &backup.files {
+        let layout = file.path.starts_with("layouts/") && file.path.ends_with(".toml");
+        let check = file.path == "config.toml" || layout;
+        if !backup_path(&file.path) {
+            summary.skipped += 1;
+            continue;
+        }
+        let Some(bytes) = b64_decode(&file.data) else {
+            if check {
+                return Err(format!("the file {} does not read", file.path));
+            }
+            summary.skipped += 1;
+            continue;
+        };
+        if check {
+            let Ok(text) = std::str::from_utf8(&bytes) else {
+                return Err(format!("the file {} is not text", file.path));
+            };
+            if let Err(e) = crate::config::Config::parse(text) {
+                return Err(format!("{} does not read: {e}", file.path));
+            }
+        }
+        writes.push((file.path.clone(), bytes));
+    }
+    for (rel, bytes) in writes {
+        let target = config_dir.join(&rel);
+        let Some(parent) = target.parent() else {
+            summary.skipped += 1;
+            continue;
+        };
+        if std::fs::create_dir_all(parent).is_err() || std::fs::write(&target, &bytes).is_err() {
+            summary.skipped += 1;
+            continue;
+        }
+        summary.files += 1;
+    }
+    Ok(summary)
 }
 
 /// Write the saved items of `config_dir` into one pack file. `active` is the
@@ -467,6 +573,68 @@ mod tests {
         assert!(!dir.join("layouts/Good.toml").exists());
         assert!(!dir.parent().unwrap().join("outside.toml").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_backup_round_trips_config_layouts_and_playlist() {
+        let from = temp_dir("backup_from");
+        let to = temp_dir("backup_to");
+        write(&from.join("config.toml"), crate::config::DEFAULT_CONFIG.as_bytes());
+        write(
+            &from.join("layouts").join("Mine.toml"),
+            crate::config::DEFAULT_CONFIG.as_bytes(),
+        );
+        write(&from.join("playlist.m3u"), b"#EXTM3U\nsong.mp3\n");
+        write(&from.join("playlist.cache"), b"[]");
+        write(&from.join("clipboard.json"), b"secret");
+        let target = from.join("backup.json");
+        let count = export_backup(&from, &target).unwrap();
+        assert_eq!(count, 4);
+        let summary = import_backup(&to, &target).unwrap();
+        assert_eq!(
+            summary,
+            Summary {
+                files: 4,
+                skipped: 0
+            }
+        );
+        assert_eq!(
+            std::fs::read(to.join("config.toml")).unwrap(),
+            crate::config::DEFAULT_CONFIG.as_bytes()
+        );
+        assert!(to.join("layouts/Mine.toml").exists());
+        assert_eq!(std::fs::read(to.join("playlist.m3u")).unwrap(), b"#EXTM3U\nsong.mp3\n");
+        assert_eq!(std::fs::read(to.join("playlist.cache")).unwrap(), b"[]");
+        assert!(!to.join("clipboard.json").exists());
+        let _ = std::fs::remove_dir_all(&from);
+        let _ = std::fs::remove_dir_all(&to);
+    }
+
+    #[test]
+    fn a_bad_backup_config_is_refused_before_writing() {
+        let dir = temp_dir("backup_bad");
+        let target = dir.join("backup.json");
+        let bad = Backup {
+            desktailor_backup: BACKUP_VERSION,
+            files: vec![
+                PackFile {
+                    path: "config.toml".into(),
+                    data: b64_encode(b"this is not = [toml"),
+                },
+                PackFile {
+                    path: "playlist.m3u".into(),
+                    data: b64_encode(b"new"),
+                },
+            ],
+        };
+        std::fs::write(&target, serde_json::to_string(&bad).unwrap()).unwrap();
+        let out = temp_dir("backup_bad_out");
+        write(&out.join("config.toml"), b"old");
+        assert!(import_backup(&out, &target).is_err());
+        assert_eq!(std::fs::read(out.join("config.toml")).unwrap(), b"old");
+        assert!(!out.join("playlist.m3u").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&out);
     }
 
     #[test]

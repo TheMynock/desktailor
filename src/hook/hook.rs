@@ -18,6 +18,7 @@ use std::ffi::c_void;
 use std::mem::{size_of, transmute};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::OnceLock;
 
 use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
@@ -28,7 +29,7 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{
     BitBlt, ClientToScreen, CombineRgn, CreateFontIndirectW, CreatePolygonRgn, CreateRectRgn,
-    CreateRoundRectRgn, DeleteObject, DrawTextW, ExcludeClipRect, FillRect, GdiFlush,
+    DeleteObject, DrawTextW, ExcludeClipRect, FillRect, GdiFlush,
     GetMonitorInfoW, GetSysColor,
     GetSysColorBrush, GetWindowDC, MonitorFromRect, RedrawWindow, ReleaseDC, SelectObject,
     SetBkMode, SetTextColor, SetViewportOrgEx, SetWindowRgn, COLOR_MENU, COLOR_MENUTEXT, DT_CENTER,
@@ -53,7 +54,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::gfx::{px, Canvas, Dib};
+use crate::gfx::{corner_inset, px, Canvas, Dib};
 use crate::logfile::log;
 use crate::proto;
 use crate::shared;
@@ -97,8 +98,18 @@ const WM_NCMOUSELEAVE_: u32 = 0x02A2;
 /// System hover time for TrackMouseEvent.
 const HOVER_DEFAULT: u32 = 0xFFFF_FFFF;
 
+/// The window property that holds the `WinState`. It carries the build tag,
+/// so a newer hook DLL never reads an older DLL's state (whose layout can
+/// differ).
 fn prop() -> PCWSTR {
-    w!("SkinBlinds.State")
+    static PROP: OnceLock<Vec<u16>> = OnceLock::new();
+    let wide = PROP.get_or_init(|| {
+        format!("SkinBlinds.State.{}", shared::HOOK_TAG)
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect()
+    });
+    PCWSTR(wide.as_ptr())
 }
 
 struct WinState {
@@ -341,53 +352,50 @@ unsafe fn sync_backdrop(hwnd: HWND, st: &WinState, shaped: bool) {
 }
 
 /// One rectangle with four corner radii in pixels: top left, top right,
-/// bottom left and bottom right. GDI has only a single-radius rounded
-/// rectangle, so other curves use a polygon that follows each corner's arc.
+/// bottom left and bottom right. The outline is a polygon that follows the
+/// same row-by-row curve as the painted border (see `corner_inset`), so the
+/// window region never cuts into the border.
 unsafe fn rounded_region(r: &RECT, radii: [i32; 4]) -> HRGN {
     let w = (r.right - r.left).max(1);
     let h = (r.bottom - r.top).max(1);
     let cap = (w / 2).min(h / 2);
     let rad = radii.map(|v| v.clamp(0, cap));
-    if rad[0] == rad[1] && rad[1] == rad[2] && rad[2] == rad[3] {
-        let r0 = rad[0];
-        if r0 > 0 {
-            let corner = (2 * r0 + 1).min(w).min(h);
-            return CreateRoundRectRgn(
-                r.left,
-                r.top,
-                r.right + 1,
-                r.bottom + 1,
-                corner,
-                corner,
-            );
-        }
+    if rad.iter().all(|v| *v <= 0) {
         return CreateRectRgn(r.left, r.top, r.right, r.bottom);
     }
-    let mut pts: Vec<POINT> = Vec::new();
-    let mut arc = |cx: f32, cy: f32, radius: i32, a0: f32, a1: f32| {
-        if radius <= 0 {
-            pts.push(POINT {
-                x: cx.round() as i32,
-                y: cy.round() as i32,
-            });
-            return;
-        }
-        let steps = ((radius as f32) / 2.0).sqrt().ceil() as i32;
-        let steps = steps.clamp(4, 16);
-        for i in 0..=steps {
-            let a = a0 + (a1 - a0) * (i as f32 / steps as f32);
-            pts.push(POINT {
-                x: (cx + radius as f32 * a.cos()).round() as i32,
-                y: (cy + radius as f32 * a.sin()).round() as i32,
-            });
-        }
-    };
-    use std::f32::consts::PI;
-    let (l, t, rr, b) = (r.left as f32, r.top as f32, r.right as f32, r.bottom as f32);
-    arc(l + rad[0] as f32, t + rad[0] as f32, rad[0], PI, 1.5 * PI);
-    arc(rr - rad[1] as f32, t + rad[1] as f32, rad[1], 1.5 * PI, 2.0 * PI);
-    arc(rr - rad[3] as f32, b - rad[3] as f32, rad[3], 0.0, 0.5 * PI);
-    arc(l + rad[2] as f32, b - rad[2] as f32, rad[2], 0.5 * PI, PI);
+    // Left and right edges of each row, in window pixels.
+    let insets: Vec<(i32, i32)> = (0..h)
+        .map(|y| {
+            (
+                corner_inset(y, h, rad[0], rad[2]),
+                corner_inset(y, h, rad[1], rad[3]),
+            )
+        })
+        .collect();
+    let mut pts: Vec<POINT> = Vec::with_capacity(insets.len() * 4);
+    // Down the right side, then up the left side.
+    for (y, &(_, right)) in insets.iter().enumerate() {
+        let x = r.right - right;
+        pts.push(POINT {
+            x,
+            y: r.top + y as i32,
+        });
+        pts.push(POINT {
+            x,
+            y: r.top + y as i32 + 1,
+        });
+    }
+    for (y, &(left, _)) in insets.iter().enumerate().rev() {
+        let x = r.left + left;
+        pts.push(POINT {
+            x,
+            y: r.top + y as i32 + 1,
+        });
+        pts.push(POINT {
+            x,
+            y: r.top + y as i32,
+        });
+    }
     CreatePolygonRgn(&pts, WINDING)
 }
 

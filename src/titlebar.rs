@@ -31,25 +31,29 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-const HOOK_DLL_NAME: &str = "desktailor_hook.dll";
-const HOOK32_DLL_NAME: &str = "desktailor_hook32.dll";
+// The hook DLL names and their build tag come from build.rs. The tag in the
+// names keeps a new build from injecting its DLL under the name of an older
+// one that another program still has loaded, which can crash that program.
+include!(concat!(env!("OUT_DIR"), "/hook_build.rs"));
 const HELPER32_EXE_NAME: &str = "desktailor_titlebar32.exe";
+/// The fixed names of older versions: `desktailor_hook.dll` (v0.16 to v0.18)
+/// and the old `officiumsera_hook.dll`.
+const OLD_HOOK_DLL_NAMES: &[&str] = &[
+    "desktailor_hook.dll",
+    "desktailor_hook32.dll",
+    "officiumsera_hook.dll",
+];
 /// The helper sits in this folder in the release zip, so the v0.15 updater
 /// cannot take it for the bar program.
 const SUPPORT_DIR: &str = "support";
-/// The old hook DLL name from v0.15 and earlier, used only for an update in
-/// place.
-const LEGACY_HOOK_DLL_NAME: &str = "officiumsera_hook.dll";
 
 /// Copies of the hook files packed into the bar program. They are written
 /// beside the program only when missing, for example after an update from a
 /// version whose updater copied only some files, or when antivirus software
 /// removes the hook DLL.
-const HOOK_DLL_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/desktailor_hook.dll"));
-const HOOK32_DLL_BYTES: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/desktailor_hook32.dll"));
-const HELPER32_EXE_BYTES: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/desktailor_titlebar32.exe"));
+const HOOK_DLL_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/hook.dll"));
+const HOOK32_DLL_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/hook32.dll"));
+const HELPER32_EXE_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/helper32.exe"));
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Programs that the skin always leaves alone: the shell and its pieces, and
@@ -330,27 +334,12 @@ fn put_if_missing(path: &Path, bytes: &[u8]) {
     }
 }
 
-/// Make sure the three hook files sit beside the bar program. An in-place
-/// update from v0.15 leaves the old hook DLL name and does not know the two
-/// 32-bit files, so move the old DLL to the new name and restore any missing
-/// hook file from the copy packed into the program. A fresh unpack of the
-/// release zip has the helper in the support folder; move it beside the
+/// Make sure the three hook files sit beside the bar program. Any missing
+/// hook file is restored from the copy packed into the program. A fresh unpack
+/// of the release zip has the helper in the support folder; move it beside the
 /// program.
 fn ensure_hook_files(exe: &Path) {
-    let dll = exe.with_file_name(HOOK_DLL_NAME);
-    let old = exe.with_file_name(LEGACY_HOOK_DLL_NAME);
-    if old.is_file() {
-        if !dll.is_file() && std::fs::rename(&old, &dll).is_err() {
-            let _ = std::fs::copy(&old, &dll);
-        }
-        if dll.is_file() {
-            let _ = std::fs::remove_file(&old);
-        }
-    }
-    put_if_missing(&dll, HOOK_DLL_BYTES);
-    if dll.is_file() && old.is_file() {
-        let _ = std::fs::remove_file(&old);
-    }
+    put_if_missing(&exe.with_file_name(HOOK_DLL_NAME), HOOK_DLL_BYTES);
     let helper = exe.with_file_name(HELPER32_EXE_NAME);
     if !helper.is_file() {
         let support = exe.with_file_name(SUPPORT_DIR).join(HELPER32_EXE_NAME);
@@ -361,9 +350,35 @@ fn ensure_hook_files(exe: &Path) {
             let _ = std::fs::remove_file(&support);
         }
     }
-    put_if_missing(&exe.with_file_name(HOOK32_DLL_NAME), HOOK32_DLL_BYTES);
     put_if_missing(&helper, HELPER32_EXE_BYTES);
+    put_if_missing(&exe.with_file_name(HOOK32_DLL_NAME), HOOK32_DLL_BYTES);
+    remove_old_hook_files(exe);
     remove_update_backups(exe);
+}
+
+/// Remove hook files of older builds beside the program. A file that another
+/// program still has loaded cannot be removed now; a later start tries again.
+fn remove_old_hook_files(exe: &Path) {
+    let Some(dir) = exe.parent() else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let current = [
+        HOOK_DLL_NAME.to_ascii_lowercase(),
+        HOOK32_DLL_NAME.to_ascii_lowercase(),
+    ];
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_ascii_lowercase) else {
+            continue;
+        };
+        let old = OLD_HOOK_DLL_NAMES.contains(&name.as_str())
+            || (name.starts_with("desktailor_hook") && name.ends_with(".dll"));
+        if old && !current.contains(&name) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// True for a backup file of the bar program or a hook file, as the update
@@ -375,6 +390,9 @@ fn is_update_backup(name: &str) -> bool {
         HOOK_DLL_NAME,
         HOOK32_DLL_NAME,
         HELPER32_EXE_NAME,
+        "desktailor_hook.dll",
+        "desktailor_hook32.dll",
+        "officiumsera_hook.dll",
     ];
     bases.iter().any(|base| {
         lower
@@ -1041,21 +1059,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_update_from_v15_gets_the_new_hook_files() {
+    fn an_update_from_older_versions_gets_the_new_hook_files() {
         let dir = std::env::temp_dir().join(format!("desktailor-hook-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let exe = dir.join("desktailor.exe");
-        let old = dir.join("officiumsera_hook.dll");
-        std::fs::write(&old, b"old hook").unwrap();
+        for old in ["officiumsera_hook.dll", "desktailor_hook.dll", "desktailor_hook32.dll"] {
+            std::fs::write(dir.join(old), b"old hook").unwrap();
+        }
+        // An older hook build with its own tag is removed too.
+        std::fs::write(dir.join("desktailor_hook_0badf00d.dll"), b"old hook").unwrap();
         ensure_hook_files(&exe);
         assert_eq!(
-            std::fs::read(dir.join("desktailor_hook.dll")).unwrap(),
-            b"old hook"
+            std::fs::read(dir.join(HOOK_DLL_NAME)).unwrap(),
+            HOOK_DLL_BYTES
         );
-        assert!(!old.exists());
+        for old in [
+            "officiumsera_hook.dll",
+            "desktailor_hook.dll",
+            "desktailor_hook32.dll",
+            "desktailor_hook_0badf00d.dll",
+        ] {
+            assert!(!dir.join(old).exists(), "{old} should be removed");
+        }
         assert_eq!(
-            std::fs::read(dir.join("desktailor_hook32.dll")).unwrap(),
+            std::fs::read(dir.join(HOOK32_DLL_NAME)).unwrap(),
             HOOK32_DLL_BYTES
         );
         assert_eq!(
@@ -1063,10 +1091,10 @@ mod tests {
             HELPER32_EXE_BYTES
         );
         // A second run must keep the files that are already there.
-        std::fs::write(dir.join("desktailor_hook32.dll"), b"kept").unwrap();
+        std::fs::write(dir.join(HOOK32_DLL_NAME), b"kept").unwrap();
         ensure_hook_files(&exe);
         assert_eq!(
-            std::fs::read(dir.join("desktailor_hook32.dll")).unwrap(),
+            std::fs::read(dir.join(HOOK32_DLL_NAME)).unwrap(),
             b"kept"
         );
         let _ = std::fs::remove_dir_all(&dir);

@@ -198,6 +198,29 @@ fn show_with(text: &str, item: Item, near: bool) {
         let Some(tip) = slot.as_mut() else {
             return;
         };
+        // Only the same control updates its tip in place, so a countdown does
+        // not blink. Moving to another control closes this tip as before.
+        let same_item = tip.anchor.x == item.x
+            && tip.anchor.y == item.y
+            && tip.anchor.width == item.width
+            && tip.anchor.height == item.height;
+        if tip.near == near && same_item {
+            if !tip.text.is_empty() {
+                // A tip is already up for this item: change its words in place,
+                // so a countdown updates without a blink.
+                if tip.text != text {
+                    place(tip, text, item);
+                    tip.text = text.to_string();
+                }
+                return;
+            }
+            if let Some(Ask::Text(p)) = &mut tip.pending {
+                // Already waiting out its delay: keep waiting with the newest
+                // words, then show them.
+                *p = text.to_string();
+                return;
+            }
+        }
         if tip.text == text && tip.near == near {
             return; // already up
         }

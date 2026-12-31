@@ -28,6 +28,9 @@ const JUMP_ROWS: usize = 6;
 const ROW_LOGICAL: i32 = 30;
 const WIDTH_LOGICAL: i32 = 260;
 const PAD_LOGICAL: i32 = 8;
+/// Height of the Recycle Bin question, logical pixels. Match the question
+/// in `PanelMenu` in panel.slint.
+const CONFIRM_LOGICAL: i32 = 70;
 
 /// What one menu row does.
 #[derive(Clone)]
@@ -57,7 +60,7 @@ enum Action {
     Power(crate::power::Power),
     /// Open the Recycle Bin.
     RecycleOpen,
-    /// Empty the Recycle Bin.
+    /// Ask before emptying the Recycle Bin.
     RecycleEmpty,
     /// Wallpaper: next, previous or a random picture in the slideshow folder.
     WallpaperNext,
@@ -103,6 +106,10 @@ enum Action {
     VolumeOutput(String),
     /// Keyboard module: switch to one installed layout, by its handle.
     KeyboardLayout(isize),
+    /// Keep Awake: choose the mode or the time limit, or turn it off.
+    KeepAwakeScreen(bool),
+    KeepAwakeLimit(Option<u64>),
+    KeepAwakeOff,
 }
 
 /// The button the menu belongs to.
@@ -191,6 +198,14 @@ pub fn wire() {
             if let Some(action) = action {
                 let bar = MENU_BAR.with(|b| b.get());
                 crate::with_bar(bar, || run(action));
+            }
+        });
+        // The menu window also asks the Recycle Bin question: 0 empties the
+        // bin, 1 cancels.
+        menu.on_confirm_answer(move |id| {
+            crate::popup::hide_menu();
+            if id == 0 {
+                crate::modules::recycle::empty_bin_now_async();
             }
         });
     });
@@ -361,7 +376,12 @@ fn run(action: Action) {
             }
         }
         Action::RecycleOpen => crate::modules::recycle::open_bin(),
-        Action::RecycleEmpty => crate::modules::recycle::empty_bin(),
+        Action::RecycleEmpty => {
+            let scale = dpi() as f32 / 96.0;
+            let width = (WIDTH_LOGICAL as f32 * scale) as i32;
+            let height = (CONFIRM_LOGICAL as f32 * scale) as i32;
+            crate::popup::show_confirm(width, height);
+        }
         Action::WallpaperNext => crate::modules::wallpaper::menu_next(),
         Action::WallpaperPrev => crate::modules::wallpaper::menu_prev(),
         Action::WallpaperRandom => crate::modules::wallpaper::menu_random(),
@@ -426,6 +446,18 @@ fn run(action: Action) {
             crate::host::request_pump();
         }
         Action::KeyboardLayout(hkl) => crate::modules::keyboard::switch_to(hkl),
+        Action::KeepAwakeScreen(screen) => {
+            crate::keepawake::set_screen(screen);
+            crate::host::request_pump();
+        }
+        Action::KeepAwakeLimit(limit) => {
+            crate::keepawake::set_limit(limit);
+            crate::host::request_pump();
+        }
+        Action::KeepAwakeOff => {
+            crate::keepawake::turn_off();
+            crate::host::request_pump();
+        }
     }
 }
 
@@ -573,6 +605,61 @@ pub fn show_module(kind: &str) {
                 }
                 separator(&mut entries, &mut actions);
             }
+        }
+        "keepawake" => {
+            let st = crate::keepawake::status();
+            entries.push(MenuEntry {
+                label: crate::keepawake::describe(st).into(),
+                kind: 1,
+            });
+            actions.push(None);
+            if st.active {
+                action_row(
+                    &mut entries,
+                    &mut actions,
+                    "Turn off now",
+                    Action::KeepAwakeOff,
+                );
+            }
+            separator(&mut entries, &mut actions);
+            let screen = if st.screen {
+                "Keep screen on  (current)"
+            } else {
+                "Keep screen on"
+            };
+            let system = if !st.screen {
+                "Keep system awake only  (current)"
+            } else {
+                "Keep system awake only"
+            };
+            action_row(&mut entries, &mut actions, screen, Action::KeepAwakeScreen(true));
+            action_row(&mut entries, &mut actions, system, Action::KeepAwakeScreen(false));
+            separator(&mut entries, &mut actions);
+            let label = if st.limit.is_none() {
+                "Until I turn it off  (current)"
+            } else {
+                "Until I turn it off"
+            };
+            action_row(
+                &mut entries,
+                &mut actions,
+                label,
+                Action::KeepAwakeLimit(None),
+            );
+            for (secs, name) in crate::keepawake::LIMITS {
+                let label = if st.limit == Some(*secs) {
+                    format!("{name}  (current)")
+                } else {
+                    name.to_string()
+                };
+                action_row(
+                    &mut entries,
+                    &mut actions,
+                    &label,
+                    Action::KeepAwakeLimit(Some(*secs)),
+                );
+            }
+            separator(&mut entries, &mut actions);
         }
         "clipboard" => {
             let paused = crate::modules::clipboard::paused();

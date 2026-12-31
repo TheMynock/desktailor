@@ -281,6 +281,8 @@ struct CommandCenterPanel {
     dpi: Cell<i32>,
     /// True while the power actions show.
     power_open: Cell<bool>,
+    /// True while the panel asks before it empties the Recycle Bin.
+    empty_open: Cell<bool>,
     /// True while the layout list shows below the buttons.
     layouts_open: Cell<bool>,
     /// Poll ticks since the radios were read last.
@@ -1141,6 +1143,8 @@ pub fn init() {
     values.on_schedule_set_mode(schedule_set_mode);
     values.on_export_pack(export_pack);
     values.on_import_pack(import_pack);
+    values.on_export_backup(export_backup);
+    values.on_import_backup(import_backup);
     values.on_set_weather_city(|text| weather_city(&text));
     values.on_set_pet_name(|text| pet_name(&text));
     values.on_set_desktops_names(|text| desktops_names(&text));
@@ -1927,12 +1931,22 @@ pub fn init() {
     ui.on_open_windows(|| open_page("ms-settings:"));
     ui.on_toggle_power(toggle_cc_power);
     ui.on_power_action(|id| match id {
-        0 => power(crate::power::Power::Lock),
-        1 => power(crate::power::Power::Sleep),
-        2 => power(crate::power::Power::Restart),
-        3 => power(crate::power::Power::ShutDown),
+        0 => power(crate::power::Power::Sleep),
+        1 => power(crate::power::Power::Restart),
+        2 => power(crate::power::Power::ShutDown),
         _ => {}
     });
+    // Quick actions: Recycle bin, screenshot, keep awake, lock and power.
+    ui.on_quick_action(|id| match id {
+        0 => quick_recycle_bin(),
+        1 => quick_screenshot(),
+        2 => quick_keep_awake(),
+        3 => power(crate::power::Power::Lock),
+        4 => toggle_cc_power(),
+        _ => {}
+    });
+    ui.on_quick_empty(quick_empty_recycle_bin);
+    ui.on_empty_action(empty_action);
     ui.on_media_prev(crate::session::prev);
     ui.on_media_toggle(crate::session::toggle);
     ui.on_media_next(crate::session::next);
@@ -1961,6 +1975,7 @@ pub fn init() {
             anchor: Cell::new(0),
             dpi: Cell::new(96),
             power_open: Cell::new(false),
+            empty_open: Cell::new(false),
             layouts_open: Cell::new(false),
             ticks: Cell::new(0),
             radio_seen: Cell::new(u64::MAX),
@@ -4554,6 +4569,45 @@ fn import_pack() {
     }
 }
 
+fn export_backup() {
+    let Some(s) = current_settings() else {
+        return;
+    };
+    let Some(path) = pick_backup_save(s.surface.hwnd) else {
+        return;
+    };
+    // Save a playlist change that still waits on the saver thread.
+    crate::player::flush();
+    match crate::pack::export_backup(&crate::config::config_dir(), &path) {
+        Ok(count) => note(&format!("Backed up {count} file(s) into the settings backup.")),
+        Err(e) => note(&format!("Could not back up the settings: {e}")),
+    }
+}
+
+fn import_backup() {
+    let Some(s) = current_settings() else {
+        return;
+    };
+    let Some(path) = pick_backup_open(s.surface.hwnd) else {
+        return;
+    };
+    // Finish any playlist save first, so the restored files stay in place.
+    crate::player::flush();
+    match crate::pack::import_backup(&crate::config::config_dir(), &path) {
+        Ok(summary) => {
+            crate::player::reload_saved();
+            crate::config::refresh_baseline();
+            crate::request_reload();
+            let mut text = format!("Restored {} file(s) from the settings backup.", summary.files);
+            if summary.skipped > 0 {
+                text.push_str(&format!(" {} file(s) were skipped.", summary.skipped));
+            }
+            layout_applied(&text);
+        }
+        Err(e) => note(&format!("Could not restore the settings backup: {e}")),
+    }
+}
+
 fn layout_load(index: i32) {
     let names = crate::config::layout_names();
     let Some(name) = names.get(index.max(0) as usize) else {
@@ -5052,6 +5106,7 @@ fn fill_module_cell(g: &SettingsState, cfg: &BarCfg) {
             | "stopwatch"
             | "notes"
             | "clipboard"
+            | "keepawake"
     );
     g.set_module_has_frame(shared && !own);
     g.set_module_has_background(shared && kind != "title" && kind != "showdesktop");
@@ -6525,6 +6580,7 @@ fn choose_option(key: &str, value: i32) {
                 | "stopwatch"
                 | "notes"
                 | "clipboard"
+                | "keepawake"
         ) {
             let word = match value {
                 1 => "\"raised\"",
@@ -7182,7 +7238,7 @@ fn module_options(kind: &str) -> &'static [&'static str] {
             "Pinned task buttons",
             "Background",
         ],
-        "system" => &["Style", "Background"],
+        "system" => &["Style", "Background", "Quick actions"],
         "title" => &["Show app icon", "Style", "Background"],
         "volume" => &["Style", "Background"],
         "weather" => &[
@@ -7207,6 +7263,7 @@ fn module_options(kind: &str) -> &'static [&'static str] {
         ],
         "desktops" => &["Names", "Style", "Background"],
         "showdesktop" => &["Icon", "Style", "Background"],
+        "keepawake" => &["Style", "Background"],
         "media" => &["Source", "Style", "Background"],
         "wallpaper" => &[
             "Screen",
@@ -7245,6 +7302,7 @@ fn module_words(kind: &str) -> &'static str {
         "clipboard" => "copy paste cut text history pin pinned",
         "pet" => "virtual pet cat dog robot bunny fox panda penguin companion mood feed play trick needs size level game",
         "showdesktop" => "desktop minimize windows show corner",
+        "keepawake" => "awake sleep stay on screen coffee timer power",
         _ => "",
     }
 }
@@ -7380,6 +7438,18 @@ fn search_hits(g: &SettingsState, text: &str) -> Vec<SearchHit> {
         opt("Mini bar", "Bar", 1, "modules layout drag add remove"),
         opt("Copy layout from", "Bar", 1, "copy bar"),
         opt("Restore defaults", "Bar", 1, "reset"),
+        opt(
+            "Settings backup",
+            "Program",
+            0,
+            "backup restore export import file move another pc copy playlist",
+        ),
+        opt(
+            "Layout pack",
+            "Layouts",
+            2,
+            "export import share pack layouts looks",
+        ),
         opt("Save layout", "Layouts", 2, "preset theme"),
         opt("Load layout", "Layouts", 2, "preset theme"),
         opt("Built-in layouts", "Layouts", 2, "preset theme"),
@@ -8366,6 +8436,60 @@ fn pick_pack_open(owner: HWND) -> Option<PathBuf> {
         let filters = [
             COMDLG_FILTERSPEC {
                 pszName: w!("Desktailor layout pack"),
+                pszSpec: w!("*.json"),
+            },
+            COMDLG_FILTERSPEC {
+                pszName: w!("All files"),
+                pszSpec: w!("*.*"),
+            },
+        ];
+        let _ = dialog.SetFileTypes(&filters);
+        if dialog.Show(owner).is_err() {
+            return None;
+        }
+        let item = dialog.GetResult().ok()?;
+        path_from_item(&item)
+    }
+}
+
+/// Ask Windows where to save a settings backup. None when the user cancels.
+fn pick_backup_save(owner: HWND) -> Option<PathBuf> {
+    unsafe {
+        let dialog: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_ALL).ok()?;
+        if let Ok(options) = dialog.GetOptions() {
+            let _ = dialog.SetOptions(options | FOS_OVERWRITEPROMPT | FOS_FORCEFILESYSTEM);
+        }
+        let filters = [
+            COMDLG_FILTERSPEC {
+                pszName: w!("Desktailor settings backup"),
+                pszSpec: w!("*.json"),
+            },
+            COMDLG_FILTERSPEC {
+                pszName: w!("All files"),
+                pszSpec: w!("*.*"),
+            },
+        ];
+        let _ = dialog.SetFileTypes(&filters);
+        let _ = dialog.SetDefaultExtension(w!("json"));
+        let _ = dialog.SetFileName(w!("desktailor-backup.json"));
+        if dialog.Show(owner).is_err() {
+            return None;
+        }
+        let item = dialog.GetResult().ok()?;
+        path_from_item(&item)
+    }
+}
+
+/// Ask Windows for the settings backup to restore. None when the user cancels.
+fn pick_backup_open(owner: HWND) -> Option<PathBuf> {
+    unsafe {
+        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).ok()?;
+        if let Ok(options) = dialog.GetOptions() {
+            let _ = dialog.SetOptions(options | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST);
+        }
+        let filters = [
+            COMDLG_FILTERSPEC {
+                pszName: w!("Desktailor settings backup"),
                 pszSpec: w!("*.json"),
             },
             COMDLG_FILTERSPEC {
@@ -10839,6 +10963,7 @@ struct CcFlags {
     output_rows: i32,
     wallpaper: bool,
     power_open: bool,
+    empty_open: bool,
     layouts_open: bool,
 }
 
@@ -10859,6 +10984,7 @@ struct CcLayout {
     settings_y: i32,
     power_y: i32,
     power_row_y: i32,
+    empty_row_y: i32,
     layout_head_y: i32,
     layout_list_y: i32,
 }
@@ -10900,11 +11026,17 @@ fn cc_layout(f: &CcFlags) -> CcLayout {
     let settings_y = y;
     y += 28 + GAP;
     let power_y = y;
-    y += 28;
+    y += 30;
     let mut power_row_y = -100;
     if f.power_open {
         y += 6;
         power_row_y = y;
+        y += 26;
+    }
+    let mut empty_row_y = -100;
+    if f.empty_open {
+        y += 6;
+        empty_row_y = y;
         y += 26;
     }
     let mut layout_head_y = -100;
@@ -10931,6 +11063,7 @@ fn cc_layout(f: &CcFlags) -> CcLayout {
         settings_y,
         power_y,
         power_row_y,
+        empty_row_y,
         layout_head_y,
         layout_list_y,
     }
@@ -10946,6 +11079,7 @@ fn cc_apply_layout(cc: &CommandCenterPanel) -> i32 {
         output_rows: cc.outputs.borrow().len() as i32,
         wallpaper: cc.ui.get_has_wallpaper(),
         power_open: cc.power_open.get(),
+        empty_open: cc.empty_open.get(),
         layouts_open: cc.layouts_open.get(),
     });
     let ui = &cc.ui;
@@ -10962,6 +11096,7 @@ fn cc_apply_layout(cc: &CommandCenterPanel) -> i32 {
     ui.set_y_settings(layout.settings_y as f32);
     ui.set_y_power(layout.power_y as f32);
     ui.set_y_power_row(layout.power_row_y as f32);
+    ui.set_y_empty_row(layout.empty_row_y as f32);
     ui.set_y_layout_head(layout.layout_head_y as f32);
     ui.set_y_layout_list(layout.layout_list_y as f32);
     layout.height
@@ -10987,6 +11122,8 @@ pub fn show_command_center(anchor: i32, length: i32, dpi: i32) {
     cc.stay.set(RECT::default());
     cc.power_open.set(false);
     cc.ui.set_power_open(false);
+    cc.empty_open.set(false);
+    cc.ui.set_empty_open(false);
     cc.layouts_open.set(false);
     cc.ui.set_layouts_open(false);
     cc.ui.set_layouts_view_y(0.0);
@@ -11001,6 +11138,7 @@ pub fn show_command_center(anchor: i32, length: i32, dpi: i32) {
         .set_layout_label(crate::config::current_layout_label().into());
     sync_cc_volume(&cc);
     sync_cc_theme(&cc);
+    sync_cc_keep_awake(&cc);
     sync_cc_radio(&cc, true);
     sync_cc_media(&cc, true);
     sync_cc_brightness(&cc, true);
@@ -11193,6 +11331,8 @@ fn toggle_cc_layouts() {
     cc.layouts_open.set(open);
     cc.power_open.set(false);
     cc.ui.set_power_open(false);
+    cc.empty_open.set(false);
+    cc.ui.set_empty_open(false);
     cc.outputs_open.set(false);
     cc.ui.set_outputs_open(false);
     cc.ui.set_outputs_view_y(0.0);
@@ -11258,6 +11398,81 @@ fn fill_cc_layouts(cc: &CommandCenterPanel) {
     cc.ui.set_layouts_content_h(y as f32);
 }
 
+/// Recycle bin quick action: open the Recycle Bin and close the panel.
+fn quick_recycle_bin() {
+    hide_cc();
+    crate::modules::recycle::open_bin();
+}
+
+/// Right click on the Recycle bin quick action: ask in the panel, near the
+/// button, instead of Windows' dialog in the middle of the screen.
+fn quick_empty_recycle_bin() {
+    let Some(cc) = current_cc() else {
+        return;
+    };
+    if !cc.surface.visible() {
+        return;
+    }
+    crate::tooltip::hide();
+    cc.empty_open.set(true);
+    cc.ui.set_empty_open(true);
+    cc.power_open.set(false);
+    cc.ui.set_power_open(false);
+    cc.layouts_open.set(false);
+    cc.ui.set_layouts_open(false);
+    cc.outputs_open.set(false);
+    cc.ui.set_outputs_open(false);
+    cc.ui.set_outputs_view_y(0.0);
+    cc_resize(&cc);
+    cc.surface.pump();
+}
+
+/// A click on the Recycle bin empty question: 0 empties the bin, 1 cancels.
+fn empty_action(id: i32) {
+    if id == 0 {
+        // Close the panel first: emptying a large bin can take a while, and
+        // the bar must stay responsive.
+        hide_cc();
+        crate::modules::recycle::empty_bin_now_async();
+        return;
+    }
+    let Some(cc) = current_cc() else {
+        return;
+    };
+    cc.empty_open.set(false);
+    cc.ui.set_empty_open(false);
+    cc_resize(&cc);
+    cc.surface.pump();
+}
+
+/// Screenshot quick action: close the panel, open the Windows snip overlay,
+/// and save the snip to Pictures\Screenshots.
+fn quick_screenshot() {
+    hide_cc();
+    crate::screenshot::take();
+}
+
+/// Keep awake quick action: turn it on or off, and show it on the button.
+fn quick_keep_awake() {
+    crate::keepawake::toggle();
+    if let Some(cc) = current_cc() {
+        if sync_cc_keep_awake(&cc) {
+            cc.surface.pump();
+        }
+    }
+}
+
+/// Put the keep awake state on the quick action button. Returns true when
+/// something changed.
+fn sync_cc_keep_awake(cc: &CommandCenterPanel) -> bool {
+    let active = crate::keepawake::status().active;
+    if cc.ui.get_keep_awake() == active {
+        return false;
+    }
+    cc.ui.set_keep_awake(active);
+    true
+}
+
 /// Open or close the power actions in the command center.
 fn toggle_cc_power() {
     let Some(cc) = current_cc() else {
@@ -11269,6 +11484,8 @@ fn toggle_cc_power() {
     let open = !cc.power_open.get();
     cc.power_open.set(open);
     cc.ui.set_power_open(open);
+    cc.empty_open.set(false);
+    cc.ui.set_empty_open(false);
     if open {
         cc.layouts_open.set(false);
         cc.ui.set_layouts_open(false);
@@ -11514,6 +11731,8 @@ fn toggle_cc_outputs() {
     cc.outputs_open.set(open);
     cc.power_open.set(false);
     cc.ui.set_power_open(false);
+    cc.empty_open.set(false);
+    cc.ui.set_empty_open(false);
     cc.layouts_open.set(false);
     cc.ui.set_layouts_open(false);
     cc.ui.set_outputs_open(open);
@@ -11575,6 +11794,16 @@ fn show_cc_tip(id: i32, lx: f32, ly: f32, lw: f32, lh: f32) {
         }
         .to_string(),
         5 => "Next track".to_string(),
+        6 => "Recycle bin\nRight-click to empty".to_string(),
+        7 => "Screenshot".to_string(),
+        8 => if crate::keepawake::status().active {
+            "Turn off keep awake"
+        } else {
+            "Keep awake"
+        }
+        .to_string(),
+        9 => "Lock".to_string(),
+        10 => "Power".to_string(),
         _ => return,
     };
     let scale = cc.surface.dpi() as f32 / 96.0;
@@ -11662,6 +11891,7 @@ unsafe extern "system" fn cc_wnd_proc(
                 cc.ticks.set(ticks);
                 if ticks % 5 == 0 {
                     changed |= sync_cc_theme(&cc);
+                    changed |= sync_cc_keep_awake(&cc);
                 }
                 if ticks % 20 == 0 {
                     crate::radio::refresh();
@@ -11695,19 +11925,17 @@ unsafe extern "system" fn cc_wnd_proc(
             surface.pointer_moved(x, y);
             LRESULT(0)
         }
-        WM_LBUTTONDOWN => {
+        // Both buttons reach the panel: the Recycle bin button empties the
+        // bin on a right click.
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
             crate::tooltip::hide();
             let (x, y) = mouse_pos(lparam);
-            surface.pointer_button(x, y, PointerEventButton::Left, true);
+            surface.pointer_button(x, y, button_for(msg), true);
             LRESULT(0)
         }
-        WM_LBUTTONUP => {
+        WM_LBUTTONUP | WM_RBUTTONUP => {
             let (x, y) = mouse_pos(lparam);
-            surface.pointer_button(x, y, PointerEventButton::Left, false);
-            LRESULT(0)
-        }
-        WM_RBUTTONDOWN => {
-            hide_cc();
+            surface.pointer_button(x, y, button_for(msg), false);
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {
@@ -12888,6 +13116,30 @@ pub fn show_menu(entries: Vec<MenuEntry>, width: i32, height: i32) {
     show_menu_at(entries, width, height, x, y);
 }
 
+/// Show a yes/no question near the cursor in the menu window, `width` x
+/// `height` device pixels. `confirm_answer` reports the button: 0 is the left
+/// one, 1 the right one.
+pub fn show_confirm(width: i32, height: i32) {
+    let Some(m) = current_menu() else {
+        return;
+    };
+    let (x, y) = menu_place(width, height);
+    // A task thumbnail must not sit over the question.
+    crate::tooltip::hide();
+    close_panels(&[Panel::Launcher, Panel::Menu]);
+    m.bar.set(crate::active_bar());
+    m.ui
+        .set_menu(slint::ModelRc::new(slint::VecModel::from(Vec::<MenuEntry>::new())));
+    m.ui.set_confirm(true);
+    m.surface.resize(width, height, m.surface.dpi());
+    m.outside.set(0);
+    m.surface.show_at(x, y, width, height);
+    unsafe {
+        SetTimer(m.surface.hwnd, TIMER_MENU_POLL, MENU_POLL_MS, None);
+    }
+    m.surface.pump();
+}
+
 /// Show the open menu again where it is, for a menu whose rows changed. The
 /// edge nearest the bar stays put, so the menu does not jump to the pointer.
 pub fn refresh_menu(entries: Vec<MenuEntry>, width: i32, height: i32) {
@@ -12921,6 +13173,7 @@ fn show_menu_at(entries: Vec<MenuEntry>, width: i32, height: i32, x: i32, y: i32
     // The app list behind a right-click menu stays open.
     close_panels(&[Panel::Launcher, Panel::Menu]);
     m.bar.set(crate::active_bar());
+    m.ui.set_confirm(false);
     m.ui.set_menu(slint::ModelRc::new(slint::VecModel::from(entries)));
     m.surface.resize(width, height, m.surface.dpi());
     m.outside.set(0);

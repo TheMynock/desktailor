@@ -3188,10 +3188,13 @@ component GlyphButton inherits Rectangle {
     in property <bool> enabled: true;
     // True while the button's own section is open.
     in property <bool> on: false;
+    // True to draw a coffee cup in place of a font glyph.
+    in property <bool> cup: false;
     in property <length> glyph-size: 12px;
     // The button's id for its tooltip, or -1 for none.
     in property <int> tip-id: -1;
     callback clicked();
+    callback right-clicked();
     // The pointer came on the button, or left it. `x`, `y`, `w`, `h` are the
     // button's place in the window, in logical pixels.
     callback tip-enter(int, length, length, length, length);
@@ -3199,20 +3202,64 @@ component GlyphButton inherits Rectangle {
 
     border-radius: 4px;
     background: root.on ? PopupTheme.accent : (hit.pressed ? PopupTheme.accent : (hit.has-hover ? PopupTheme.hover : PopupTheme.faint));
+    property <color> ink: root.on || hit.pressed ? PopupTheme.accent-ink : (root.enabled ? PopupTheme.text : PopupTheme.dim);
+    property <length> cup-size: Math.min(root.width, root.height) * 0.52;
+    property <length> cup-x: (root.width - root.cup-size) / 2;
+    property <length> cup-y: (root.height - root.cup-size) / 2;
 
-    Text {
+    if !root.cup : Text {
         width: 100%;
         height: 100%;
         text: root.glyph;
         font-family: "Segoe MDL2 Assets";
         font-size: root.glyph-size;
-        color: root.on || hit.pressed ? PopupTheme.accent-ink : (root.enabled ? PopupTheme.text : PopupTheme.dim);
+        color: root.ink;
         horizontal-alignment: center;
         vertical-alignment: center;
+    }
+    // The coffee cup, for keep awake: the same cup the bar module draws.
+    if root.cup : Rectangle {
+        x: root.cup-x + root.cup-size * 0.08;
+        y: root.cup-y + root.cup-size * 0.44;
+        width: root.cup-size * 0.60;
+        height: root.cup-size * 0.40;
+        border-radius: root.cup-size * 0.08;
+        border-width: 1.5px;
+        border-color: root.ink;
+        background: transparent;
+    }
+    if root.cup : Rectangle {
+        x: root.cup-x + root.cup-size * 0.66;
+        y: root.cup-y + root.cup-size * 0.52;
+        width: root.cup-size * 0.24;
+        height: root.cup-size * 0.24;
+        border-radius: root.cup-size * 0.12;
+        border-width: 1.5px;
+        border-color: root.ink;
+        background: transparent;
+    }
+    if root.cup : Rectangle {
+        x: root.cup-x + root.cup-size * 0.24;
+        y: root.cup-y + root.cup-size * 0.14;
+        width: 1.5px;
+        height: root.cup-size * 0.22;
+        background: root.ink;
+    }
+    if root.cup : Rectangle {
+        x: root.cup-x + root.cup-size * 0.46;
+        y: root.cup-y + root.cup-size * 0.04;
+        width: 1.5px;
+        height: root.cup-size * 0.32;
+        background: root.ink;
     }
 
     hit := TouchArea {
         clicked => { if (root.enabled) { root.clicked(); } }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.up && event.button == PointerEventButton.right) {
+                if (root.enabled) { root.right-clicked(); }
+            }
+        }
         changed has-hover => {
             if (self.has-hover) {
                 root.tip-enter(root.tip-id, self.absolute-position.x, self.absolute-position.y, self.width, self.height);
@@ -3294,15 +3341,19 @@ export component CommandCenterPopup inherits Window {
     // The volume, 0 to 100, and whether the output is muted.
     in-out property <int> volume: 0;
     in-out property <bool> muted: false;
-    // True while the power actions show below the Power button.
+    // True while keep awake is on, so its quick action shows it.
+    in-out property <bool> keep-awake: false;
+    // True while the power actions show below the quick actions row.
     in-out property <bool> power-open: false;
+    // True while the panel asks before it empties the Recycle Bin.
+    in-out property <bool> empty-open: false;
     // True while the layout list shows below the buttons.
     in-out property <bool> layouts-open: false;
     // The layout list: heading rows, saved layouts and built-in layouts.
     in-out property <[LayoutChoice]> layouts: [];
     in property <length> layouts-content-h: 0px;
     in-out property <length> layouts-view-y: 0px;
-    property <[string]> power-labels: ["Lock", "Sleep", "Restart", "Shut down"];
+    property <[string]> power-labels: ["Sleep", "Restart", "Shut down"];
 
     // The Windows media session's song. The row hides when no song plays.
     in-out property <bool> has-media: false;
@@ -3348,6 +3399,7 @@ export component CommandCenterPopup inherits Window {
     in-out property <length> y-settings: 226px;
     in-out property <length> y-power: 262px;
     in-out property <length> y-power-row: -100px;
+    in-out property <length> y-empty-row: -100px;
     in-out property <length> y-layout-head: -100px;
     in-out property <length> y-layout-list: -100px;
 
@@ -3360,6 +3412,13 @@ export component CommandCenterPopup inherits Window {
     callback open-windows();
     callback toggle-power();
     callback power-action(int);
+    // A quick action row button: 0 Recycle bin, 1 screenshot, 2 keep awake,
+    // 3 lock, 4 power.
+    callback quick-action(int);
+    // A right click on the Recycle bin quick action: ask to empty the bin.
+    callback quick-empty();
+    // The answer to the empty question: 0 empty it, 1 cancel.
+    callback empty-action(int);
     callback toggle-layouts();
     callback choose-layout(int, int);
     callback media-prev();
@@ -3379,8 +3438,8 @@ export component CommandCenterPopup inherits Window {
     // The pointer came on a control, or left it. `x`, `y`, `w`, `h` are the
     // control's place in the window, in logical pixels. The id is 0 for mute,
     // 1 for the sound output button, 2 for the brightness icon, 3 for the
-    // previous track button, 4 for play or pause and 5 for the next track
-    // button.
+    // previous track button, 4 for play or pause, 5 for the next track
+    // button, 6 to 10 for the quick actions from Recycle bin to Power.
     callback hover-control(int, length, length, length, length);
     callback unhover-control();
 
@@ -3396,6 +3455,7 @@ export component CommandCenterPopup inherits Window {
 
     property <length> pad: 8px;
     property <length> half: (root.width - 2 * root.pad - 6px) / 2;
+    property <length> quick-w: (root.width - 2 * root.pad - 24px) / 5;
     property <length> list-h: 210px;
     property <length> travel: Math.max(0px, root.layouts-content-h - root.list-h);
     property <length> output-travel: Math.max(0px, root.outputs-content-h - root.output-list-h);
@@ -3798,16 +3858,73 @@ export component CommandCenterPopup inherits Window {
         label: "Windows settings";
         clicked => { root.open-windows(); }
     }
-    CommandButton {
+    // Quick actions: Recycle bin, screenshot, keep awake, lock and power.
+    GlyphButton {
         x: root.pad;
         y: root.y-power;
-        width: root.width - 2 * root.pad;
-        height: 28px;
-        label: root.power-open ? "Power  \u{25B4}" : "Power  \u{25BE}";
-        clicked => { root.toggle-power(); }
+        width: root.quick-w;
+        height: 30px;
+        glyph: "\u{E74D}";
+        glyph-size: 15px;
+        tip-id: 6;
+        tip-enter(id, x, y, w, h) => { root.hovered-control = id; root.hover-control(id, x, y, w, h); }
+        tip-leave(id) => { if (root.hovered-control == id) { root.hovered-control = -1; } }
+        clicked => { root.quick-action(0); }
+        right-clicked => { root.quick-empty(); }
+    }
+    GlyphButton {
+        x: root.pad + root.quick-w + 6px;
+        y: root.y-power;
+        width: root.quick-w;
+        height: 30px;
+        glyph: "\u{F407}";
+        glyph-size: 15px;
+        tip-id: 7;
+        tip-enter(id, x, y, w, h) => { root.hovered-control = id; root.hover-control(id, x, y, w, h); }
+        tip-leave(id) => { if (root.hovered-control == id) { root.hovered-control = -1; } }
+        clicked => { root.quick-action(1); }
+    }
+    GlyphButton {
+        x: root.pad + (root.quick-w + 6px) * 2;
+        y: root.y-power;
+        width: root.quick-w;
+        height: 30px;
+        glyph: "";
+        cup: true;
+        glyph-size: 15px;
+        on: root.keep-awake;
+        tip-id: 8;
+        tip-enter(id, x, y, w, h) => { root.hovered-control = id; root.hover-control(id, x, y, w, h); }
+        tip-leave(id) => { if (root.hovered-control == id) { root.hovered-control = -1; } }
+        clicked => { root.quick-action(2); }
+    }
+    GlyphButton {
+        x: root.pad + (root.quick-w + 6px) * 3;
+        y: root.y-power;
+        width: root.quick-w;
+        height: 30px;
+        glyph: "\u{E72E}";
+        glyph-size: 15px;
+        tip-id: 9;
+        tip-enter(id, x, y, w, h) => { root.hovered-control = id; root.hover-control(id, x, y, w, h); }
+        tip-leave(id) => { if (root.hovered-control == id) { root.hovered-control = -1; } }
+        clicked => { root.quick-action(3); }
+    }
+    GlyphButton {
+        x: root.pad + (root.quick-w + 6px) * 4;
+        y: root.y-power;
+        width: root.quick-w;
+        height: 30px;
+        glyph: "\u{E7E8}";
+        glyph-size: 15px;
+        on: root.power-open;
+        tip-id: 10;
+        tip-enter(id, x, y, w, h) => { root.hovered-control = id; root.hover-control(id, x, y, w, h); }
+        tip-leave(id) => { if (root.hovered-control == id) { root.hovered-control = -1; } }
+        clicked => { root.quick-action(4); }
     }
 
-    // Power actions: shown when Power is opened.
+    // Power actions: shown when Power is opened. Lock is a quick action now.
     if root.power-open : Rectangle {
         x: root.pad;
         y: root.y-power-row;
@@ -3816,12 +3933,38 @@ export component CommandCenterPopup inherits Window {
         background: transparent;
 
         for name[i] in root.power-labels : CommandButton {
-            x: i * (parent.width - 12px) / 4 + i * 4px;
-            width: (parent.width - 12px) / 4;
+            x: i * (parent.width - 8px) / 3 + i * 4px;
+            width: (parent.width - 8px) / 3;
             height: 26px;
             font-size: 11px;
             label: name;
             clicked => { root.power-action(i); }
+        }
+    }
+
+    // Recycle bin: the question to empty it, right in the panel.
+    if root.empty-open : Rectangle {
+        x: root.pad;
+        y: root.y-empty-row;
+        width: root.width - 2 * root.pad;
+        height: 26px;
+        background: transparent;
+
+        CommandButton {
+            x: 0px;
+            width: (parent.width - 4px) / 2;
+            height: 26px;
+            font-size: 11px;
+            label: "Empty Recycle Bin";
+            clicked => { root.empty-action(0); }
+        }
+        CommandButton {
+            x: (parent.width - 4px) / 2 + 4px;
+            width: (parent.width - 4px) / 2;
+            height: 26px;
+            font-size: 11px;
+            label: "Cancel";
+            clicked => { root.empty-action(1); }
         }
     }
 
@@ -6981,6 +7124,16 @@ export global ShowDesktopState {
     callback context();
 }
 
+// The Keep Awake button (see src/modules/keepawake.rs).
+export global KeepAwakeState {
+    // True while Windows is asked to stay awake.
+    in property <bool> active: false;
+    // Left click: turn keep awake on or off.
+    callback toggle();
+    // Right click: the module's menu.
+    callback context();
+}
+
 // The wallpaper button (see src/modules/wallpaper.rs).
 export global WallpaperState {
     // Left click: next or random picture, or the settings page when there is no
@@ -7410,6 +7563,72 @@ component ShowDesktopModule inherits Rectangle {
                     ShowDesktopState.context();
                 } else if (event.button == PointerEventButton.left) {
                     ShowDesktopState.toggle();
+                }
+            }
+        }
+    }
+}
+
+// The Keep Awake button: a coffee cup. The cup takes the accent color while
+// keep awake is on. A click turns it on or off; a right click opens its menu.
+component KeepAwakeModule inherits Rectangle {
+    in property <bool> vertical;
+    property <color> ink: KeepAwakeState.active ? PanelTheme.accent : PanelTheme.text;
+    property <length> size: Math.min(root.width, root.height) * 0.52;
+    property <length> ox: (root.width - root.size) / 2;
+    property <length> oy: (root.height - root.size) / 2;
+
+    ModuleHover { active: ka-ta.has-hover; }
+
+    // The cup.
+    Rectangle {
+        x: root.ox + root.size * 0.08;
+        y: root.oy + root.size * 0.44;
+        width: root.size * 0.60;
+        height: root.size * 0.40;
+        border-radius: root.size * 0.08;
+        border-width: 1.5px;
+        border-color: root.ink;
+        background: transparent;
+    }
+    // The handle at the right of the cup.
+    Rectangle {
+        x: root.ox + root.size * 0.66;
+        y: root.oy + root.size * 0.52;
+        width: root.size * 0.24;
+        height: root.size * 0.24;
+        border-radius: root.size * 0.12;
+        border-width: 1.5px;
+        border-color: root.ink;
+        background: transparent;
+    }
+    // Two lines of steam above the cup.
+    Rectangle {
+        x: root.ox + root.size * 0.24;
+        y: root.oy + root.size * 0.14;
+        width: 1.5px;
+        height: root.size * 0.22;
+        background: root.ink;
+    }
+    Rectangle {
+        x: root.ox + root.size * 0.46;
+        y: root.oy + root.size * 0.04;
+        width: 1.5px;
+        height: root.size * 0.32;
+        background: root.ink;
+    }
+
+    ka-ta := TouchArea {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.up) {
+                if (event.button == PointerEventButton.right) {
+                    KeepAwakeState.context();
+                } else if (event.button == PointerEventButton.left) {
+                    KeepAwakeState.toggle();
                 }
             }
         }
@@ -8651,6 +8870,9 @@ export component PanelWindow inherits Window {
             vertical: root.vertical;
             icon: root.showdesktop-icon;
         }
+        if slot.kind == "keepawake" : KeepAwakeModule {
+            vertical: root.vertical;
+        }
         if slot.kind == "notes" : NotesModule {
             vertical: root.vertical;
         }
@@ -9593,7 +9815,11 @@ export component LauncherPopup inherits Window {
 // It has a window of its own so the app list behind it stays exactly as it is.
 export component PanelMenu inherits Window {
     in property <[MenuEntry]> menu;
+    // True while the window asks a yes/no question instead of showing rows.
+    in-out property <bool> confirm: false;
     callback menu_action(int);
+    // The answer to the question: 0 is the left button, 1 the right one.
+    callback confirm_answer(int);
     // The Pin or Unpin button at the right end of a clipboard row.
     callback menu_pin(int);
     // The cross button at the right end of a clipboard row.
@@ -9601,6 +9827,45 @@ export component PanelMenu inherits Window {
 
     background: PopupTheme.background;
     default-font-family: PopupTheme.font;
+
+    // A yes/no question near the cursor.
+    if root.confirm : Text {
+        x: 12px;
+        y: 8px;
+        width: parent.width - 24px;
+        height: 22px;
+        text: "Empty the Recycle Bin?";
+        color: PopupTheme.text;
+        font-size: 12px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if root.confirm : Rectangle {
+        x: 10px;
+        y: 36px;
+        width: parent.width - 20px;
+        height: 26px;
+        background: transparent;
+
+        CommandButton {
+            x: 0px;
+            width: (parent.width - 4px) / 2;
+            height: 26px;
+            font-size: 11px;
+            label: "Empty Recycle Bin";
+            clicked => { root.confirm_answer(0); }
+        }
+        CommandButton {
+            x: (parent.width - 4px) / 2 + 4px;
+            width: (parent.width - 4px) / 2;
+            height: 26px;
+            font-size: 11px;
+            label: "Cancel";
+            clicked => { root.confirm_answer(1); }
+        }
+    }
 
     for entry[i] in root.menu : Rectangle {
         y: i * 30px;

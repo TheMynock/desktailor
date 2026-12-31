@@ -20,6 +20,7 @@ pub mod clipboard;
 mod clock;
 mod desktops;
 pub(crate) mod icons;
+mod keepawake;
 pub mod keyboard;
 pub mod launcher;
 pub mod media;
@@ -210,6 +211,12 @@ pub const MODULES: &[ModuleInfo] = &[
         in_settings: true,
     },
     ModuleInfo {
+        kind: "keepawake",
+        title: "Keep Awake",
+        size: "40",
+        in_settings: true,
+    },
+    ModuleInfo {
         kind: "spacer",
         title: "Spacer",
         size: "24",
@@ -315,6 +322,7 @@ pub fn create(kind: &str) -> Option<Box<dyn Module>> {
         "clipboard" => Some(Box::new(clipboard::ClipboardModule::new())),
         "clock" => Some(Box::new(clock::ClockModule::new())),
         "desktops" => Some(Box::new(desktops::DesktopsModule::new())),
+        "keepawake" => Some(Box::new(keepawake::KeepAwakeModule::new())),
         "keyboard" => Some(Box::new(keyboard::KeyboardModule::new())),
         "launcher" => Some(Box::new(launcher::LauncherModule::new())),
         "media" => Some(Box::new(media::MediaModule::new())),

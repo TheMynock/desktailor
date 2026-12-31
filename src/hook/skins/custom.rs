@@ -6,7 +6,7 @@ use windows::Win32::Graphics::Gdi::{
     DT_VCENTER,
 };
 
-use crate::gfx::{mix, px, rc, Canvas};
+use crate::gfx::{corner_inset, mix, px, rc, Canvas};
 use crate::shared::{self, CustomStyle};
 use crate::skin::{FrameInfo, Hit, Skin, HT_TOP, HT_TOPLEFT, HT_TOPRIGHT};
 
@@ -443,27 +443,6 @@ fn corner_px(f: &FrameInfo, s: &CustomStyle) -> [i32; 4] {
         let logical = (r as i32).clamp(0, 24);
         ((logical as f32) * f.scale).round().max(0.0) as i32
     })
-}
-
-/// The inset of one side of a rounded corner at row `y` of a shape `h` high,
-/// with `top` and `bottom` corner radii on that side.
-fn corner_inset(y: i32, h: i32, top: i32, bottom: i32) -> i32 {
-    if h <= 0 {
-        return 0;
-    }
-    let (rad, dy) = if top > 0 && y < top {
-        (top, top - 1 - y)
-    } else if bottom > 0 && y >= h - bottom {
-        (bottom, y - (h - bottom))
-    } else {
-        return 0;
-    };
-    if dy > 0 {
-        let d = (rad * rad - dy * dy).max(0) as f32;
-        rad - d.sqrt().floor() as i32
-    } else {
-        0
-    }
 }
 
 /// A rounded frame ring, `t` thick, drawn inside `r` in one colour. `radii`

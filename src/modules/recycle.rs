@@ -14,10 +14,12 @@ use std::time::Duration;
 
 use slint::{ComponentHandle, Timer, TimerMode};
 use windows::core::w;
+use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Shell::{
-    SHEmptyRecycleBinW, SHQueryRecycleBinW, ShellExecuteW, SHQUERYRBINFO,
+    SHEmptyRecycleBinW, SHQueryRecycleBinW, ShellExecuteW, SHERB_NOCONFIRMATION,
+    SHERB_NOPROGRESSUI, SHERB_NOSOUND, SHQUERYRBINFO,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -73,10 +75,28 @@ pub fn open_bin() {
     }
 }
 
-/// Empty the Recycle Bin. Windows asks for confirmation first.
-pub fn empty_bin() {
-    if let Err(e) = unsafe { SHEmptyRecycleBinW(None, w!(""), 0) } {
+/// Empty the Recycle Bin at once, without Windows' confirmation dialog or
+/// progress bar. The caller has already asked the user.
+pub fn empty_bin_now() {
+    let flags = SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND;
+    if let Err(e) = unsafe { SHEmptyRecycleBinW(HWND::default(), w!(""), flags) } {
         crate::warn!("recycle: could not empty the Recycle Bin: {e}");
+    }
+}
+
+/// Empty the Recycle Bin on a worker thread, so a large bin does not stop
+/// the bar while Windows deletes its items.
+pub fn empty_bin_now_async() {
+    let spawned = std::thread::Builder::new()
+        .name("desktailor-empty-bin".into())
+        .spawn(|| {
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            }
+            empty_bin_now();
+        });
+    if spawned.is_err() {
+        empty_bin_now();
     }
 }
 

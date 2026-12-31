@@ -32,8 +32,8 @@ To use Desktailor, download the latest release zip from the
 four files:
 
 - `desktailor.exe`
-- `desktailor_hook.dll`
-- `desktailor_hook32.dll`
+- `desktailor_hook_<id>.dll` (the 64-bit hook DLL; the `<id>` tag is part of the file name)
+- `desktailor_hook32_<id>.dll` (the 32-bit hook DLL)
 - `support\desktailor_titlebar32.exe`
 
 Unpack the zip into a folder and run `desktailor.exe`. Keep the files together.
@@ -68,9 +68,12 @@ The build compiles the interface, the program, the 64-bit hook DLL and the
 four files:
 
 - `target/release/desktailor.exe`
-- `target/release/desktailor_hook.dll`
-- `target/release/desktailor_hook32.dll`
+- `target/release/desktailor_hook_<id>.dll`
+- `target/release/desktailor_hook32_<id>.dll`
 - `target/release/desktailor_titlebar32.exe`
+
+The two hook DLL names carry a build tag. `target/release/hook-names.txt`
+lists them.
 
 Put them in the same folder and run `desktailor.exe`. The other files in
 `target/release` (`.pdb`, `.d`, `.rlib`, and old test builds) are not needed.

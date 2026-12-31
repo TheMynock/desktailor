@@ -20,6 +20,28 @@ pub fn px(n: i32, scale: f32) -> i32 {
     (((n as f32) * scale).round() as i32).max(1)
 }
 
+/// The inset of one side of a rounded corner at row `y` of a shape `h` high,
+/// with `top` and `bottom` corner radii on that side. The window region and
+/// the painted border use this, so they follow the same curve.
+pub fn corner_inset(y: i32, h: i32, top: i32, bottom: i32) -> i32 {
+    if h <= 0 {
+        return 0;
+    }
+    let (rad, dy) = if top > 0 && y < top {
+        (top, top - 1 - y)
+    } else if bottom > 0 && y >= h - bottom {
+        (bottom, y - (h - bottom))
+    } else {
+        return 0;
+    };
+    if dy > 0 {
+        let d = (rad * rad - dy * dy).max(0) as f32;
+        rad - d.sqrt().floor() as i32
+    } else {
+        0
+    }
+}
+
 pub fn rc(l: i32, t: i32, r: i32, b: i32) -> RECT {
     RECT {
         left: l,

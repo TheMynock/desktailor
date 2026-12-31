@@ -1177,6 +1177,47 @@ pub fn add_user() {
     }
 }
 
+/// Read the saved playlist from disk again, after a settings backup puts new
+/// playlist files in place. Playback stops and the list shows the restored
+/// songs.
+pub fn reload_saved() {
+    // Use the cache when there is one. A backup or an older setup may have
+    // only the playlist file, so read that too when the cache is missing.
+    let tracks = load_cache().unwrap_or_else(|| {
+        let path = saved_path();
+        let mut tracks = Vec::new();
+        if path.is_file() {
+            collect_tracks(&[path], &mut |track| tracks.push(track));
+        }
+        tracks
+    });
+    STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        if !st.loaded {
+            return;
+        }
+        if let Some(audio) = &st.audio {
+            audio.player.clear();
+        }
+        st.audio = None;
+        st.playing = false;
+        st.failure = None;
+        st.resume = None;
+        st.restore = None;
+        st.current = None;
+        st.history.clear();
+        st.playlist.clear();
+        st.paths.clear();
+        for track in tracks {
+            if st.paths.insert(path_key(&track.path)) {
+                st.playlist.push(track);
+            }
+        }
+        st.list_version = st.list_version.wrapping_add(1);
+        st.bump();
+    });
+}
+
 /// A bar stopped showing the media module. When no bar shows it, the sound
 /// stops; the playlist stays for the next time. A module can be dropped while
 /// the program closes, after its thread-local state is gone: that is fine.

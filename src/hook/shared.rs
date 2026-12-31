@@ -5,8 +5,9 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicIsize, AtomicPtr, AtomicU32, Ordering};
+use std::sync::OnceLock;
 
-use windows::core::{w, PCWSTR};
+use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT};
 use windows::Win32::System::Memory::*;
 use windows::Win32::System::Threading::{
@@ -643,8 +644,20 @@ pub fn read_accent() -> Option<u32> {
     }
 }
 
+/// The build tag from build.rs. The shared block name and the window state
+/// property carry it, so an older hook DLL still loaded in a program keeps to
+/// its own block and its own state.
+pub const HOOK_TAG: &str = env!("DESKTAILOR_HOOK_TAG");
+
 fn name() -> PCWSTR {
-    w!("Local\\OfficiumseraTitleBarShared")
+    static NAME: OnceLock<Vec<u16>> = OnceLock::new();
+    let wide = NAME.get_or_init(|| {
+        format!("Local\\OfficiumseraTitleBarShared_{HOOK_TAG}")
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect()
+    });
+    PCWSTR(wide.as_ptr())
 }
 
 // ---------- host side ----------
