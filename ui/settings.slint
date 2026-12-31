@@ -1,7 +1,7 @@
 // The settings window, its pages and their controls. Split out of panel.slint
 // so the panel file stays focused on the bar itself.
 
-import { PopupTheme } from "theme.slint";
+import { PopupTheme, WindowTitle } from "theme.slint";
 import { WindowSizes } from "window_sizes.slint";
 import { CursorRow, LauncherSection, MiniItem, PreviewPart, ScheduleRow, SearchHit, TitlebarItem, WallpaperChoice } from "types.slint";
 
@@ -1530,14 +1530,9 @@ component ScrollList inherits Rectangle {
     }
 }
 
-// A page title on the right side of the settings window.
-component PageTitle inherits Text {
-    height: 26px;
-    color: PopupTheme.text;
-    font-size: 15px;
-    font-weight: 600;
-    vertical-alignment: center;
-}
+// A page title on the right side of the settings window. It shares the window
+// title style of the task manager, the playlist and the notes.
+component PageTitle inherits WindowTitle { }
 
 // One row of the sidebar. It stays lit while its page is open.
 component SideRow inherits Rectangle {
@@ -7148,7 +7143,7 @@ export component SettingsWindow inherits Window {
             // Program options page.
             if SettingsState.module-kinds[SettingsState.page - 10] == "volume" : SettingRow {
                 label: "Style";
-                help: "Sunken draws a pressed-in box behind the speaker, raised a box above the bar. A click on the speaker mutes the sound, and turns the speaker red. A side bar shows the number beside the speaker, or below it when the bar is thin.";
+                help: "Sunken draws a pressed-in box behind the speaker, raised a box above the bar. A left click on the speaker opens the volume panel, where you set the output volume and one slider for each app. The speaker turns red while the sound is muted. A side bar shows the number beside the speaker, or below it when the bar is thin.";
                 help-id: 4034;
                 Pick {
                     x: 150px;

@@ -19,6 +19,7 @@ mod keys;
 mod layout;
 mod log;
 mod menu;
+mod mixer;
 mod modules;
 mod monitor;
 mod notices;

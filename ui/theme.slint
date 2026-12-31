@@ -44,3 +44,15 @@ export global PopupTheme {
     in property <color> accent-ink: #ffffff;
     in property <string> font: "Segoe UI";
 }
+
+// The title at the top of a program window: the settings pages, the task
+// manager, the playlist and the notes. It has the same size and weight in all
+// of them.
+export component WindowTitle inherits Text {
+    height: 26px;
+    color: PopupTheme.text;
+    font-size: 15px;
+    font-weight: 600;
+    vertical-alignment: center;
+    overflow: elide;
+}

@@ -415,8 +415,9 @@ date = "below"
 # The volume module: a speaker and the volume as a number. Add it to a layout
 # in the settings window. `steps` is how many percent one notch of the mouse
 # wheel changes; a wheel notch over any bar changes the volume. A left click
-# mutes the sound, a middle click opens the Windows volume mixer, and a right
-# click opens the module's menu (mute, mixer, settings).
+# opens the volume panel (the output volume and one slider for each app), a
+# middle click opens the Windows volume mixer, and a right click opens the
+# module's menu (mute, mixer, settings).
 # `style` is "flat", "raised" or "sunken", and `background` is the color of
 # the cell.
 # [bar.volume]

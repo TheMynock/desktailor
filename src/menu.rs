@@ -583,7 +583,7 @@ pub fn show_module(kind: &str) {
             action_row(
                 &mut entries,
                 &mut actions,
-                "Open volume mixer",
+                "Open Windows volume mixer",
                 Action::VolumeMixer,
             );
             separator(&mut entries, &mut actions);

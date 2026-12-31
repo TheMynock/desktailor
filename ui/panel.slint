@@ -3,7 +3,7 @@
 
 import { ListView } from "std-widgets.slint";
 import { WindowSizes } from "window_sizes.slint";
-import { PanelTheme, PopupTheme } from "theme.slint";
+import { PanelTheme, PopupTheme, WindowTitle } from "theme.slint";
 export { PanelTheme, PopupTheme }
 export { SettingsState, SettingsWindow } from "settings.slint";
 export { CursorRow, LauncherSection, MiniItem, PreviewPart, ScheduleRow, SearchHit, TitlebarItem, WallpaperChoice } from "types.slint";
@@ -157,7 +157,8 @@ export global MediaState {
 export global VolumeState {
     in property <int> percent;
     in property <bool> muted;
-    callback toggle();
+    // Left click: open or close the volume panel.
+    callback panel();
     // Middle click: the Windows volume mixer.
     callback mixer();
     // Right click: the module's menu (mute, mixer, settings).
@@ -2013,9 +2014,10 @@ component TitleModule inherits Rectangle {
 
 // ----------------------------------------------------------------- volume ----
 // A speaker and the volume as a number (see src/modules/volume.rs). The speaker
-// is white with a black outline, and red while the sound is muted. A click
-// mutes or unmutes. The two sit close together, side by side; on a thin side
-// bar the number goes below the speaker instead.
+// is white with a black outline, and red while the sound is muted. A left click
+// opens the volume panel, a middle click opens the Windows mixer, and a right
+// click opens the menu. The two sit close together, side by side; on a thin
+// side bar the number goes below the speaker instead.
 component VolumeModule inherits Rectangle {
     in property <bool> vertical;
 
@@ -2099,7 +2101,7 @@ component VolumeModule inherits Rectangle {
         }
     }
 
-    // Left click: mute or unmute. Middle click: the volume mixer. Right
+    // Left click: the volume panel. Middle click: the volume mixer. Right
     // click: the module's menu.
     vol-ta := TouchArea {
         pointer-event(event) => {
@@ -2109,7 +2111,7 @@ component VolumeModule inherits Rectangle {
                 } else if (event.button == PointerEventButton.middle) {
                     VolumeState.mixer();
                 } else if (event.button == PointerEventButton.left) {
-                    VolumeState.toggle();
+                    VolumeState.panel();
                 }
             }
         }
@@ -4321,6 +4323,214 @@ export component MonitorPopup inherits Window {
     }
 }
 
+// ---------------------------------------------------------------- volume ----
+// The volume panel under the volume module: the output volume and one slider
+// and mute button for each app that plays sound (see src/mixer.rs and
+// src/popup.rs). Sizes here must match the VOLUME_* numbers in src/popup.rs.
+export struct VolumeSessionRow {
+    id: string,
+    name: string,
+    percent: int,
+    muted: bool,
+    // Where the row sits in the list, in logical pixels.
+    y: length,
+}
+
+export component VolumePopup inherits Window {
+    // The output volume, 0 to 100, and whether it is muted.
+    in-out property <int> volume: 0;
+    in-out property <bool> muted: false;
+    // One row for each app that plays sound on the output.
+    in property <[VolumeSessionRow]> sessions;
+    // Height of all the app rows, and where the list is scrolled to.
+    in property <length> sessions-height: 0px;
+    in-out property <length> view-y: 0px;
+    // Height of the scrolling part, below the volume slider and the heading.
+    property <length> view-height: Math.max(0px, root.height - 90px);
+    property <length> travel: Math.max(0px, root.sessions-height - root.view-height);
+
+    callback volume-changed(int);
+    callback toggle-mute();
+    callback session-volume(string, int);
+    callback session-mute(string);
+
+    // Scroll by wheel steps; a positive count scrolls up.
+    public function scroll-steps(steps: int) {
+        root.view-y = Math.max(0px, Math.min(root.travel, root.view-y - steps * 50px));
+    }
+
+    background: PopupTheme.background;
+    default-font-family: PopupTheme.font;
+
+    Text {
+        x: 12px;
+        y: 4px;
+        width: root.width - 24px;
+        height: 22px;
+        text: "Volume";
+        color: PopupTheme.text;
+        font-size: 12px;
+        font-weight: 600;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    // The output volume: mute, then the slider.
+    GlyphButton {
+        x: 10px;
+        y: 32px;
+        width: 28px;
+        height: 28px;
+        glyph: root.muted || root.volume == 0 ? "\u{E74F}" : "\u{E767}";
+        glyph-size: 14px;
+        on: root.muted;
+        clicked => { root.toggle-mute(); }
+    }
+    VolumeSlider {
+        x: 44px;
+        y: 32px;
+        width: root.width - 56px;
+        height: 28px;
+        value: root.volume;
+        changed(v) => { root.volume-changed(v); }
+    }
+
+    Text {
+        x: 12px;
+        y: 66px;
+        width: root.width - 24px;
+        height: 18px;
+        text: "Apps";
+        color: PopupTheme.dim;
+        font-size: 10px;
+        font-weight: 600;
+        vertical-alignment: bottom;
+        overflow: elide;
+    }
+
+    // The app rows scroll when there are more than fit on the screen.
+    Flickable {
+        x: 0px;
+        y: 90px;
+        width: root.width;
+        height: root.view-height;
+        content-width: self.width;
+        content-height: Math.max(root.sessions-height, self.height);
+        content-y: -root.view-y;
+        interactive: false;
+        mouse-drag-pan-enabled: false;
+
+        for row[i] in root.sessions : Rectangle {
+            x: 10px;
+            y: row.y;
+            width: root.width - 20px;
+            height: 46px;
+            border-radius: 5px;
+            background: PopupTheme.faint;
+
+            Text {
+                x: 8px;
+                y: 2px;
+                width: parent.width - 16px;
+                height: 18px;
+                text: row.name;
+                color: PopupTheme.text;
+                font-size: 11px;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            GlyphButton {
+                x: 6px;
+                y: 20px;
+                width: 22px;
+                height: 22px;
+                glyph: row.muted || row.percent == 0 ? "\u{E74F}" : "\u{E767}";
+                glyph-size: 12px;
+                on: row.muted;
+                clicked => { root.session-mute(row.id); }
+            }
+            VolumeSlider {
+                x: 34px;
+                y: 20px;
+                width: parent.width - 56px;
+                height: 22px;
+                value: row.percent;
+                changed(v) => { root.session-volume(row.id, v); }
+            }
+        }
+    }
+
+    if root.sessions.length == 0 : Text {
+        x: 10px;
+        y: 90px;
+        width: root.width - 20px;
+        height: 30px;
+        text: "No apps are playing sound";
+        color: PopupTheme.dim;
+        font-size: 11px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    // A scroll bar beside the app rows when they do not all fit.
+    sb := Rectangle {
+        visible: root.sessions-height > root.view-height;
+        x: root.width - 13px;
+        y: 92px;
+        width: 12px;
+        height: Math.max(0px, root.view-height - 4px);
+        property <length> track-h: Math.max(0px, root.view-height - 4px);
+        property <length> thumb-h: Math.max(18px, self.track-h * root.view-height / Math.max(root.sessions-height, 1px));
+        property <length> travel: Math.max(self.track-h - self.thumb-h, 2px);
+        property <length> thumb-y: Math.min(self.travel, root.view-y / Math.max(root.travel, 1px) * self.travel);
+
+        function jump(y: length, grab: length) {
+            let top = Math.min(sb.travel, Math.max(0px, y - grab));
+            root.view-y = top / sb.travel * root.travel;
+        }
+
+        Rectangle {
+            x: 3px;
+            width: 6px;
+            height: 100%;
+            border-radius: 3px;
+            background: PopupTheme.faint;
+        }
+        Rectangle {
+            x: 3px;
+            y: sb.thumb-y;
+            width: 6px;
+            height: sb.thumb-h;
+            border-radius: 3px;
+            background: sb-ta.pressed || sb-ta.has-hover ? PopupTheme.dim : PopupTheme.hover;
+        }
+        sb-ta := TouchArea {
+            property <length> grab: 0px;
+            width: 100%;
+            height: 100%;
+
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                    let y = self.mouse-y;
+                    if (y >= sb.thumb-y && y <= sb.thumb-y + sb.thumb-h) {
+                        self.grab = y - sb.thumb-y;
+                    } else {
+                        self.grab = sb.thumb-h / 2;
+                        sb.jump(y, self.grab);
+                    }
+                }
+            }
+            moved => {
+                if (self.pressed) {
+                    sb.jump(self.mouse-y, self.grab);
+                }
+            }
+        }
+    }
+}
+
 // ------------------------------------------------------- notifications ----
 // The notifications Windows shows now, in a window of their own beside the
 // bell (see src/notices.rs and src/popup.rs). Sizes here must match NOTIF_*.
@@ -5145,10 +5355,17 @@ export component TaskManagerWindow inherits Window {
     background: PopupTheme.background;
     default-font-family: PopupTheme.font;
 
+    WindowTitle {
+        x: 12px;
+        y: 12px;
+        width: root.width - 24px;
+        text: "Task manager";
+    }
+
     // Search box: show only the processes whose name matches.
     Rectangle {
-        x: 10px;
-        y: 10px;
+        x: 12px;
+        y: 44px;
         width: 252px;
         height: 28px;
         border-radius: 4px;
@@ -5204,16 +5421,16 @@ export component TaskManagerWindow inherits Window {
     // Buttons: end the selected process, copy its path, find its file, or
     // open Windows Task Manager.
     PopupButton {
-        x: root.width - 492px;
-        y: 10px;
+        x: root.width - 494px;
+        y: 44px;
         width: 160px;
         height: 28px;
         label: "Windows Task Manager";
         clicked => { root.open-windows-task-manager(); }
     }
     PopupButton {
-        x: root.width - 326px;
-        y: 10px;
+        x: root.width - 328px;
+        y: 44px;
         width: 90px;
         height: 28px;
         label: root.confirm-end ? "Confirm end?" : "End task";
@@ -5221,8 +5438,8 @@ export component TaskManagerWindow inherits Window {
         clicked => { root.end-task(); }
     }
     PopupButton {
-        x: root.width - 230px;
-        y: 10px;
+        x: root.width - 232px;
+        y: 44px;
         width: 70px;
         height: 28px;
         label: "Copy path";
@@ -5230,8 +5447,8 @@ export component TaskManagerWindow inherits Window {
         clicked => { root.copy-path(); }
     }
     PopupButton {
-        x: root.width - 154px;
-        y: 10px;
+        x: root.width - 156px;
+        y: 44px;
         width: 144px;
         height: 28px;
         label: "Open file location";
@@ -5241,8 +5458,8 @@ export component TaskManagerWindow inherits Window {
 
     // Column titles: a click sorts by that column.
     ProcHeader {
-        x: 10px;
-        y: 46px;
+        x: 18px;
+        y: 80px;
         width: root.width - 326px;
         height: 24px;
         label: "Name";
@@ -5253,7 +5470,7 @@ export component TaskManagerWindow inherits Window {
     }
     ProcHeader {
         x: root.width - 300px;
-        y: 46px;
+        y: 80px;
         width: 70px;
         height: 24px;
         label: "PID";
@@ -5265,7 +5482,7 @@ export component TaskManagerWindow inherits Window {
     }
     ProcHeader {
         x: root.width - 222px;
-        y: 46px;
+        y: 80px;
         width: 80px;
         height: 24px;
         label: "CPU";
@@ -5277,7 +5494,7 @@ export component TaskManagerWindow inherits Window {
     }
     ProcHeader {
         x: root.width - 134px;
-        y: 46px;
+        y: 80px;
         width: 108px;
         height: 24px;
         label: "Memory";
@@ -5289,10 +5506,10 @@ export component TaskManagerWindow inherits Window {
     }
 
     if root.procs.length == 0 : Text {
-        x: 16px;
-        y: 80px;
-        width: root.width - 32px;
-        height: root.height - 140px;
+        x: 12px;
+        y: 114px;
+        width: root.width - 24px;
+        height: root.height - 174px;
         text: root.filter-text != "" ? "No processes match the search." : "No processes found.";
         color: PopupTheme.dim;
         font-size: 12px;
@@ -5303,10 +5520,10 @@ export component TaskManagerWindow inherits Window {
 
     // The processes, one row each. A click selects a row.
     list-view := ListView {
-        x: 10px;
-        y: 74px;
-        width: root.width - 28px;
-        height: root.height - 120px;
+        x: 12px;
+        y: 108px;
+        width: root.width - 36px;
+        height: root.height - 154px;
         vertical-scrollbar-policy: always-off;
         horizontal-scrollbar-policy: always-off;
 
@@ -5379,10 +5596,10 @@ export component TaskManagerWindow inherits Window {
 
     // A bar at the right edge when the list is longer than the window.
     if root.total-height > list-view.height : ListScroll {
-        x: root.width - 18px;
-        y: 74px;
+        x: root.width - 24px;
+        y: 108px;
         width: 12px;
-        height: root.height - 120px;
+        height: root.height - 154px;
         content-height: root.total-height;
         page-height: list-view.height;
         content-y: list-view.content-y;
@@ -5486,33 +5703,40 @@ export component PlaylistWindow inherits Window {
     background: PopupTheme.background;
     default-font-family: PopupTheme.font;
 
+    WindowTitle {
+        x: 12px;
+        y: 12px;
+        width: root.width - 24px;
+        text: "Playlist";
+    }
+
     // Add music files or a playlist, add a folder, save or clear the list.
     PopupButton {
-        x: 10px; y: 10px; width: 128px; height: 28px;
+        x: 12px; y: 44px; width: 128px; height: 28px;
         label: "Add files or playlist";
         clicked => { root.add_files(); }
     }
     PopupButton {
-        x: 144px; y: 10px; width: 88px; height: 28px;
+        x: 146px; y: 44px; width: 88px; height: 28px;
         label: "Add folder";
         clicked => { root.add_folder(); }
     }
     PopupButton {
-        x: 238px; y: 10px; width: 54px; height: 28px;
+        x: 240px; y: 44px; width: 54px; height: 28px;
         label: "Save";
         clicked => { root.save(); }
     }
     PopupButton {
-        x: 298px; y: 10px; width: 58px; height: 28px;
+        x: 300px; y: 44px; width: 58px; height: 28px;
         label: "Clear";
         clicked => { root.clear(); }
     }
 
     // The song that plays now: cover, artist, title and album.
     Rectangle {
-        x: 10px;
-        y: 44px;
-        width: root.width - 20px;
+        x: 12px;
+        y: 80px;
+        width: root.width - 24px;
         height: 104px;
         border-radius: 6px;
         background: PopupTheme.faint;
@@ -5592,32 +5816,32 @@ export component PlaylistWindow inherits Window {
     // The seek bar: how far the song has played, with the time on each side.
     // Click or drag anywhere on the bar to move the song.
     Text {
-        x: 10px;
-        y: 150px;
+        x: 12px;
+        y: 186px;
         width: 38px;
         height: 20px;
         text: root.elapsed-text;
         color: PopupTheme.dim;
-        font-size: 10px;
+        font-size: 11px;
         vertical-alignment: center;
         overflow: elide;
     }
     Text {
-        x: root.width - 48px;
-        y: 150px;
+        x: root.width - 50px;
+        y: 186px;
         width: 38px;
         height: 20px;
         text: root.total-text;
         color: PopupTheme.dim;
-        font-size: 10px;
+        font-size: 11px;
         horizontal-alignment: right;
         vertical-alignment: center;
         overflow: elide;
     }
     Rectangle {
-        x: 50px;
-        y: 154px;
-        width: root.width - 100px;
+        x: 52px;
+        y: 190px;
+        width: root.width - 104px;
         height: 12px;
         property <float> frac: Math.max(0.0, Math.min(1.0, root.progress));
         property <bool> live: root.has-track && root.total-text != "--:--";
@@ -5667,9 +5891,9 @@ export component PlaylistWindow inherits Window {
 
     // Search box: show only the songs that match the words.
     Rectangle {
-        x: 10px;
-        y: 176px;
-        width: root.width - 20px;
+        x: 12px;
+        y: 212px;
+        width: root.width - 24px;
         height: 28px;
         border-radius: 4px;
         background: PopupTheme.faint;
@@ -5723,10 +5947,10 @@ export component PlaylistWindow inherits Window {
     }
 
     if root.tracks.length == 0 : Text {
-        x: 16px;
-        y: 210px;
-        width: root.width - 32px;
-        height: root.height - 264px;
+        x: 12px;
+        y: 246px;
+        width: root.width - 24px;
+        height: root.height - 300px;
         text: root.filter-text != "" ? "No songs match the search." : "The playlist is empty. Use Add files or playlist, or Add folder.";
         color: PopupTheme.dim;
         font-size: 12px;
@@ -5738,10 +5962,10 @@ export component PlaylistWindow inherits Window {
     // The songs, one row each. A click plays that song. The list only makes
     // the rows that are in view, so a long list stays fast.
     list-view := ListView {
-        x: 10px;
-        y: 210px;
-        width: root.width - 28px;
-        height: root.height - 264px;
+        x: 12px;
+        y: 246px;
+        width: root.width - 36px;
+        height: root.height - 300px;
         vertical-scrollbar-policy: always-off;
         horizontal-scrollbar-policy: always-off;
 
@@ -5817,10 +6041,10 @@ export component PlaylistWindow inherits Window {
     // A bar at the right edge when the list is longer than the window. Click
     // or drag anywhere on it: the thumb follows the pointer.
     if root.total-height > list-view.height : ListScroll {
-        x: root.width - 18px;
-        y: 210px;
+        x: root.width - 24px;
+        y: 246px;
         width: 12px;
-        height: root.height - 264px;
+        height: root.height - 300px;
         content-height: root.total-height;
         page-height: list-view.height;
         content-y: list-view.content-y;
@@ -5847,7 +6071,7 @@ export component PlaylistWindow inherits Window {
         height: 32px;
         text: root.loading-text;
         color: PopupTheme.dim;
-        font-size: 10px;
+        font-size: 11px;
         horizontal-alignment: right;
         vertical-alignment: center;
         overflow: elide;
@@ -6861,10 +7085,17 @@ export component NotesWindow inherits Window {
     background: PopupTheme.background;
     default-font-family: PopupTheme.font;
 
+    WindowTitle {
+        x: 12px;
+        y: 12px;
+        width: root.width - 24px;
+        text: "Notes";
+    }
+
     // The notes, top to bottom. A click opens one.
     for item[i] in root.notes : Rectangle {
-        x: 8px;
-        y: 8px + i * 26px;
+        x: 12px;
+        y: 44px + i * 26px;
         width: 112px;
         height: 24px;
         border-radius: 4px;
@@ -6877,7 +7108,7 @@ export component NotesWindow inherits Window {
             height: 24px;
             text: item.title;
             color: item.current ? PopupTheme.text : PopupTheme.dim;
-            font-size: 11px;
+            font-size: 12px;
             vertical-alignment: center;
             overflow: elide;
         }
@@ -6887,31 +7118,29 @@ export component NotesWindow inherits Window {
     }
     // New note and delete, at the foot of the list.
     PopupButton {
-        x: 8px;
-        y: root.height - 36px;
+        x: 12px;
+        y: root.height - 40px;
         width: 54px;
         height: 28px;
         label: "+ New";
         enabled: !root.full;
-        label-size: 10px;
         clicked => { root.add(); }
     }
     PopupButton {
-        x: 66px;
-        y: root.height - 36px;
+        x: 70px;
+        y: root.height - 40px;
         width: 54px;
         height: 28px;
         label: "Delete";
-        label-size: 10px;
         clicked => { root.remove(root.current); }
     }
 
     // The note itself, on the right.
     Rectangle {
-        x: 128px;
-        y: 8px;
-        width: root.width - 136px;
-        height: root.height - 16px;
+        x: 132px;
+        y: 44px;
+        width: root.width - 144px;
+        height: root.height - 56px;
         border-radius: 5px;
         background: PopupTheme.faint;
 
@@ -6922,7 +7151,7 @@ export component NotesWindow inherits Window {
             height: parent.height - 16px;
             text <=> root.text;
             color: PopupTheme.text;
-            font-size: 13px;
+            font-size: 12px;
             single-line: false;
             wrap: word-wrap;
             edited() => { root.changed(root.current, self.text); }

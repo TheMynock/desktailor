@@ -52,7 +52,8 @@ use crate::ui::{
     PreviewPart, ProcRow, SearchHit, SettingsState, SettingsWindow, StopwatchWindow, SystemPopup,
     TaskEntry, TaskManagerWindow,
     TasksPopup, TitlebarItem, ToastWindow, TrackItem, TrayItem, TrayPopup, UpdateWindow,
-    WallpaperChoice, WeatherDayItem, WeatherHourItem, WeatherPopup, WeatherStat, WorldClockItem,
+    VolumePopup, VolumeSessionRow, WallpaperChoice, WeatherDayItem, WeatherHourItem, WeatherPopup,
+    WeatherStat, WorldClockItem,
 };
 
 /// Not exported by the windows-crate modules we import.
@@ -109,6 +110,23 @@ const TIMER_NOTIF_POLL: usize = 37;
 const TIMER_MONITOR: usize = 38;
 /// Checks where the pointer is while the monitor detail panel is open.
 const TIMER_MONITOR_POLL: usize = 39;
+const TIMER_VOLUME: usize = 56;
+/// Checks where the pointer is and refreshes the sliders while the volume
+/// panel is open.
+const TIMER_VOLUME_POLL: usize = 57;
+/// How often the volume panel reads the volume and the apps again, in ms.
+const VOLUME_POLL_MS: u32 = 400;
+/// The volume panel, logical pixels. The item positions are worked out here
+/// and VolumePopup in panel.slint draws them.
+const VOLUME_W: i32 = 300;
+/// Space from the top of the window to the first app row.
+const VOLUME_APPS_TOP: i32 = 90;
+/// Height of one app row and the gap below it.
+const VOLUME_ROW: i32 = 46;
+const VOLUME_GAP: i32 = 4;
+/// Height of the "No apps are playing sound" line.
+const VOLUME_EMPTY: i32 = 30;
+const VOLUME_PAD: i32 = 10;
 /// The monitor detail panel, logical pixels. The item positions are worked
 /// out here and MonitorPopup in panel.slint draws them.
 const MONITOR_W: i32 = 320;
@@ -145,10 +163,10 @@ const CALENDAR_H: i32 = 610;
 const WORLD_W: i32 = 200;
 /// The notes window, logical pixels. Must match NotesWindow in panel.slint.
 const NOTES_W: i32 = 380;
-const NOTES_H: i32 = 300;
+const NOTES_H: i32 = 340;
 /// The task manager window, logical pixels.
 const TM_W: i32 = 760;
-const TM_H: i32 = 540;
+const TM_H: i32 = 572;
 /// The pet panel, logical pixels. Must match PetWindow in panel.slint.
 const PET_W: i32 = 296;
 const PET_H: i32 = 252;
@@ -512,6 +530,28 @@ struct MonitorPanel {
     dpi: Cell<i32>,
 }
 
+/// The volume panel under the volume module: the output volume and one slider
+/// for each app that plays sound.
+struct VolumePanel {
+    surface: Surface,
+    ui: VolumePopup,
+    /// Checks in a row with the pointer away from the panel.
+    outside: Cell<u8>,
+    /// The module on the bar, where the pointer rests just after it opens.
+    keep: Cell<RECT>,
+    /// The bar whose volume module opened the panel.
+    bar: Cell<usize>,
+    /// Where the module starts along the bar, in device pixels, and the scale
+    /// it opened at, so the panel can be placed again when its size changes.
+    anchor: Cell<i32>,
+    dpi: Cell<i32>,
+    /// The app rows the panel shows now.
+    rows: RefCell<Vec<VolumeSessionRow>>,
+    /// The list model of the app rows, kept so a refresh changes rows in place
+    /// and a slider being dragged keeps its drag.
+    model: RefCell<Option<Rc<slint::VecModel<VolumeSessionRow>>>>,
+}
+
 /// The window with the task buttons that did not fit on the bar.
 struct TasksPanel {
     surface: Surface,
@@ -564,6 +604,7 @@ thread_local! {
     static TOAST: RefCell<Option<Rc<ToastPanel>>> = const { RefCell::new(None) };
     static NOTIFICATIONS: RefCell<Option<Rc<NotificationsPanel>>> = const { RefCell::new(None) };
     static MONITOR: RefCell<Option<Rc<MonitorPanel>>> = const { RefCell::new(None) };
+    static VOLUME_PANEL: RefCell<Option<Rc<VolumePanel>>> = const { RefCell::new(None) };
     static SETTINGS: RefCell<Option<Rc<Settings>>> = const { RefCell::new(None) };
     static TRAY_ACTION: RefCell<Option<TrayAction>> = const { RefCell::new(None) };
     static TASKS_ACTION: RefCell<Option<IndexFn>> = RefCell::new(None);
@@ -643,6 +684,10 @@ fn current_monitor() -> Option<Rc<MonitorPanel>> {
     MONITOR.with(|m| m.borrow().clone())
 }
 
+fn current_volume_panel() -> Option<Rc<VolumePanel>> {
+    VOLUME_PANEL.with(|v| v.borrow().clone())
+}
+
 fn current_notes() -> Option<Rc<NotesPanel>> {
     NOTES.with(|n| n.borrow().clone())
 }
@@ -679,6 +724,7 @@ enum Panel {
     Calendar,
     Notifications,
     Monitor,
+    Volume,
     Notes,
     Pet,
     Stopwatch,
@@ -719,6 +765,9 @@ fn close_panels(keep: &[Panel]) {
     }
     if !has(Panel::Monitor) {
         hide_monitor();
+    }
+    if !has(Panel::Volume) {
+        hide_volume();
     }
     if !has(Panel::Notes) {
         hide_notes();
@@ -1633,6 +1682,49 @@ pub fn init() {
             bar: Cell::new(0),
             anchor: Cell::new(0),
             dpi: Cell::new(96),
+        }))
+    });
+
+    // The volume panel under the volume module: a popup with no focus.
+    let hwnd = match create_window(
+        w!("OfficiumseraVolumeWindow"),
+        w!("Desktailor Volume"),
+        Some(volume_wnd_proc),
+        true,
+    ) {
+        Ok(h) => h,
+        Err(e) => {
+            crate::warn!("volume panel: could not create the window: {e}");
+            return;
+        }
+    };
+    let ui = match VolumePopup::new() {
+        Ok(u) => u,
+        Err(e) => {
+            crate::warn!("volume panel: could not create the UI: {e}");
+            return;
+        }
+    };
+    ui.on_volume_changed(volume_changed);
+    ui.on_toggle_mute(volume_toggle_mute);
+    ui.on_session_volume(volume_session_changed);
+    ui.on_session_mute(volume_session_mute);
+    let _ = ui.show();
+    let Some(surface) = Surface::new(hwnd, TIMER_VOLUME) else {
+        crate::warn!("volume panel: Slint did not create a window");
+        return;
+    };
+    VOLUME_PANEL.with(|slot| {
+        *slot.borrow_mut() = Some(Rc::new(VolumePanel {
+            surface,
+            ui,
+            outside: Cell::new(0),
+            keep: Cell::new(RECT::default()),
+            bar: Cell::new(0),
+            anchor: Cell::new(0),
+            dpi: Cell::new(96),
+            rows: RefCell::new(Vec::new()),
+            model: RefCell::new(None),
         }))
     });
 
@@ -7043,35 +7135,16 @@ unsafe extern "system" fn settings_wnd_proc(
 const PLAYLIST_STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_OVERLAPPED.0 | WS_CAPTION.0 | WS_SYSMENU.0);
 const PLAYLIST_EX_STYLE: WINDOW_EX_STYLE = WS_EX_TOOLWINDOW;
 
+/// Create the playlist window with the same frame and icon as the other tool
+/// windows, such as the task manager and the notes.
 fn create_playlist_window() -> Result<HWND, String> {
-    unsafe {
-        let hinstance = GetModuleHandleW(None).map_err(|e| e.to_string())?;
-        let wc = WNDCLASSEXW {
-            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-            style: CS_HREDRAW | CS_VREDRAW,
-            lpfnWndProc: Some(playlist_wnd_proc),
-            hInstance: hinstance.into(),
-            lpszClassName: w!("OfficiumseraPlaylistWindow"),
-            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            ..Default::default()
-        };
-        let _ = RegisterClassExW(&wc);
-        CreateWindowExW(
-            PLAYLIST_EX_STYLE,
-            w!("OfficiumseraPlaylistWindow"),
-            w!("Desktailor Playlist"),
-            PLAYLIST_STYLE,
-            0,
-            0,
-            PLAYLIST_W,
-            PLAYLIST_H,
-            None,
-            None,
-            hinstance,
-            None,
-        )
-        .map_err(|e| e.to_string())
-    }
+    create_tool_window(
+        w!("OfficiumseraPlaylistWindow"),
+        w!("Desktailor Playlist"),
+        playlist_wnd_proc,
+        PLAYLIST_W,
+        PLAYLIST_H,
+    )
 }
 
 /// The size of the player's error dialog, logical pixels.
@@ -9629,6 +9702,10 @@ fn create_tool_window(
             hInstance: hinstance.into(),
             lpszClassName: class,
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            // The gear the bar shows and the settings window use, so every
+            // program window has the same icon in its title bar.
+            hIcon: gear_icon(32).unwrap_or_default(),
+            hIconSm: gear_icon(16).unwrap_or_default(),
             ..Default::default()
         };
         let _ = RegisterClassExW(&wc);
@@ -12612,6 +12689,287 @@ unsafe extern "system" fn monitor_wnd_proc(
             let notches = ((wparam.0 >> 16) as u16 as i16 as i32) / 120;
             if notches != 0 {
                 m.ui.invoke_scroll_steps(notches);
+                surface.pump();
+                surface.paint_now();
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+// ------------------------------------------------------------ volume panel ---
+
+/// Show the volume panel beside the module, which starts at `anchor` device
+/// pixels along the bar and is `length` pixels long.
+pub fn show_volume(bar: usize, anchor: i32, length: i32, dpi: i32) {
+    let Some(v) = current_volume_panel() else {
+        return;
+    };
+    close_panels(&[Panel::Volume]);
+    let dpi = dpi.max(96);
+    v.bar.set(bar);
+    v.anchor.set(anchor);
+    v.dpi.set(dpi);
+    v.outside.set(0);
+    v.keep
+        .set(crate::with_bar(bar, || keep_rect(anchor, length, dpi)));
+    v.ui.set_view_y(0.0);
+    sync_volume(&v);
+    let content = volume_content(&v);
+    let (w, h) = volume_size(content, dpi as f32 / 96.0);
+    v.surface.resize(w, h, v.surface.dpi());
+    let (x, y) = crate::with_bar(bar, || place(anchor, w, h));
+    v.surface.show_at(x, y, w, h);
+    unsafe {
+        SetTimer(v.surface.hwnd, TIMER_VOLUME_POLL, VOLUME_POLL_MS, None);
+    }
+    v.surface.pump();
+}
+
+/// Close the volume panel.
+pub fn hide_volume() {
+    if let Some(v) = current_volume_panel() {
+        unsafe {
+            let _ = KillTimer(v.surface.hwnd, TIMER_VOLUME_POLL);
+        }
+        v.surface.hide();
+    }
+    crate::host::request_pump();
+}
+
+/// True while the volume panel is on screen.
+pub fn volume_panel_open() -> bool {
+    match current_volume_panel() {
+        Some(v) => v.surface.visible(),
+        None => false,
+    }
+}
+
+/// The height the app rows need, in logical pixels.
+fn volume_content(v: &VolumePanel) -> i32 {
+    let rows = v.rows.borrow().len() as i32;
+    if rows == 0 {
+        VOLUME_EMPTY
+    } else {
+        rows * VOLUME_ROW + (rows - 1) * VOLUME_GAP
+    }
+}
+
+/// The panel's window size in device pixels: the width, and the height its
+/// rows need, cut to the free space on the screen with a small margin.
+fn volume_size(content: i32, scale: f32) -> (i32, i32) {
+    let w = (VOLUME_W as f32 * scale).round() as i32;
+    let logical = VOLUME_APPS_TOP + content + VOLUME_PAD;
+    let mon = crate::monitor_rect();
+    let free = crate::free_rect(mon);
+    let room = ((free.bottom - free.top) as f32 / scale - 16.0).max(160.0);
+    let h = ((logical as f32).min(room) * scale).round() as i32;
+    (w, h)
+}
+
+/// Read the output volume and the app sessions, and put them into the panel.
+/// Returns true when something changed.
+fn sync_volume(v: &VolumePanel) -> bool {
+    let mut changed = false;
+    let percent = crate::volume::percent().unwrap_or(0);
+    if v.ui.get_volume() != percent {
+        v.ui.set_volume(percent);
+        changed = true;
+    }
+    let muted = crate::volume::muted().unwrap_or(false);
+    if v.ui.get_muted() != muted {
+        v.ui.set_muted(muted);
+        changed = true;
+    }
+    let apps = crate::mixer::sessions();
+    let rows: Vec<VolumeSessionRow> = apps
+        .iter()
+        .enumerate()
+        .map(|(i, app)| VolumeSessionRow {
+            id: app.id.clone().into(),
+            name: app.name.clone().into(),
+            percent: app.percent,
+            muted: app.muted,
+            y: (i as i32 * (VOLUME_ROW + VOLUME_GAP)) as f32,
+        })
+        .collect();
+    let old = v.rows.borrow().clone();
+    let same_shape = old.len() == rows.len()
+        && old
+            .iter()
+            .zip(&rows)
+            .all(|(a, b)| a.id == b.id && a.name == b.name);
+    if same_shape {
+        let model = v.model.borrow().clone();
+        if let Some(model) = model {
+            for (i, (a, b)) in old.iter().zip(&rows).enumerate() {
+                if a.percent != b.percent || a.muted != b.muted {
+                    model.set_row_data(i, b.clone());
+                    changed = true;
+                }
+            }
+        }
+    } else {
+        let model = Rc::new(slint::VecModel::from(rows.clone()));
+        v.ui.set_sessions(ModelRc::from(model.clone()));
+        *v.model.borrow_mut() = Some(model);
+        changed = true;
+    }
+    *v.rows.borrow_mut() = rows;
+    let content = if apps.is_empty() {
+        VOLUME_EMPTY
+    } else {
+        let n = apps.len() as i32;
+        n * VOLUME_ROW + (n - 1) * VOLUME_GAP
+    };
+    if (v.ui.get_sessions_height() - content as f32).abs() > 0.01 {
+        v.ui.set_sessions_height(content as f32);
+        changed = true;
+    }
+    // Size and place the window again when the rows changed its height.
+    let dpi = v.dpi.get().max(96);
+    let scale = dpi as f32 / 96.0;
+    let (w, h) = volume_size(content, scale);
+    if v.surface.size.get() != (w, h) {
+        v.surface.resize(w, h, v.surface.dpi());
+        if v.surface.visible() {
+            let anchor = v.anchor.get();
+            let bar = v.bar.get();
+            let (x, y) = crate::with_bar(bar, || place(anchor, w, h));
+            v.surface.show_at(x, y, w, h);
+        }
+        changed = true;
+    }
+    // Keep the scroll inside the list when the list gets shorter.
+    let view = (h as f32 / scale - VOLUME_APPS_TOP as f32).max(0.0);
+    let max_y = (content as f32 - view).max(0.0);
+    if v.ui.get_view_y() > max_y {
+        v.ui.set_view_y(max_y);
+        changed = true;
+    }
+    changed
+}
+
+/// Put a change made in the panel on screen at once.
+fn sync_volume_now() {
+    if let Some(v) = current_volume_panel() {
+        if sync_volume(&v) {
+            v.surface.pump();
+        }
+    }
+}
+
+fn volume_changed(value: i32) {
+    crate::volume::set_percent(value);
+    sync_volume_now();
+}
+
+fn volume_toggle_mute() {
+    let muted = crate::volume::muted().unwrap_or(false);
+    crate::volume::set_muted(!muted);
+    sync_volume_now();
+}
+
+fn volume_session_changed(id: slint::SharedString, value: i32) {
+    if crate::mixer::set_percent(id.as_str(), value) {
+        sync_volume_now();
+    }
+}
+
+fn volume_session_mute(id: slint::SharedString) {
+    if crate::mixer::toggle_mute(id.as_str()) {
+        sync_volume_now();
+    }
+}
+
+/// Has the pointer been away from the volume panel long enough to close it?
+fn volume_pointer_left(v: &VolumePanel) -> bool {
+    // A slider is held: the pointer may move off the panel for a moment
+    // without closing it.
+    if (unsafe { GetKeyState(VK_LBUTTON.0 as i32) } as u16 & 0x8000) != 0 {
+        v.outside.set(0);
+        return false;
+    }
+    let mut cursor = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut cursor);
+    }
+    let keep = v.keep.get();
+    let on_module = cursor.x >= keep.left
+        && cursor.x <= keep.right
+        && cursor.y >= keep.top
+        && cursor.y <= keep.bottom;
+    if on_module || v.surface.cursor_near(MENU_MARGIN) {
+        v.outside.set(0);
+        return false;
+    }
+    let checks = v.outside.get().saturating_add(1);
+    v.outside.set(checks);
+    checks >= MENU_GRACE
+}
+
+unsafe extern "system" fn volume_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let Some(v) = current_volume_panel() else {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    };
+    let surface = &v.surface;
+    match msg {
+        WM_PAINT => {
+            surface.blit();
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_SIZE => {
+            let w = (lparam.0 & 0xFFFF) as i32;
+            let h = ((lparam.0 >> 16) & 0xFFFF) as i32;
+            surface.resize(w, h, surface.dpi());
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            if wparam.0 == TIMER_VOLUME_POLL {
+                let changed = sync_volume(&v);
+                if volume_pointer_left(&v) {
+                    hide_volume();
+                } else if changed {
+                    surface.pump();
+                }
+                return LRESULT(0);
+            }
+            surface.pump();
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let (x, y) = mouse_pos(lparam);
+            surface.pointer_moved(x, y);
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let (x, y) = mouse_pos(lparam);
+            SetCapture(hwnd);
+            surface.pointer_button(x, y, PointerEventButton::Left, true);
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = mouse_pos(lparam);
+            surface.pointer_button(x, y, PointerEventButton::Left, false);
+            surface.release_capture();
+            LRESULT(0)
+        }
+        WM_RBUTTONDOWN => {
+            hide_volume();
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let notches = ((wparam.0 >> 16) as u16 as i16 as i32) / 120;
+            if notches != 0 {
+                v.ui.invoke_scroll_steps(notches);
                 surface.pump();
                 surface.paint_now();
             }
