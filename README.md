@@ -9,9 +9,16 @@ It is written in Rust and draws its interface with Slint. The configuration is
 a plain TOML file in `%APPDATA%\desktailor`, and the settings window changes
 that file for you.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="promo/github-readme-hero-1280x640.png">
+  <source media="(prefers-color-scheme: light)" srcset="promo/github-readme-hero-light-1280x640.png">
+  <img alt="Desktailor: a configurable desktop bar for Windows 10 and 11. The Windows 11 layout, with the layout editor open." src="promo/github-readme-hero-1280x640.png">
+</picture>
+
 ## Features
 
-- One or more bars on any screen edge, with a layout editor.
+- Full-length bars, docks and island pills on any screen edge. Up to four
+  bars per monitor, with multi-monitor support.
 - Modules for the clock, tasks, launcher, search, tray icons, volume, weather,
   virtual pet, system monitor, virtual desktops, notes, clipboard manager,
   stopwatch and calendar.
@@ -21,9 +28,30 @@ that file for you.
   WAV, OGG, Opus and M4A files, and reads `.m3u`, `.m3u8` and `.pls` playlists.
 - Title bar skins that repaint the frames of other programs, for 64-bit and
   32-bit programs.
-- More than 30 built-in layouts for classic desktop looks, plus custom colors,
-  fonts, transparency and wallpapers that change with the layout.
+- More than 30 built-in layouts for classic desktop looks, or make your own,
+  plus custom colors, fonts, transparency and a layout editor.
+- Wallpapers that change with the layout, and a title bar designer for your
+  own title bar skin.
 - Update checks from GitHub releases.
+
+## Screenshots
+
+**Layouts.** Bars can be full-length bars, docks or island pills. Put them on
+any side, up to four per monitor.
+
+![Desktailor bar layouts](promo/showcase-bars-1600x900.png)
+
+**Title bar skins.** The same Notepad window with different skins.
+
+![Desktailor title bar skins](promo/showcase-titlebars-1600x900.png)
+
+**Settings, layout editor and title bar designer.**
+
+![Desktailor settings, layout editor and title bar designer](promo/showcase-windows-1600x900.png)
+
+**Modules.** Choose the modules you want and arrange them on the bar.
+
+![Desktailor modules](promo/showcase-modules-1600x900.png)
 
 ## Download
 
