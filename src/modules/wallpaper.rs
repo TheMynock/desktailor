@@ -1615,6 +1615,11 @@ pub fn thumb_image(path: &Path) -> Image {
     cached_image(path)
 }
 
+/// Let the cached thumbnails go, when the settings window closes.
+pub fn clear_thumb_cache() {
+    THUMB_CACHE.with(|cache| cache.borrow_mut().clear());
+}
+
 /// Make a 16:9 thumbnail file of a picture for the settings grid.
 pub fn picture_thumb_file(path: &Path) -> Option<PathBuf> {
     folder_thumb_path(path)
@@ -1695,7 +1700,9 @@ fn cached_image(path: &Path) -> Image {
                 image = Image::from_rgba8(buffer);
             }
         }
-        if cache.len() >= 160 {
+        // Each thumbnail is about 320 x 180 pixels. Keep the cache small so
+        // a long look through the wallpaper page stays low on memory.
+        if cache.len() >= 64 {
             cache.clear();
         }
         cache.insert(path.to_path_buf(), image.clone());

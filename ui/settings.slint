@@ -3,7 +3,7 @@
 
 import { PopupTheme, WindowTitle } from "theme.slint";
 import { WindowSizes } from "window_sizes.slint";
-import { CursorRow, LauncherSection, MiniItem, PreviewPart, ScheduleRow, SearchHit, TitlebarItem, WallpaperChoice } from "types.slint";
+import { CursorRow, LauncherSection, MiniItem, PreviewPart, ScheduleRow, SearchHit, TitlebarItem, WallpaperChoice, ZoneBox } from "types.slint";
 
 // ------------------------------------------------------------ settings ----
 // The panel options from the config file, in a window of their own (see
@@ -422,6 +422,36 @@ export global SettingsState {
     ];
     in property <int> volume-style: 0;
     in property <color> volume-background: transparent;
+    // Window drop areas, the program's own option: hold Ctrl while you drag a
+    // window by its title bar. Off by default. The boxes are the areas of the
+    // chosen screen; each number is a part of the screen's free area, 0 to
+    // 10000. The program sets the page number, the smallest area size and the
+    // preview map size.
+    in property <int> zones-page: 32;
+    in property <int> zone-min: 500;
+    in property <length> zone-map-w: 400px;
+    in property <length> zone-map-h: 360px;
+    in property <bool> zones-enabled: false;
+    in property <[ZoneBox]> zone-boxes: [];
+    in property <[string]> zone-screens: [];
+    in property <int> zone-screen: 0;
+    in property <int> zone-selected: -1;
+    in property <int> zone-aspect: 177;
+    in property <int> zone-screen-count: 0;
+    in-out property <string> zone-name: "";
+    // While an area is dragged, the line it snaps to, 0 to 10000, or -1 for
+    // none. The preview draws a guide line there.
+    in-out property <int> zone-guide-x: -1;
+    in-out property <int> zone-guide-y: -1;
+    // The snap reach on the preview, in parts of the free area.
+    in property <int> zone-snap-x: 150;
+    in property <int> zone-snap-y: 150;
+    callback zone-add();
+    callback zone-remove();
+    callback zone-change(int, int, int, int, int);
+    callback zone-select(int);
+    callback zone-rename(string);
+    callback zone-pick-screen(int);
     // The media module: its source, its frame and its colour.
     in property <int> media-source: 0;
     in property <int> media-style: 0;
@@ -2374,6 +2404,284 @@ component TitleBarPreview inherits Rectangle {
 // move it, drag its lower right corner to change its size, or drag it off the
 // panel to hide it (it goes back to the chip list below the grid). A hover
 // shows the section's help text, as the ? tooltip of the old rows did.
+// One drop area on the Drop areas preview. Drag the box to move it, or the
+// grip in its lower right corner to resize it. A click selects it.
+component ZoneBlock inherits Rectangle {
+    in property <ZoneBox> box;
+    in property <int> index;
+    in property <length> map-w: 400px;
+    in property <length> map-h: 225px;
+    property <string> mode: "";
+    property <bool> dragging: false;
+    property <bool> moved: false;
+    property <int> cx: box.x;
+    property <int> cy: box.y;
+    property <int> cw: box.w;
+    property <int> ch: box.h;
+    property <length> start-px: 0px;
+    property <length> start-py: 0px;
+    // The box under the pointer during a drag, before snapping, and the best
+    // snap found on each axis: how close, how far to move, and to which line.
+    property <int> base-x: 0;
+    property <int> base-y: 0;
+    property <int> base-w: 0;
+    property <int> base-h: 0;
+    property <int> best-dx: 100000;
+    property <int> best-dy: 100000;
+    property <int> best-dx-d: 0;
+    property <int> best-dy-d: 0;
+    property <int> best-dx-t: -1;
+    property <int> best-dy-t: -1;
+    // Snap reach on the map: about 6 map pixels, in parts of the free area.
+    property <int> th-x: SettingsState.zone-snap-x;
+    property <int> th-y: SettingsState.zone-snap-y;
+    // The box after snapping, before it goes back to the clamp.
+    property <int> nx: 0;
+    property <int> ny: 0;
+    property <int> nw: 0;
+    property <int> nh: 0;
+
+    function test-x(edge: int, target: int) {
+        let d = target - edge;
+        if (Math.abs(d) <= root.th-x && Math.abs(d) < root.best-dx) {
+            root.best-dx = Math.abs(d);
+            root.best-dx-d = d;
+            root.best-dx-t = target;
+        }
+    }
+    function test-y(edge: int, target: int) {
+        let d = target - edge;
+        if (Math.abs(d) <= root.th-y && Math.abs(d) < root.best-dy) {
+            root.best-dy = Math.abs(d);
+            root.best-dy-d = d;
+            root.best-dy-t = target;
+        }
+    }
+    // The screen edges and middle lines.
+    function test-screen() {
+        if (root.mode == "move") {
+            let l = root.base-x;
+            let r = root.base-x + root.base-w;
+            root.test-x(l, 0);
+            root.test-x(l, 5000);
+            root.test-x(r, 5000);
+            root.test-x(r, 10000);
+            let t = root.base-y;
+            let d = root.base-y + root.base-h;
+            root.test-y(t, 0);
+            root.test-y(t, 5000);
+            root.test-y(d, 5000);
+            root.test-y(d, 10000);
+        } else {
+            root.test-x(root.base-x + root.base-w, 5000);
+            root.test-x(root.base-x + root.base-w, 10000);
+            root.test-y(root.base-y + root.base-h, 5000);
+            root.test-y(root.base-y + root.base-h, 10000);
+        }
+    }
+    // The edges of one other area on the same screen.
+    function test-other(i: int) {
+        if (i == root.index) { return; }
+        let b = SettingsState.zone-boxes[i];
+        if (b.screen != root.box.screen) { return; }
+        if (root.mode == "move") {
+            let l = root.base-x;
+            let r = root.base-x + root.base-w;
+            root.test-x(l, b.x);
+            root.test-x(l, b.x + b.w);
+            root.test-x(r, b.x);
+            root.test-x(r, b.x + b.w);
+            let t = root.base-y;
+            let d = root.base-y + root.base-h;
+            root.test-y(t, b.y);
+            root.test-y(t, b.y + b.h);
+            root.test-y(d, b.y);
+            root.test-y(d, b.y + b.h);
+        } else {
+            let r = root.base-x + root.base-w;
+            root.test-x(r, b.x);
+            root.test-x(r, b.x + b.w);
+            let d = root.base-y + root.base-h;
+            root.test-y(d, b.y);
+            root.test-y(d, b.y + b.h);
+        }
+    }
+    function test-others() {
+        let n = SettingsState.zone-boxes.length;
+        if (n > 0) { root.test-other(0); }
+        if (n > 1) { root.test-other(1); }
+        if (n > 2) { root.test-other(2); }
+        if (n > 3) { root.test-other(3); }
+        if (n > 4) { root.test-other(4); }
+        if (n > 5) { root.test-other(5); }
+        if (n > 6) { root.test-other(6); }
+        if (n > 7) { root.test-other(7); }
+        if (n > 8) { root.test-other(8); }
+        if (n > 9) { root.test-other(9); }
+        if (n > 10) { root.test-other(10); }
+        if (n > 11) { root.test-other(11); }
+    }
+
+    function start-drag(which: string, px: length, py: length) {
+        root.mode = which;
+        root.dragging = true;
+        root.moved = false;
+        root.cx = root.box.x;
+        root.cy = root.box.y;
+        root.cw = root.box.w;
+        root.ch = root.box.h;
+        root.start-px = px;
+        root.start-py = py;
+    }
+    function drag-to(px: length, py: length) {
+        if (!root.dragging) { return; }
+        let dx = Math.round((px - root.start-px) * 10000 / Math.max(1px, root.map-w));
+        let dy = Math.round((py - root.start-py) * 10000 / Math.max(1px, root.map-h));
+        if (Math.abs(dx) > 20 || Math.abs(dy) > 20) { root.moved = true; }
+        if (!root.moved) { return; }
+        root.best-dx = 100000;
+        root.best-dy = 100000;
+        root.best-dx-t = -1;
+        root.best-dy-t = -1;
+        if (root.mode == "move") {
+            root.base-x = Math.max(0, Math.min(10000 - root.box.w, root.box.x + dx));
+            root.base-y = Math.max(0, Math.min(10000 - root.box.h, root.box.y + dy));
+            root.base-w = root.box.w;
+            root.base-h = root.box.h;
+        } else {
+            root.base-x = root.box.x;
+            root.base-y = root.box.y;
+            root.base-w = Math.max(SettingsState.zone-min, Math.min(10000 - root.box.x, root.box.w + dx));
+            root.base-h = Math.max(SettingsState.zone-min, Math.min(10000 - root.box.y, root.box.h + dy));
+        }
+        root.test-screen();
+        root.test-others();
+        root.nx = root.base-x;
+        root.ny = root.base-y;
+        root.nw = root.base-w;
+        root.nh = root.base-h;
+        if (root.best-dx-t >= 0) {
+            if (root.mode == "move") {
+                root.nx = root.nx + root.best-dx-d;
+            } else {
+                root.nw = root.best-dx-t - root.nx;
+            }
+        }
+        if (root.best-dy-t >= 0) {
+            if (root.mode == "move") {
+                root.ny = root.ny + root.best-dy-d;
+            } else {
+                root.nh = root.best-dy-t - root.ny;
+            }
+        }
+        if (root.mode == "move") {
+            root.cx = Math.max(0, Math.min(10000 - root.nw, root.nx));
+            root.cy = Math.max(0, Math.min(10000 - root.nh, root.ny));
+        } else {
+            root.cw = Math.max(SettingsState.zone-min, Math.min(10000 - root.nx, root.nw));
+            root.ch = Math.max(SettingsState.zone-min, Math.min(10000 - root.ny, root.nh));
+        }
+        SettingsState.zone-guide-x = root.best-dx-t;
+        SettingsState.zone-guide-y = root.best-dy-t;
+    }
+    function stop() {
+        root.dragging = false;
+        root.mode = "";
+        root.moved = false;
+        SettingsState.zone-guide-x = -1;
+        SettingsState.zone-guide-y = -1;
+    }
+    function release() {
+        if (!root.dragging) { return; }
+        let save = root.moved;
+        let x = root.cx;
+        let y = root.cy;
+        let w = root.cw;
+        let h = root.ch;
+        root.stop();
+        if (save) {
+            SettingsState.zone-change(root.index, x, y, w, h);
+        } else {
+            SettingsState.zone-select(root.index);
+        }
+    }
+
+    visible: root.box.screen == SettingsState.zone-screen;
+    x: root.map-w * (root.dragging ? root.cx : root.box.x) / 10000;
+    y: root.map-h * (root.dragging ? root.cy : root.box.y) / 10000;
+    width: Math.max(8px, root.map-w * (root.dragging ? root.cw : root.box.w) / 10000);
+    height: Math.max(8px, root.map-h * (root.dragging ? root.ch : root.box.h) / 10000);
+    border-radius: 4px;
+    background: root.box.selected ? PopupTheme.accent.transparentize(0.45) : PopupTheme.accent.transparentize(0.72);
+    border-width: root.box.selected ? 2px : 1px;
+    border-color: root.box.selected ? PopupTheme.accent : PopupTheme.accent.transparentize(0.35);
+    clip: true;
+
+    Text {
+        x: 3px;
+        y: 1px;
+        width: parent.width - 6px;
+        height: parent.height - 2px;
+        text: root.box.name;
+        color: PopupTheme.text;
+        font-size: 10px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    body-ta := TouchArea {
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                root.start-drag("move", self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            } else if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left && root.dragging) {
+                root.release();
+            }
+        }
+        moved => {
+            if (root.dragging && root.mode == "move") {
+                root.drag-to(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+
+    // The grip of the lower right corner: drag it to resize.
+    Rectangle {
+        x: parent.width - 13px;
+        y: parent.height - 13px;
+        width: 13px;
+        height: 13px;
+        background: transparent;
+
+        Path {
+            x: 2px;
+            y: 2px;
+            width: 9px;
+            height: 9px;
+            viewbox-width: 9;
+            viewbox-height: 9;
+            stroke: PopupTheme.text;
+            stroke-width: 1.2px;
+            commands: "M 8 1 L 1 8 M 8 5 L 5 8";
+        }
+        grip-ta := TouchArea {
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                    root.start-drag("resize", self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                } else if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left && root.dragging) {
+                    root.release();
+                }
+            }
+            moved => {
+                if (root.dragging && root.mode == "resize") {
+                    root.drag-to(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
+            }
+        }
+    }
+}
+
 component LauncherGridBlock inherits Rectangle {
     in property <LauncherSection> section;
     in property <int> tip-id: -1;
@@ -2887,6 +3195,11 @@ export component SettingsWindow inherits Window {
                     clicked => { SettingsState.page = 0; SettingsState.search-text = ""; SettingsState.search-changed(""); SettingsState.refresh-lists(); }
                 }
                 SideRow {
+                    label: "Drop areas";
+                    selected: SettingsState.page == SettingsState.zones-page;
+                    clicked => { SettingsState.page = 32; SettingsState.search-text = ""; SettingsState.search-changed(""); SettingsState.refresh-lists(); }
+                }
+                SideRow {
                     label: "Schedule";
                     selected: SettingsState.page == 9;
                     clicked => { SettingsState.page = 9; SettingsState.search-text = ""; SettingsState.search-changed(""); SettingsState.refresh-lists(); }
@@ -3265,6 +3578,191 @@ export component SettingsWindow inherits Window {
         height: parent.height;
         content-height: program-view.content-height;
         page-height: program-view.height;
+        viewport-y <=> SettingsState.page-scroll-y;
+        dragging <=> SettingsState.page-scroll-drag;
+        scroll-lines(lines) => { SettingsState.scroll-page(lines); }
+    }
+    }
+
+    // Window drop areas: hold Ctrl while you drag a window by its title bar.
+    if SettingsState.page == SettingsState.zones-page && SettingsState.search-text == "" : Rectangle {
+        x: 150px;
+        y: 0px;
+        width: parent.width - 150px;
+        height: parent.height;
+        background: transparent;
+
+    zones-view := Flickable {
+        content-y <=> SettingsState.page-scroll-y;
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        interactive: false;
+        content-width: self.width;
+        content-height: zones-page.preferred-height + 16px;
+
+    zones-page := VerticalLayout {
+        padding: 12px;
+        spacing: 2px;
+        alignment: start;
+
+        PageTitle { text: "Drop areas"; }
+
+        SettingRow {
+            label: "Ctrl+drag drop areas";
+            help: "When on, hold Ctrl while you drag a window by its title bar. The areas appear on the screen, and a window dropped in an area fits that area. Windows without a normal title bar and windows that run as administrator do not move. Windows can still snap a window at a screen edge.";
+            help-id: 4110;
+            Check {
+                x: 150px;
+                y: 1px;
+                width: 250px;
+                text: "Enable drop areas";
+                checked: SettingsState.zones-enabled;
+                toggled(v) => { SettingsState.choose("zones.enabled", v ? 1 : 0); }
+            }
+        }
+
+        if SettingsState.zones-enabled : VerticalLayout {
+            spacing: 4px;
+
+            SubTitle { text: "Areas"; }
+
+            SettingRow {
+                label: "Screen";
+                help: "The screen whose areas are shown here. Each screen has its own areas. Drag an area to move it, and drag the grip in its lower right corner to resize it. A click selects an area, so you can rename or remove it. While you drag, the area snaps to the screen edges and middle lines, and to the edges of the other areas on this screen, so two areas can line up; a line marks what it lines up with. When areas overlap, the smallest area wins; of two areas the same size, the one added last wins.";
+                help-id: 4111;
+                Pick {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    options: SettingsState.zone-screens;
+                    selected: SettingsState.zone-screen;
+                    picked(v) => { SettingsState.zone-pick-screen(v); }
+                }
+            }
+
+            // The map of the screen's free area, with one box for each area.
+            // It keeps the screen's shape, so a portrait screen shows tall.
+            Rectangle {
+                width: SettingsState.zone-map-w;
+                height: SettingsState.zone-map-h;
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: PopupTheme.dim.transparentize(0.6);
+                background: PopupTheme.faint;
+                clip: true;
+
+                // The middle lines, so it reads as a screen.
+                Rectangle {
+                    x: parent.width / 2;
+                    width: 1px;
+                    height: 100%;
+                    background: PopupTheme.dim.transparentize(0.8);
+                }
+                Rectangle {
+                    y: parent.height / 2;
+                    width: 100%;
+                    height: 1px;
+                    background: PopupTheme.dim.transparentize(0.8);
+                }
+                for box[i] in SettingsState.zone-boxes : ZoneBlock {
+                    box: box;
+                    index: i;
+                    map-w: parent.width;
+                    map-h: parent.height;
+                }
+                // The guide lines of a snap in progress.
+                if SettingsState.zone-guide-x >= 0 : Rectangle {
+                    x: parent.width * SettingsState.zone-guide-x / 10000;
+                    y: 0px;
+                    width: 1px;
+                    height: 100%;
+                    background: PopupTheme.accent;
+                }
+                if SettingsState.zone-guide-y >= 0 : Rectangle {
+                    x: 0px;
+                    y: parent.height * SettingsState.zone-guide-y / 10000;
+                    width: 100%;
+                    height: 1px;
+                    background: PopupTheme.accent;
+                }
+                if SettingsState.zone-screen-count == 0 : Text {
+                    x: 12px;
+                    y: 0px;
+                    width: parent.width - 24px;
+                    height: parent.height;
+                    text: "No areas on this screen yet. Choose Add area, then drag it where you want.";
+                    color: PopupTheme.dim;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+
+            HorizontalLayout {
+                height: 30px;
+                spacing: 6px;
+                alignment: start;
+
+                ChoiceButton {
+                    width: 140px;
+                    height: 28px;
+                    text: "Add area";
+                    hit() => { SettingsState.zone-add(); }
+                }
+                if SettingsState.zone-selected >= 0 : ChoiceButton {
+                    width: 140px;
+                    height: 28px;
+                    text: "Remove area";
+                    hit() => { SettingsState.zone-remove(); }
+                }
+            }
+
+            if SettingsState.zone-selected >= 0 : SettingRow {
+                label: "Name";
+                help: "Type a new name for the chosen area and press Enter.";
+                help-id: 4112;
+                Rectangle {
+                    x: 150px;
+                    y: 1px;
+                    width: 250px;
+                    height: 26px;
+                    border-radius: 4px;
+                    background: PopupTheme.faint;
+
+                    TextInput {
+                        x: 8px;
+                        y: 4px;
+                        width: parent.width - 16px;
+                        height: 18px;
+                        text <=> SettingsState.zone-name;
+                        color: PopupTheme.text;
+                        font-size: 12px;
+                        single-line: true;
+                        accepted() => { SettingsState.zone-rename(self.text); }
+                    }
+                }
+            }
+            if SettingsState.zone-selected < 0 && SettingsState.zone-screen-count > 0 : Text {
+                height: 22px;
+                text: "Click an area to select it, or drag it to move it. Areas snap to the edges of other areas and the screen.";
+                color: PopupTheme.dim;
+                font-size: 11px;
+                vertical-alignment: center;
+            }
+        }
+    }
+    }
+
+    if zones-view.content-height > zones-view.height : PageScroll {
+        x: parent.width - 12px;
+        y: 0px;
+        width: 12px;
+        height: parent.height;
+        content-height: zones-view.content-height;
+        page-height: zones-view.height;
         viewport-y <=> SettingsState.page-scroll-y;
         dragging <=> SettingsState.page-scroll-drag;
         scroll-lines(lines) => { SettingsState.scroll-page(lines); }

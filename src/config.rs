@@ -1697,6 +1697,102 @@ pub fn volume_osd_word(index: i32) -> &'static str {
     VOLUME_OSD_WORDS[index.clamp(0, 6) as usize]
 }
 
+/// The most drop areas the program keeps. The settings page stops adding new
+/// ones at this number.
+pub const DROP_ZONES_MAX: usize = 12;
+/// The most letters in a drop area's name.
+pub const DROP_ZONE_NAME_MAX: usize = 24;
+/// The smallest drop area, as a part of the screen's free area.
+pub const DROP_ZONE_MIN: f64 = 0.05;
+// The settings preview snaps to the other areas with one check each, because
+// Slint functions have no loops. Raise that count when this number grows.
+const _: () = assert!(
+    DROP_ZONES_MAX == 12,
+    "update test-others in ui/settings.slint"
+);
+
+/// One window drop area, from a `[[drop_zones.zone]]` table: a rectangle on
+/// one screen that a window fits into when it is dropped there with Ctrl held.
+/// `x`, `y`, `w` and `h` are parts of the screen's free area, from 0.0 to 1.0.
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct DropZoneCfg {
+    /// The name shown in the overlay and on the settings page.
+    pub name: String,
+    /// The screen, in the same order the config file numbers screens: 1 is the
+    /// main screen, 2 the next one.
+    pub screen: usize,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+impl Default for DropZoneCfg {
+    fn default() -> Self {
+        DropZoneCfg {
+            name: "Area".to_string(),
+            screen: 1,
+            x: 0.0,
+            y: 0.0,
+            w: 0.5,
+            h: 0.5,
+        }
+    }
+}
+
+/// The window drop areas, from the top-level `[drop_zones]` table. They
+/// belong to the whole program and start off: a Ctrl+drag of a window fits it
+/// into an area only when `enabled` is true and there is at least one area.
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct DropZonesCfg {
+    /// True: hold Ctrl while you drag a window by its title bar, and drop it
+    /// in an area.
+    pub enabled: bool,
+    /// The areas, from `[[drop_zones.zone]]` tables.
+    #[serde(rename = "zone")]
+    pub zones: Vec<DropZoneCfg>,
+}
+
+/// A part of the screen area for the config file: "0.5", "0.25", "0.0".
+fn frac_literal(v: f64) -> String {
+    let mut text = format!("{:.4}", v.clamp(0.0, 1.0));
+    while text.ends_with('0') && !text.ends_with(".0") {
+        text.pop();
+    }
+    text
+}
+
+/// Make the drop areas clean: a name with letters, a size and place inside
+/// the screen, and no more than `DROP_ZONES_MAX` of them.
+fn clean_drop_zones(zones: &mut Vec<DropZoneCfg>) {
+    zones.truncate(DROP_ZONES_MAX);
+    for z in zones.iter_mut() {
+        z.name = z
+            .name
+            .trim()
+            .chars()
+            .take(DROP_ZONE_NAME_MAX)
+            .collect::<String>();
+        if z.name.is_empty() {
+            z.name = DropZoneCfg::default().name;
+        }
+        z.screen = z.screen.max(1);
+        z.w = z.w.clamp(DROP_ZONE_MIN, 1.0);
+        z.h = z.h.clamp(DROP_ZONE_MIN, 1.0);
+        z.w = (z.w * 10_000.0).round() / 10_000.0;
+        z.h = (z.h * 10_000.0).round() / 10_000.0;
+        z.x = z.x.clamp(0.0, (1.0 - z.w).max(0.0));
+        z.y = z.y.clamp(0.0, (1.0 - z.h).max(0.0));
+        z.x = (z.x * 10_000.0).round() / 10_000.0;
+        z.y = (z.y * 10_000.0).round() / 10_000.0;
+        // The rounding can move an edge past 1.0 by a ten-thousandth.
+        z.x = z.x.clamp(0.0, (1.0 - z.w).max(0.0));
+        z.y = z.y.clamp(0.0, (1.0 - z.h).max(0.0));
+    }
+}
+
 /// Fahrenheit and miles per hour, or Celsius and kilometres per hour.
 #[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -3924,6 +4020,9 @@ pub struct Config {
     /// The mouse wheel and volume display options, from the top-level
     /// `[volume]` table. They belong to the whole program.
     pub volume: VolumeOptionsCfg,
+    /// The window drop areas, from the top-level `[drop_zones]` tables. They
+    /// belong to the whole program and start off.
+    pub drop_zones: DropZonesCfg,
     /// Automatic updates from GitHub releases, from the top-level `[update]`
     /// table.
     pub update: UpdateCfg,
@@ -4229,6 +4328,7 @@ impl Config {
 
     fn validate(&mut self) {
         self.volume.steps = self.volume.steps.clamp(1, 10);
+        clean_drop_zones(&mut self.drop_zones.zones);
         self.world_clocks.clocks = crate::world_clock::clean_clocks(&self.world_clocks.clocks);
         {
             let c = &mut self.titlebar.custom;
@@ -5040,13 +5140,20 @@ pub fn set_cursors_value(path: &Path, scheme: &str) -> Result<(), String> {
     write_config(path, &old, new)
 }
 
-/// Keep the shared weather when another layout becomes the config. The place,
-/// the units, how often the weather reads again, the provider, the alert
-/// option and the saved places belong to the whole program, so a layout switch
-/// does not change them.
-fn keep_weather(path: &Path, old: &WeatherSharedCfg) -> Result<(), String> {
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let mut new = text.clone();
+/// Set several keys in one top-level `[table]` of a config text.
+fn set_table_keys(text: &str, table: &str, pairs: &[(&str, String)]) -> Result<String, String> {
+    let mut new = text.to_string();
+    for (key, value) in pairs {
+        new = set_table_key(&new, table, key, value)?;
+    }
+    Ok(new)
+}
+
+/// Keep the shared weather in a layout text. The place, the units, how often
+/// the weather reads again, the provider, the alert option and the saved
+/// places belong to the whole program, so a layout switch does not change
+/// them.
+fn keep_weather(text: &str, old: &WeatherSharedCfg) -> Result<String, String> {
     let pairs = [
         ("city", toml_string(&old.city)),
         ("units", toml_string(old.units.word())),
@@ -5056,51 +5163,36 @@ fn keep_weather(path: &Path, old: &WeatherSharedCfg) -> Result<(), String> {
         ("auto_location", old.auto_location.to_string()),
         ("locations", list_literal(&old.locations)),
     ];
-    for (key, value) in pairs {
-        new = set_table_key(&new, "weather", key, &value)?;
-    }
-    write_config(path, &text, new)
+    set_table_keys(text, "weather", &pairs)
 }
 
-/// Keep the shared media source when another layout becomes the config.
-/// The source belongs to the whole program, not to one look.
-fn keep_media(path: &Path, old: &MediaSharedCfg) -> Result<(), String> {
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let new = set_table_key(&text, "media", "source", &toml_string(old.source.word()))?;
-    write_config(path, &text, new)
+/// Keep the shared media source in a layout text. The source belongs to the
+/// whole program, not to one look.
+fn keep_media(text: &str, old: &MediaSharedCfg) -> Result<String, String> {
+    set_table_key(text, "media", "source", &toml_string(old.source.word()))
 }
 
-/// Keep the shared pet when another layout becomes the config. The kind and
-/// the name belong to the whole program, not to one look.
-fn keep_pet(path: &Path, old: &PetSharedCfg) -> Result<(), String> {
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let mut new = text.clone();
+/// Keep the shared pet in a layout text. The kind and the name belong to the
+/// whole program, not to one look.
+fn keep_pet(text: &str, old: &PetSharedCfg) -> Result<String, String> {
     let pairs = [
         ("kind", toml_string(old.kind.word())),
         ("name", toml_string(&old.name)),
         ("size", toml_string(old.size.word())),
         ("needs", old.needs.to_string()),
     ];
-    for (key, value) in pairs {
-        new = set_table_key(&new, "pet", key, &value)?;
-    }
-    write_config(path, &text, new)
+    set_table_keys(text, "pet", &pairs)
 }
 
-/// Keep the shared clipboard limits when another layout becomes the config.
-/// The clipboard belongs to the whole program, not to one look.
-fn keep_clipboard(path: &Path, old: &ClipboardCfg) -> Result<(), String> {
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let mut new = text.clone();
+/// Keep the shared clipboard limits in a layout text. The clipboard belongs to
+/// the whole program, not to one look.
+fn keep_clipboard(text: &str, old: &ClipboardCfg) -> Result<String, String> {
     let pairs = [
         ("items", old.items.to_string()),
         ("pins", old.pins.to_string()),
         ("save_recent", old.save_recent.to_string()),
     ];
-    for (key, value) in pairs {
-        new = set_table_key(&new, "clipboard", key, &value)?;
-    }
-    write_config(path, &text, new)
+    set_table_keys(text, "clipboard", &pairs)
 }
 
 /// Set one key in the shared top-level `[keys]` table, keeping the rest of the
@@ -5139,13 +5231,10 @@ pub fn set_icons_values(path: &Path, values: &[(&str, &str)]) -> Result<(), Stri
     write_config(path, &old, new)
 }
 
-/// Keep the keys option when another layout becomes the config. It belongs to
-/// the whole program, like the weather, so a layout switch does not turn the
-/// Windows key back on.
-fn keep_keys(path: &Path, old: &KeysCfg) -> Result<(), String> {
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let new = set_table_key(&text, "keys", "windows_key", &old.windows_key.to_string())?;
-    write_config(path, &text, new)
+/// Keep the keys option in a layout text. It belongs to the whole program,
+/// like the weather, so a layout switch does not turn the Windows key back on.
+fn keep_keys(text: &str, old: &KeysCfg) -> Result<String, String> {
+    set_table_key(text, "keys", "windows_key", &old.windows_key.to_string())
 }
 
 /// Replace the world clocks in the top-level `[world_clocks]` table, keeping
@@ -5166,14 +5255,12 @@ pub fn set_world_clocks_value(path: &Path, key: &str, value: &str) -> Result<(),
     write_config(path, &old, new)
 }
 
-/// Keep the world clocks when another layout becomes the config. They belong
-/// to the whole program, like the weather.
-fn keep_world_clocks(path: &Path, old: &WorldClocksCfg) -> Result<(), String> {
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+/// Keep the world clocks in a layout text. They belong to the whole program,
+/// like the weather.
+fn keep_world_clocks(text: &str, old: &WorldClocksCfg) -> Result<String, String> {
     let clocks = list_literal(&crate::world_clock::clean_clocks(&old.clocks));
-    let mut new = set_table_key(&text, "world_clocks", "enabled", &old.enabled.to_string())?;
-    new = set_table_key(&new, "world_clocks", "clocks", &clocks)?;
-    write_config(path, &text, new)
+    let pairs = [("enabled", old.enabled.to_string()), ("clocks", clocks)];
+    set_table_keys(text, "world_clocks", &pairs)
 }
 
 /// Set one key in the shared top-level `[volume]` table, keeping the rest of
@@ -5184,20 +5271,92 @@ pub fn set_volume_value(path: &Path, key: &str, value: &str) -> Result<(), Strin
     write_config(path, &old, new)
 }
 
-/// Keep the volume options when another layout becomes the config. They
-/// belong to the whole program, like the weather.
-fn keep_volume(path: &Path, old: &VolumeOptionsCfg) -> Result<(), String> {
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let mut new = set_table_key(&text, "volume", "enabled", &old.enabled.to_string())?;
-    new = set_table_key(&new, "volume", "steps", &old.steps.to_string())?;
-    new = set_table_key(&new, "volume", "osd", &old.osd.to_string())?;
-    new = set_table_key(
-        &new,
-        "volume",
-        "osd_position",
-        &toml_string(&old.osd_position),
-    )?;
-    write_config(path, &text, new)
+/// Keep the volume options in a layout text. They belong to the whole
+/// program, like the weather.
+fn keep_volume(text: &str, old: &VolumeOptionsCfg) -> Result<String, String> {
+    let pairs = [
+        ("enabled", old.enabled.to_string()),
+        ("steps", old.steps.to_string()),
+        ("osd", old.osd.to_string()),
+        ("osd_position", toml_string(&old.osd_position)),
+    ];
+    set_table_keys(text, "volume", &pairs)
+}
+
+/// Cut the `[drop_zones]` and `[[drop_zones.zone]]` tables out of the file
+/// text, so the areas can be written again in one block.
+fn without_drop_zones(text: &str) -> String {
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut out: Vec<&str> = Vec::new();
+    let mut skip = false;
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with('[') {
+            skip = t == "[drop_zones]" || t.starts_with("[[drop_zones.");
+        }
+        if !skip {
+            out.push(line);
+        }
+    }
+    while out.last().is_some_and(|l| l.trim().is_empty()) {
+        out.pop();
+    }
+    out.join(newline)
+}
+
+/// The file text with the drop areas written from `cfg`: the old tables are
+/// cut out and one block is added at the end.
+fn with_drop_zones(text: &str, cfg: &DropZonesCfg) -> String {
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut zones = cfg.zones.clone();
+    clean_drop_zones(&mut zones);
+    let mut out = without_drop_zones(text);
+    if !out.is_empty() {
+        out.push_str(newline);
+    }
+    out.push_str(newline);
+    out.push_str("[drop_zones]");
+    out.push_str(newline);
+    out.push_str(&format!("enabled = {}", cfg.enabled));
+    for z in &zones {
+        out.push_str(newline);
+        out.push_str(newline);
+        out.push_str("[[drop_zones.zone]]");
+        out.push_str(newline);
+        out.push_str(&format!("name = {}", toml_string(&z.name)));
+        out.push_str(newline);
+        out.push_str(&format!("screen = {}", z.screen));
+        out.push_str(newline);
+        out.push_str(&format!("x = {}", frac_literal(z.x)));
+        out.push_str(newline);
+        out.push_str(&format!("y = {}", frac_literal(z.y)));
+        out.push_str(newline);
+        out.push_str(&format!("w = {}", frac_literal(z.w)));
+        out.push_str(newline);
+        out.push_str(&format!("h = {}", frac_literal(z.h)));
+    }
+    out.push_str(newline);
+    out
+}
+
+/// Replace the window drop areas in the file, keeping the rest of the file.
+pub fn set_drop_zones(path: &Path, cfg: &DropZonesCfg) -> Result<(), String> {
+    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let new = with_drop_zones(&old, cfg);
+    write_config(path, &old, new)
+}
+
+/// Set one key in the shared top-level `[drop_zones]` table.
+pub fn set_drop_zones_value(path: &Path, key: &str, value: &str) -> Result<(), String> {
+    let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let new = set_table_key(&old, "drop_zones", key, value)?;
+    write_config(path, &old, new)
+}
+
+/// Keep the drop areas in a layout text. They belong to the whole program,
+/// like the weather.
+fn keep_drop_zones(text: &str, old: &DropZonesCfg) -> String {
+    with_drop_zones(text, old)
 }
 
 /// Set the time-of-day schedule in the file, keeping the rest of the file as
@@ -5208,12 +5367,10 @@ pub fn set_schedule(path: &Path, rows: &[ScheduleEntry]) -> Result<(), String> {
     write_config(path, &old, new)
 }
 
-/// Keep the time-of-day schedule when another layout becomes the config. The
-/// schedule belongs to the whole program, not to one look.
-fn keep_schedule(path: &Path, old: &[ScheduleEntry]) -> Result<(), String> {
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let new = with_schedule(&text, old);
-    write_config(path, &text, new)
+/// Keep the time-of-day schedule in a layout text. The schedule belongs to the
+/// whole program, not to one look.
+fn keep_schedule(text: &str, old: &[ScheduleEntry]) -> String {
+    with_schedule(text, old)
 }
 
 /// Cut every `[[schedule]]` table out of the file text, so a schedule change
@@ -5260,7 +5417,7 @@ fn without_volume(text: &str) -> String {
 
 /// The file text with the tables that belong to the whole program cut out.
 fn without_program(text: &str) -> String {
-    without_volume(&without_schedule(text))
+    without_volume(&without_drop_zones(&without_schedule(text)))
 }
 
 /// The file text with the schedule written from `rows`: the old schedule
@@ -5285,50 +5442,39 @@ fn with_schedule(text: &str, rows: &[ScheduleEntry]) -> String {
     out
 }
 
-/// Keep the timer and alarm notice settings when another layout becomes the
-/// config. They belong to the whole program, like the weather.
-fn keep_alerts(path: &Path, old: &AlertsCfg) -> Result<(), String> {
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let mut new = text.clone();
+/// Keep the timer and alarm notice settings in a layout text. They belong to
+/// the whole program, like the weather.
+fn keep_alerts(text: &str, old: &AlertsCfg) -> Result<String, String> {
     let pairs = [
         ("sound", old.sound.to_string()),
         ("toast", old.toast.to_string()),
         ("snooze", old.snooze.to_string()),
     ];
-    for (key, value) in pairs {
-        new = set_table_key(&new, "alerts", key, &value)?;
-    }
-    write_config(path, &text, new)
+    set_table_keys(text, "alerts", &pairs)
 }
 
-/// Keep the automatic update option when another layout becomes the config.
-/// It belongs to the whole program, like the keys option.
-fn keep_update(path: &Path, old: &UpdateCfg) -> Result<(), String> {
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let new = set_table_key(&text, "update", "automatic", &old.automatic.to_string())?;
-    write_config(path, &text, new)
+/// Keep the automatic update option in a layout text. It belongs to the whole
+/// program, like the keys option.
+fn keep_update(text: &str, old: &UpdateCfg) -> Result<String, String> {
+    set_table_key(text, "update", "automatic", &old.automatic.to_string())
 }
 
-/// Keep the icon style and where it applies when another layout becomes the
-/// config and the layout has no `[icons]` table of its own.
-fn keep_icons(path: &Path, old: &IconsCfg) -> Result<(), String> {
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let mut new = set_table_key(&text, "icons", "style", &toml_string(old.style.word()))?;
-    new = set_table_key(&new, "icons", "color", &toml_string(&old.color))?;
-    new = set_table_key(&new, "icons", "dark", &toml_string(&old.dark))?;
-    new = set_table_key(&new, "icons", "light", &toml_string(&old.light))?;
-    new = set_table_key(&new, "icons", "contrast", &old.contrast.to_string())?;
-    new = set_table_key(&new, "icons", "follow_text", &old.follow_text.to_string())?;
-    new = set_table_key(&new, "icons", "tasks", &old.tasks.to_string())?;
-    new = set_table_key(&new, "icons", "tray", &old.tray.to_string())?;
-    new = set_table_key(&new, "icons", "launcher", &old.launcher.to_string())?;
-    new = set_table_key(
-        &new,
-        "icons",
-        "launcher_button",
-        &old.launcher_button.to_string(),
-    )?;
-    write_config(path, &text, new)
+/// Keep the icon style and where it applies in a layout text, when the layout
+/// has no `[icons]` table of its own.
+fn keep_icons(text: &str, old: &IconsCfg) -> Result<String, String> {
+    let pairs = [
+        ("style", toml_string(old.style.word())),
+        ("color", toml_string(&old.color)),
+        ("dark", toml_string(&old.dark)),
+        ("light", toml_string(&old.light)),
+        ("contrast", old.contrast.to_string()),
+        ("follow_text", old.follow_text.to_string()),
+        ("tasks", old.tasks.to_string()),
+        ("tray", old.tray.to_string()),
+        ("launcher", old.launcher.to_string()),
+        ("launcher_button", old.launcher_button.to_string()),
+    ];
+    set_table_keys(text, "icons", &pairs)
 }
 
 /// True when the text has a top-level `[header]` table.
@@ -5341,7 +5487,13 @@ fn has_table(text: &str, header: &str) -> bool {
 /// write for all three.
 pub fn set_theme(path: &Path, follow: bool, pair: &str, windows_mode: &str) -> Result<(), String> {
     let old = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let mut new = set_table_key(&old, "theme", "follow_windows", &follow.to_string())?;
+    let new = theme_keys(&old, follow, pair, windows_mode)?;
+    write_config(path, &old, new)
+}
+
+/// The config text with the three keys of the shared `[theme]` table set.
+fn theme_keys(text: &str, follow: bool, pair: &str, windows_mode: &str) -> Result<String, String> {
+    let mut new = set_table_key(text, "theme", "follow_windows", &follow.to_string())?;
     let pair = if builtin_pair(pair).is_some() {
         pair
     } else {
@@ -5357,8 +5509,7 @@ pub fn set_theme(path: &Path, follow: bool, pair: &str, windows_mode: &str) -> R
         mode
     };
     new = set_table_key(&new, "theme", "pair", &toml_string(pair))?;
-    new = set_table_key(&new, "theme", "windows_mode", &toml_string(mode))?;
-    write_config(path, &old, new)
+    set_table_key(&new, "theme", "windows_mode", &toml_string(mode))
 }
 
 /// Set the Windows mode of the layout in use: "dark" or "light" for a layout
@@ -5469,21 +5620,12 @@ pub fn set_accent_color(path: &Path, color: &str) -> Result<(), String> {
 /// the follow switch and the accent source. The pair, the Windows mode and the
 /// layout's accent belong to the loaded layout, so they stay as that file says;
 /// a saved layout based on a pair keeps switching with it.
-fn keep_theme_follow(path: &Path, old: &ThemeCfg) -> Result<(), String> {
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let mut new = set_table_key(
-        &text,
-        "theme",
-        "follow_windows",
-        &old.follow_windows.to_string(),
-    )?;
-    new = set_table_key(
-        &new,
-        "theme",
-        "accent_source",
-        &toml_string(old.accent_source()),
-    )?;
-    write_config(path, &text, new)
+fn keep_theme_follow(text: &str, old: &ThemeCfg) -> Result<String, String> {
+    let pairs = [
+        ("follow_windows", old.follow_windows.to_string()),
+        ("accent_source", toml_string(old.accent_source())),
+    ];
+    set_table_keys(text, "theme", &pairs)
 }
 
 /// Set one key in the shared top-level `[titlebar]` table. The settings window
@@ -5749,10 +5891,8 @@ fn remove_titlebar_in(dir: &Path, name: &str) -> Result<String, String> {
 /// Keep the shared title bar blacklist when another layout becomes the config.
 /// The on/off switch and the skin belong to the layout, but the list of
 /// programs to leave alone applies on every layout while a skin is on.
-fn keep_titlebar_blacklist(path: &Path, old: &[String]) -> Result<(), String> {
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let new = set_table_key(&text, "titlebar", "blacklist", &list_literal(old))?;
-    write_config(path, &text, new)
+fn keep_titlebar_blacklist(text: &str, old: &[String]) -> Result<String, String> {
+    set_table_key(text, "titlebar", "blacklist", &list_literal(old))
 }
 
 /// Set one key inside the top-level `[table]` of the file, and add the table at
@@ -6941,54 +7081,27 @@ pub fn load_layout(name: &str) -> Result<String, String> {
     // A layout with its own `[icons]` table brings its icon style. An older
     // layout without one keeps the style in use.
     let keep_old_icons = !has_table(&text, "[icons]");
-    invalidate_config_cache();
-    std::fs::write(config_path(), text).map_err(|e| e.to_string())?;
-    if let Some(old) = old {
-        if let Err(e) = keep_shared_lists(&config_path(), &old) {
-            crate::warn!("could not keep the pins and tray lists: {e}");
-        }
-        if let Err(e) = keep_weather(&config_path(), &old.weather) {
-            crate::warn!("could not keep the weather: {e}");
-        }
-        if let Err(e) = keep_media(&config_path(), &old.media) {
-            crate::warn!("could not keep the media source: {e}");
-        }
-        if let Err(e) = keep_pet(&config_path(), &old.pet) {
-            crate::warn!("could not keep the pet: {e}");
-        }
-        if let Err(e) = keep_clipboard(&config_path(), &old.clipboard) {
-            crate::warn!("could not keep the clipboard settings: {e}");
-        }
-        if let Err(e) = keep_keys(&config_path(), &old.keys) {
-            crate::warn!("could not keep the keys: {e}");
-        }
-        if let Err(e) = keep_volume(&config_path(), &old.volume) {
-            crate::warn!("could not keep the mouse wheel options: {e}");
-        }
-        if let Err(e) = keep_update(&config_path(), &old.update) {
-            crate::warn!("could not keep the update option: {e}");
-        }
-        if let Err(e) = keep_world_clocks(&config_path(), &old.world_clocks) {
-            crate::warn!("could not keep the world clocks: {e}");
-        }
-        if keep_old_icons {
-            if let Err(e) = keep_icons(&config_path(), &old.icons) {
-                crate::warn!("could not keep the icon settings: {e}");
+    // Program-wide options stay as they are now. They go into the saved
+    // layout text first, so the config file is written once.
+    let new = match &old {
+        Some(old) => match keep_program_options(&text, old, keep_old_icons) {
+            Ok(kept) => kept,
+            Err(e) => {
+                crate::warn!("could not keep the program options: {e}");
+                text.clone()
             }
+        },
+        None => text.clone(),
+    };
+    let new = match Config::parse(&new) {
+        Ok(_) => new,
+        Err(e) => {
+            crate::warn!("could not keep the program options: {e}");
+            text
         }
-        if let Err(e) = keep_alerts(&config_path(), &old.alerts) {
-            crate::warn!("could not keep the alert settings: {e}");
-        }
-        if let Err(e) = keep_schedule(&config_path(), &old.schedule) {
-            crate::warn!("could not keep the schedule: {e}");
-        }
-        if let Err(e) = keep_theme_follow(&config_path(), &old.theme) {
-            crate::warn!("could not keep the Windows mode option: {e}");
-        }
-        if let Err(e) = keep_titlebar_blacklist(&config_path(), &old.titlebar.blacklist) {
-            crate::warn!("could not keep the title bar blacklist: {e}");
-        }
-    }
+    };
+    invalidate_config_cache();
+    std::fs::write(config_path(), new).map_err(|e| e.to_string())?;
     // A saved layout that is based on a pair starts on the half of the Windows
     // mode that is set now, keeping its own bars and modules.
     let (system_light, apps_light) = crate::theme::modes();
@@ -7000,18 +7113,48 @@ pub fn load_layout(name: &str) -> Result<String, String> {
     Ok(clean)
 }
 
-/// Keep the user's pins, task order and tray lists when another layout becomes
-/// the config. These lists belong to the program, not to one look: loading a
-/// saved layout must not put older pins or an older task order back.
-fn keep_shared_lists(path: &Path, old: &Config) -> Result<(), String> {
-    set_task_pins(path, &old.task_pins.pinned)?;
-    set_task_order(path, &old.task_pins.order)?;
-    set_launcher_list(path, "pinned", &old.launcher.pinned)?;
-    let lists: [(&str, Vec<String>); 2] = [
-        ("order", old.tray.order.clone()),
-        ("hidden", old.tray.hidden.clone()),
+/// The layout text with every option that belongs to the whole program kept
+/// from `old`: pins, tray lists, weather, media, pet, clipboard, keys, mouse
+/// wheel, drop areas, updates, clocks, icons (when the layout has none),
+/// alerts, schedule, the Windows mode option and the title bar blacklist.
+fn keep_program_options(text: &str, old: &Config, keep_old_icons: bool) -> Result<String, String> {
+    let mut new = keep_shared_lists(text, old)?;
+    new = keep_weather(&new, &old.weather)?;
+    new = keep_media(&new, &old.media)?;
+    new = keep_pet(&new, &old.pet)?;
+    new = keep_clipboard(&new, &old.clipboard)?;
+    new = keep_keys(&new, &old.keys)?;
+    new = keep_volume(&new, &old.volume)?;
+    new = keep_drop_zones(&new, &old.drop_zones);
+    new = keep_update(&new, &old.update)?;
+    new = keep_world_clocks(&new, &old.world_clocks)?;
+    if keep_old_icons {
+        new = keep_icons(&new, &old.icons)?;
+    }
+    new = keep_alerts(&new, &old.alerts)?;
+    new = keep_schedule(&new, &old.schedule);
+    new = keep_theme_follow(&new, &old.theme)?;
+    keep_titlebar_blacklist(&new, &old.titlebar.blacklist)
+}
+
+/// Keep the user's pins, task order and tray lists in a layout text. These
+/// lists belong to the program, not to one look: loading a saved layout must
+/// not put older pins or an older task order back.
+fn keep_shared_lists(text: &str, old: &Config) -> Result<String, String> {
+    let mut new = set_table_keys(
+        text,
+        "task_pins",
+        &[
+            ("pinned", list_literal(&old.task_pins.pinned)),
+            ("order", list_literal(&old.task_pins.order)),
+        ],
+    )?;
+    new = set_table_key(&new, "launcher", "pinned", &list_literal(&old.launcher.pinned))?;
+    let tray = [
+        ("order", list_literal(&old.tray.order)),
+        ("hidden", list_literal(&old.tray.hidden)),
     ];
-    set_shared_lists(path, "tray", &lists)
+    set_table_keys(&new, "tray", &tray)
 }
 
 pub fn remove_layout(name: &str) -> Result<String, String> {
@@ -7184,35 +7327,9 @@ pub fn load_builtin(index: usize) -> Result<String, String> {
     Config::parse(base).map_err(|e| format!("{name} does not read: {e}"))?;
     let old = Config::load(&config_path()).ok();
     let follow = old.as_ref().is_some_and(|o| o.theme.follow_windows);
-    let old_theme = old.as_ref().map(|o| o.theme.clone());
     // A built-in with its own `[icons]` table brings its icon style; the
     // others keep the style in use.
     let keep_old_icons = !has_table(base, "[icons]");
-    invalidate_config_cache();
-    std::fs::write(config_path(), base).map_err(|e| e.to_string())?;
-    // A built-in is a starting point, not a saved layout.
-    if let Some(old) = old {
-        let path = config_path();
-        let _ = keep_shared_lists(&path, &old);
-        // The weather and the keys belong to the whole program too. The
-        // layout brings its own title bar switch and skin; only the blacklist
-        // is shared.
-        let _ = keep_weather(&path, &old.weather);
-        let _ = keep_media(&path, &old.media);
-        let _ = keep_pet(&path, &old.pet);
-        let _ = keep_clipboard(&path, &old.clipboard);
-        let _ = keep_keys(&path, &old.keys);
-        let _ = keep_volume(&path, &old.volume);
-        let _ = keep_update(&path, &old.update);
-        let _ = keep_world_clocks(&path, &old.world_clocks);
-        if keep_old_icons {
-            let _ = keep_icons(&path, &old.icons);
-        }
-        let _ = keep_alerts(&path, &old.alerts);
-        let _ = keep_schedule(&path, &old.schedule);
-        let _ = keep_titlebar_blacklist(&path, &old.titlebar.blacklist);
-    }
-    let path = config_path();
     // The follow switch belongs to the program; the pair and the Windows mode
     // belong to the built-in layout. A pair follows Windows mode; a layout with
     // one look keeps its own mode.
@@ -7224,35 +7341,52 @@ pub fn load_builtin(index: usize) -> Result<String, String> {
             None => "",
         },
     };
-    if let Err(e) = set_theme(
-        &path,
-        follow,
-        pair.map(|p| p.name).unwrap_or(""),
-        windows_mode,
-    ) {
-        crate::warn!("could not save the Windows mode option: {e}");
-    }
-    // The accent source belongs to the program, not to the layout that was
-    // loaded.
-    if let Some(theme) = &old_theme {
-        if let Err(e) = keep_theme_follow(&path, theme) {
-            crate::warn!("could not keep the theme options: {e}");
+    // Keep the program-wide options, then set the built-in theme keys, its
+    // wallpaper and its cursor set in the same text, so the config is written
+    // once. The layout brings its own title bar switch and skin; only the
+    // blacklist is shared.
+    let mut new = base.to_string();
+    let mut kept_error = None;
+    if let Some(old) = &old {
+        match keep_program_options(&new, old, keep_old_icons) {
+            Ok(kept) => new = kept,
+            Err(e) => kept_error = Some(e),
         }
     }
+    let prepared = (|| -> Result<String, String> {
+        let mut new = theme_keys(
+            &new,
+            follow,
+            pair.map(|p| p.name).unwrap_or(""),
+            windows_mode,
+        )?;
+        let wallpaper = builtin_wallpaper_for(name, system_light);
+        new = wallpaper_keys(new, &wallpaper)?;
+        let (_, cursor) = builtin_style(name);
+        set_table_key(&new, "cursors", "scheme", &toml_string(cursor))
+    })();
+    let new = match prepared {
+        Ok(new) => new,
+        Err(e) => {
+            crate::warn!("could not prepare the built-in layout: {e}");
+            base.to_string()
+        }
+    };
+    let new = match Config::parse(&new) {
+        Ok(_) => new,
+        Err(e) => {
+            crate::warn!("could not prepare the built-in layout: {e}");
+            base.to_string()
+        }
+    };
+    if let Some(e) = kept_error {
+        crate::warn!("could not keep the program options: {e}");
+    }
+    invalidate_config_cache();
+    std::fs::write(config_path(), new).map_err(|e| e.to_string())?;
     // When a pair's two halves get different Windows modes, the bar took the
     // Windows mode's half and the title bar takes the app mode's half. A
     // custom title bar look (Island) comes from the title half too.
-    // A built-in layout brings a matching built-in wallpaper and mouse
-    // pointer set. Layouts without a matching pointer set use the Windows
-    // default.
-    let (_, cursor) = builtin_style(name);
-    let wallpaper = builtin_wallpaper_for(name, system_light);
-    if let Err(e) = set_wallpaper(&config_path(), &wallpaper) {
-        crate::warn!("could not set the built-in wallpaper: {e}");
-    }
-    if let Err(e) = set_cursors_value(&config_path(), cursor) {
-        crate::warn!("could not set the built-in cursor set: {e}");
-    }
     if pair.is_some() {
         if let Err(e) = set_pair_side(&config_path(), system_light, apps_light) {
             crate::warn!("could not set the paired title bar look: {e}");
@@ -8084,7 +8218,8 @@ mod tests {
             accent_source: "wallpaper".to_string(),
             accent: "#ABCDEF".to_string(),
         };
-        keep_theme_follow(&path, &old).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, keep_theme_follow(&text, &old).unwrap()).unwrap();
         let c = Config::load(&path).unwrap();
         assert!(c.theme.follow_windows);
         assert_eq!(c.theme.pair, "Windows 11", "the layout keeps its pair");
@@ -8669,15 +8804,17 @@ mod tests {
             "[[bar]]\n\n[titlebar]\nenabled = true\nskin = \"system7\"\nblacklist = []\n",
         )
         .unwrap();
-        keep_titlebar_blacklist(&path, &old.titlebar.blacklist).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let text = keep_titlebar_blacklist(&text, &old.titlebar.blacklist).unwrap();
+        std::fs::write(&path, text).unwrap();
         let c = Config::load(&path).unwrap();
         assert!(c.titlebar.enabled);
         assert_eq!(c.titlebar.skin, TitleBarSkin::System7);
         assert_eq!(c.titlebar.blacklist, vec!["game.exe", "tool.exe"]);
         // A built-in layout without a [titlebar] table takes the safe default
         // for the switch and skin, and still gains the shared blacklist.
-        std::fs::write(&path, "[[bar]]\n").unwrap();
-        keep_titlebar_blacklist(&path, &old.titlebar.blacklist).unwrap();
+        let text = keep_titlebar_blacklist("[[bar]]\n", &old.titlebar.blacklist).unwrap();
+        std::fs::write(&path, text).unwrap();
         let c = Config::load(&path).unwrap();
         assert!(!c.titlebar.enabled);
         assert_eq!(c.titlebar.skin, TitleBarSkin::Win9x);
@@ -9152,7 +9289,8 @@ mod tests {
             launcher_button: true,
             ..IconsCfg::default()
         };
-        keep_icons(&path, &old).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, keep_icons(&text, &old).unwrap()).unwrap();
         let c = Config::load(&path).unwrap();
         assert_eq!(c.icons.style, IconStyle::Two);
         assert!(c.icons.launcher && c.icons.launcher_button);
@@ -9192,8 +9330,8 @@ mod tests {
             .unwrap();
             let old = Config::load(&path).unwrap();
             // Load the built-in text again, then keep the lists like load_builtin.
-            std::fs::write(&path, text).unwrap();
-            keep_shared_lists(&path, &old).unwrap();
+            let kept = keep_shared_lists(text, &old).unwrap();
+            std::fs::write(&path, kept).unwrap();
             let (_, cursor) = builtin_style(name);
             set_wallpaper(&path, &builtin_wallpaper(name)).unwrap();
             set_cursors_value(&path, cursor).unwrap();
@@ -9230,8 +9368,8 @@ mod tests {
         .unwrap();
         let old = Config::load(&path).unwrap();
         // Another layout becomes the config with an empty set of lists.
-        std::fs::write(&path, DEFAULT_CONFIG).unwrap();
-        keep_shared_lists(&path, &old).unwrap();
+        let kept = keep_shared_lists(DEFAULT_CONFIG, &old).unwrap();
+        std::fs::write(&path, kept).unwrap();
         let cfg = Config::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(cfg.launcher.pinned, vec!["notepad".to_string()]);
         assert_eq!(cfg.task_pins.pinned, vec!["calc.exe".to_string()]);
@@ -9909,7 +10047,8 @@ mod tests {
             auto_location: true,
             locations: vec!["Paris".into(), "Rome".into()],
         };
-        keep_weather(&path, &old).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, keep_weather(&text, &old).unwrap()).unwrap();
         let c = Config::load(&path).unwrap();
         assert_eq!(c.weather.city, "Paris");
         assert_eq!(c.weather.units, WeatherUnits::Metric);
@@ -9919,8 +10058,7 @@ mod tests {
         assert!(c.weather.auto_location);
         assert_eq!(c.weather.locations, vec!["Paris", "Rome"]);
         // A layout without the table gains one.
-        std::fs::write(&path, "[[bar]]\n").unwrap();
-        keep_weather(&path, &old).unwrap();
+        std::fs::write(&path, keep_weather("[[bar]]\n", &old).unwrap()).unwrap();
         assert_eq!(Config::load(&path).unwrap().weather.city, "Paris");
         let _ = std::fs::remove_file(&path);
     }
@@ -10201,7 +10339,8 @@ mod tests {
             size: PetSize::Large,
             needs: true,
         };
-        keep_pet(&path, &old).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, keep_pet(&text, &old).unwrap()).unwrap();
         let c = Config::load(&path).unwrap();
         assert_eq!(c.pet.kind, PetKind::Robot);
         assert_eq!(c.pet.name, "Bolt");
@@ -10396,6 +10535,74 @@ mod tests {
         assert!(after.world_clocks.enabled);
         assert_eq!(after.world_clocks.clocks, vec!["Tokyo", "London"]);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn drop_areas_are_off_by_default_and_saved() {
+        let base = Config::parse("[[bar]]\n").unwrap();
+        assert!(!base.drop_zones.enabled);
+        assert!(base.drop_zones.zones.is_empty());
+        let path = std::env::temp_dir().join(format!(
+            "desktailor-drop-zones-{}-{:?}.toml",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let text = "[[bar]]\n\n[update]\nautomatic = true\n";
+        std::fs::write(&path, text).unwrap();
+        let cfg = DropZonesCfg {
+            enabled: true,
+            zones: vec![
+                DropZoneCfg {
+                    name: " Left wide ".into(),
+                    screen: 1,
+                    x: 0.0,
+                    y: 0.0,
+                    w: 0.5,
+                    h: 1.0,
+                },
+                DropZoneCfg {
+                    name: "".into(),
+                    screen: 2,
+                    x: 0.99,
+                    y: 0.99,
+                    w: 0.0001,
+                    h: 0.4,
+                },
+            ],
+        };
+        set_drop_zones(&path, &cfg).unwrap();
+        let after = Config::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(after.drop_zones.enabled);
+        assert_eq!(after.drop_zones.zones.len(), 2);
+        assert_eq!(after.drop_zones.zones[0].name, "Left wide");
+        assert_eq!(after.drop_zones.zones[0].h, 1.0);
+        let second = &after.drop_zones.zones[1];
+        assert_eq!(second.name, "Area");
+        assert_eq!(second.w, 0.05, "a too small area gets the smallest size");
+        assert_eq!(second.x, 0.95, "the area stays on the screen");
+        assert_eq!(second.y, 0.6, "the area stays on the screen");
+        assert!(after.update.automatic, "the rest of the file stays");
+        set_drop_zones_value(&path, "enabled", "false").unwrap();
+        let after = Config::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(!after.drop_zones.enabled);
+        assert_eq!(after.drop_zones.zones.len(), 2);
+        // Another layout keeps the areas.
+        let kept = keep_drop_zones(text, &cfg);
+        assert!(kept.contains("[[drop_zones.zone]]"));
+        std::fs::write(&path, kept).unwrap();
+        let after = Config::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(after.drop_zones.zones.len(), 2);
+        assert!(after.drop_zones.enabled);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn drop_area_screens_count_from_one() {
+        let text = "[[bar]]\n[[drop_zones.zone]]\nname = \"A\"\nscreen = 0\nx = 0.0\ny = 0.0\nw = 0.5\nh = 0.5\n";
+        let c = Config::parse(text).unwrap();
+        assert_eq!(c.drop_zones.zones[0].screen, 1, "screen 0 becomes the main screen");
+        let out = with_drop_zones("[[bar]]\n", &c.drop_zones);
+        assert!(out.contains("screen = 1"), "the file counts screens from 1");
     }
 
     #[test]

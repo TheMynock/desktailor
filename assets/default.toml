@@ -141,6 +141,24 @@ windows_key = true
 [update]
 automatic = false
 
+# Window drop areas. Off by default. When enabled is true, hold Ctrl while you
+# drag a window by its title bar: the areas appear on the screen, and a window
+# dropped into an area fits that area. Windows without a normal title bar and
+# windows that run as administrator do not move. Each area is one
+# [[drop_zones.zone]] table: `name` is shown in the overlay, `screen` counts
+# screens from 1 (1 is the main screen), and x, y, w and h are parts of the
+# screen's free area from 0.0 to 1.0. When areas overlap, the smallest area
+# wins. The Drop areas settings page writes these.
+[drop_zones]
+enabled = false
+# [[drop_zones.zone]]
+# name = "Left wide"
+# screen = 1
+# x = 0.0
+# y = 0.0
+# w = 0.5
+# h = 1.0
+
 # How the bar draws the icons that programs provide. "color" keeps their own
 # colors; "greyscale" draws them in shades of gray. The last five keys pick
 # where the style applies: tasks, tray, launcher (the open launcher panel) and

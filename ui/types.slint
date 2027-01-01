@@ -39,7 +39,7 @@ export struct SearchHit {
     page: string,
     // The settings page to open: 0 program, 1 bar, 2 layouts, 3 title bars,
     // 4 mouse cursors, 5 wallpaper, 6 about, 7 custom title bar, 8 icons,
-    // 9 schedule, 10 and up the modules.
+    // 9 schedule, 10 and up the modules, 32 drop areas.
     target: int,
 }
 
@@ -72,6 +72,19 @@ export struct TitlebarItem {
     label: string,
     // The place in its zone, or -1 for a part not on the title bar yet.
     index: int,
+}
+
+// One window drop area on the Drop areas preview. `x`, `y`, `w` and `h` are
+// parts of the screen's free area from 0 to 10000. `screen` counts screens
+// from 0, the main screen.
+export struct ZoneBox {
+    name: string,
+    screen: int,
+    x: int,
+    y: int,
+    w: int,
+    h: int,
+    selected: bool,
 }
 
 // One placed part of the custom title bar preview, in preview coordinates.

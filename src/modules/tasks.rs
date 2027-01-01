@@ -620,6 +620,14 @@ impl Drop for TasksModule {
                 let _ = UnhookWinEvent(h);
             }
         }
+        // The module left a bar (or the bar closed): throw away the icons
+        // loaded for its windows, so the cache holds nothing for a task list
+        // that no longer exists.
+        if let Ok(st) = self.state.try_borrow() {
+            for e in &st.entries {
+                icons::forget_window_icon(e.icon_token);
+            }
+        }
     }
 }
 

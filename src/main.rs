@@ -45,6 +45,7 @@ mod volume;
 mod volume_osd;
 mod weather;
 mod world_clock;
+mod zones;
 mod brightness;
 
 use std::cell::{Cell, RefCell};
@@ -596,7 +597,11 @@ fn set_config(cfg: Config) {
         crate::warn!("auto-hide: {autohide} bar(s) use it");
     }
     AUTOHIDE_IN_USE.store(autohide != 0, Ordering::SeqCst);
-    *CONFIG.lock().unwrap_or_else(|e| e.into_inner()) = Some(cfg);
+    let accent = crate::theme::accent_rgb();
+    *CONFIG.lock().unwrap_or_else(|e| e.into_inner()) = Some(cfg.clone());
+    // The window drop areas belong to the program too: they work over any
+    // window, whether or not a bar shows a drop module.
+    zones::apply(&cfg, accent);
 }
 
 fn panel_dpi(hwnd: HWND) -> i32 {
@@ -655,6 +660,8 @@ pub fn quit_for_update() {
 fn cleanup() {
     // Save the playlist now, so a quick exit keeps the last list.
     player::flush();
+    // Take the drop area overlays away and stop their mouse hook.
+    zones::shutdown();
     // Give every skinned window its own frame back, and put the system sizes
     // back when the skin changed them.
     titlebar::shutdown();
@@ -920,8 +927,9 @@ fn refresh_monitors() {
         );
     }
     if found.is_empty() {
+        let rc = primary_monitor_rect();
         found.push(Monitor {
-            rc: primary_monitor_rect(),
+            rc,
             primary: true,
         });
     }
@@ -966,6 +974,40 @@ pub fn monitor_names() -> Vec<String> {
 /// to match Windows' wallpaper monitors to these numbers.
 pub fn monitor_rect_at(index: usize) -> Option<RECT> {
     monitors().get(index).map(|m| m.rc)
+}
+
+/// The part of one screen that no bar keeps now, in physical pixels: its work
+/// area. Windows already takes the Windows taskbar and every bar that keeps
+/// room out of it, so the bars are not cut out a second time. Used by the
+/// window drop areas.
+pub fn screen_free_rect(screen: usize) -> RECT {
+    let all = monitors();
+    let mon = all
+        .get(screen)
+        .or_else(|| all.first())
+        .map(|m| m.rc)
+        .unwrap_or_else(primary_monitor_rect);
+    work_area_of(mon)
+}
+
+/// Ask Windows for the current work area of the screen with rectangle `mon`.
+/// The work area changes when the taskbar or a bar comes, goes or changes
+/// size, so it is read fresh each time and not kept in the monitor list.
+fn work_area_of(mon: RECT) -> RECT {
+    unsafe {
+        let hmon = MonitorFromRect(&mon, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(hmon, &mut info).as_bool() {
+            let work = info.rcWork;
+            if work.right > work.left && work.bottom > work.top {
+                return work;
+            }
+        }
+    }
+    mon
 }
 
 /// The part of a screen that no bar keeps. A window placed here stays clear of
@@ -2131,6 +2173,9 @@ fn shell_rebuild_tick() {
     }
     let cfg = current_config();
     rebuild_shell(&cfg);
+    // The bars keep their room now, so the work area changed: put the drop
+    // areas in their new place.
+    zones::apply(&cfg, crate::theme::accent_rgb());
 }
 
 /// Which bar a window belongs to.
@@ -2192,6 +2237,10 @@ unsafe fn handle_message(
             // A screen was added, removed or moved: read them again, then place
             // the bar on the screen it belongs to now.
             refresh_monitors();
+            if index == 0 {
+                // The drop areas sit on the screens: work out their places again.
+                zones::apply(&current_config(), crate::theme::accent_rgb());
+            }
             position_appbar(hwnd, index, true);
             LRESULT(0)
         }
@@ -2480,6 +2529,10 @@ fn main() -> windows::core::Result<()> {
         return Ok(());
     }
 
+    // Per-monitor DPI awareness first: every screen measurement below, the
+    // monitor list and the drop areas, must be in real screen pixels.
+    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+
     // Panic hook: put the user's taskbar back before dying.
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -2544,7 +2597,6 @@ fn main() -> windows::core::Result<()> {
     unsafe {
         // Jump lists need each app's id, which the Start Menu shortcuts hold.
         jumplist::warm();
-        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = SetConsoleCtrlHandler(Some(ctrl_handler), true);
         TASKBAR_CREATED.store(
             RegisterWindowMessageW(w!("TaskbarCreated")),
@@ -2587,6 +2639,9 @@ fn main() -> windows::core::Result<()> {
         for i in 0..cfg.bars.len() {
             apply_bar(i, &cfg);
         }
+        // The bars are placed and the taskbar is set: the drop areas can sit
+        // in the work area that is left now.
+        zones::apply(&cfg, crate::theme::accent_rgb());
 
         // The wheel over a bar changes the volume, while a bar shows it.
         match SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), None, 0) {

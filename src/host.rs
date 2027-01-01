@@ -8,7 +8,7 @@
 //!    process sleeps completely when nothing is happening.
 
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
@@ -151,20 +151,16 @@ pub fn request_relayout() {
 }
 
 thread_local! {
-    /// One Slint window per component window, in creation order:
-    /// 0 = the panel, 1 = the launcher popup.
-    static ADAPTERS: RefCell<Vec<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(Vec::new()) };
+    /// The Slint window of the component window made last. It is a weak
+    /// handle: the component keeps its window, so a failed creation or a
+    /// closed bar cannot stay in memory here. Each component takes it right
+    /// after it is made, and it stays alive as its component does.
+    static LAST_ADAPTER: RefCell<Option<Weak<MinimalSoftwareWindow>>> = const { RefCell::new(None) };
 }
 
-/// The Slint window that belongs to the `index`-th created component window.
-pub fn adapter(index: usize) -> Option<Rc<MinimalSoftwareWindow>> {
-    ADAPTERS.with(|a| a.borrow().get(index).cloned())
-}
-
-/// How many component windows exist now. A window that is about to be made
-/// takes this number, whatever the order of creation.
-pub fn adapter_count() -> usize {
-    ADAPTERS.with(|a| a.borrow().len())
+/// The Slint window that belongs to the component window just made.
+pub fn take_adapter() -> Option<Rc<MinimalSoftwareWindow>> {
+    LAST_ADAPTER.with(|a| a.borrow_mut().take()?.upgrade())
 }
 
 /// The Slint platform is made once, for every bar.
@@ -184,7 +180,9 @@ struct PanelPlatform;
 impl Platform for PanelPlatform {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-        ADAPTERS.with(|a| a.borrow_mut().push(window.clone()));
+        LAST_ADAPTER.with(|a| {
+            *a.borrow_mut() = Some(Rc::downgrade(&window));
+        });
         Ok(window)
     }
 }
@@ -341,12 +339,9 @@ fn launcher_button_inks(look: config::IconLook, text_color: &str) -> (i32, Color
 impl Host {
     pub fn new(hwnd: HWND, index: usize) -> Result<Rc<Host>, String> {
         init_platform()?;
-        // The window this component makes takes the next adapter, whatever
-        // the other windows did before it.
-        let at = adapter_count();
         let ui = PanelWindow::new().map_err(|e| format!("could not create UI: {e:?}"))?;
         ui.show().map_err(|e| format!("could not show UI: {e:?}"))?;
-        let window = adapter(at).ok_or_else(|| "Slint created no window".to_string())?;
+        let window = take_adapter().ok_or_else(|| "Slint created no window".to_string())?;
         ui.on_island_toggle(move || crate::set_island_open(index, true));
         ui.on_island_peek_click(move || crate::island_peek_click(index));
         ui.on_island_peek_dismiss(move || crate::dismiss_island_peek(index));

@@ -53,7 +53,7 @@ use crate::ui::{
     TaskEntry, TaskManagerWindow,
     TasksPopup, TitlebarItem, ToastWindow, TrackItem, TrayItem, TrayPopup, UpdateWindow,
     VolumePopup, VolumeSessionRow, WallpaperChoice, WeatherDayItem, WeatherHourItem, WeatherPopup,
-    WeatherStat, WorldClockItem,
+    WeatherStat, WorldClockItem, ZoneBox,
 };
 
 /// Not exported by the windows-crate modules we import.
@@ -606,6 +606,9 @@ thread_local! {
     static MONITOR: RefCell<Option<Rc<MonitorPanel>>> = const { RefCell::new(None) };
     static VOLUME_PANEL: RefCell<Option<Rc<VolumePanel>>> = const { RefCell::new(None) };
     static SETTINGS: RefCell<Option<Rc<Settings>>> = const { RefCell::new(None) };
+    /// The screen the Drop areas page shows, and the area it has selected.
+    static ZONE_SCREEN: Cell<usize> = const { Cell::new(0) };
+    static ZONE_SELECTED: Cell<i32> = const { Cell::new(-1) };
     static TRAY_ACTION: RefCell<Option<TrayAction>> = const { RefCell::new(None) };
     static TASKS_ACTION: RefCell<Option<IndexFn>> = RefCell::new(None);
     static TASKS_CONTEXT: RefCell<Option<IndexFn>> = RefCell::new(None);
@@ -873,8 +876,8 @@ fn create_window(
 }
 
 /// Create the windows and the Slint components once, hidden. Must run after the
-/// panel window exists, because the Slint platform hands out one adapter per
-/// window in creation order: 0 = panel, 1 = app list, 2 = menu.
+/// panel window exists. Each component takes its Slint window right after the
+/// component is made.
 pub fn init() {
     let hwnd = match create_window(
         w!("OfficiumseraPopupWindow"),
@@ -982,8 +985,7 @@ pub fn init() {
         }))
     });
 
-    // The system panel is made last, so the adapters keep the order: 0 panel,
-    // 1 app list, 2 menu, 3 hidden icons, 4 system panel.
+    // The system panel.
     let hwnd = match create_window(
         w!("OfficiumseraSystemWindow"),
         w!("Desktailor System"),
@@ -1042,9 +1044,7 @@ pub fn init() {
         }))
     });
 
-    // The overflow list of the task module is made last, so the adapters keep
-    // the order: 0 panel, 1 app list, 2 menu, 3 hidden icons, 4 system panel,
-    // 5 task overflow.
+    // The overflow list of the task module.
     let hwnd = match create_window(
         w!("OfficiumseraTasksWindow"),
         w!("Desktailor Tasks"),
@@ -1095,7 +1095,7 @@ pub fn init() {
     });
 
     // The settings window is a normal window, not a popup: it has a title bar
-    // and the user can move it. It is made last, so it gets adapter 6.
+    // and the user can move it.
     let hwnd = match create_settings_window() {
         Ok(h) => h,
         Err(e) => {
@@ -1214,6 +1214,12 @@ pub fn init() {
     values.on_install_update(install_update);
     values.on_open_log(open_log);
     values.on_copy_system_info(copy_system_info);
+    values.on_zone_add(zone_add);
+    values.on_zone_remove(zone_remove);
+    values.on_zone_change(zone_change);
+    values.on_zone_select(zone_select);
+    values.on_zone_rename(|name| zone_rename(&name));
+    values.on_zone_pick_screen(zone_pick_screen);
     let _ = ui.show();
     let Some(surface) = Surface::new(hwnd, TIMER_SETTINGS) else {
         crate::warn!("settings: Slint did not create a window");
@@ -1227,7 +1233,7 @@ pub fn init() {
         }))
     });
 
-    // The weather panel is made last, so it gets the next adapter.
+    // The weather panel.
     let hwnd = match create_window(
         w!("OfficiumseraWeatherWindow"),
         w!("Desktailor Weather"),
@@ -1268,8 +1274,7 @@ pub fn init() {
         }))
     });
 
-    // The playlist window of the music player is a normal window too, made
-    // last so it gets the next adapter.
+    // The playlist window of the music player is a normal window too.
     let hwnd = match create_playlist_window() {
         Ok(h) => h,
         Err(e) => {
@@ -1487,8 +1492,7 @@ pub fn init() {
         }));
     });
 
-    // The calendar window is a normal window, made after the playlist so it
-    // gets the next adapter.
+    // The calendar window is a normal window.
     let hwnd = match create_calendar_window() {
         Ok(h) => h,
         Err(e) => {
@@ -1574,8 +1578,7 @@ pub fn init() {
         }))
     });
 
-    // The notification panel is a popup with no focus, made after the
-    // calendar so it gets the next adapter.
+    // The notification panel is a popup with no focus.
     let hwnd = match create_window(
         w!("OfficiumseraNotificationsWindow"),
         w!("Desktailor Notifications"),
@@ -1647,8 +1650,7 @@ pub fn init() {
         }))
     });
 
-    // The monitor detail panel is a popup with no focus, made after the
-    // notifications so it gets the next adapter.
+    // The monitor detail panel is a popup with no focus.
     let hwnd = match create_window(
         w!("OfficiumseraMonitorWindow"),
         w!("Desktailor Monitor"),
@@ -1767,8 +1769,7 @@ pub fn init() {
         *slot.borrow_mut() = Some(Rc::new(NotesPanel { surface, ui }));
     });
 
-    // The task manager window is a normal window of its own, made after the
-    // notes window so it gets the next adapter.
+    // The task manager window is a normal window of its own.
     let hwnd = match create_task_manager_window() {
         Ok(h) => h,
         Err(e) => {
@@ -1938,7 +1939,7 @@ pub fn init() {
     });
 
     // The toast for a finished timer or alarm: a topmost popup that takes no
-    // focus, made after the other windows so it gets the next adapter.
+    // focus.
     let hwnd = match create_window(
         w!("OfficiumseraToastWindow"),
         w!("Desktailor"),
@@ -1973,8 +1974,7 @@ pub fn init() {
         }));
     });
 
-    // The command center panel under the gear: a popup of its own, made last,
-    // so it gets the next adapter after the other windows.
+    // The command center panel under the gear: a popup of its own.
     let hwnd = match create_window(
         w!("OfficiumseraCommandCenterWindow"),
         w!("Desktailor Command Center"),
@@ -2222,11 +2222,26 @@ fn apply_popup_theme(accent_only: bool) {
     if let Some(m) = current_monitor() {
         apply!(m.ui, m.surface.hwnd);
     }
+    if let Some(v) = current_volume_panel() {
+        apply!(v.ui, v.surface.hwnd);
+    }
     if let Some(n) = current_notes() {
         apply!(n.ui, HWND::default());
     }
     if let Some(s) = current_stopwatch() {
         apply!(s.ui, HWND::default());
+    }
+    if let Some(t) = current_task_manager() {
+        // The task manager window is a normal window too: it stays solid.
+        apply!(t.ui, HWND::default());
+    }
+    if let Some(p) = current_pet_panel() {
+        // The pet panel is a normal window too: it stays solid.
+        apply!(p.ui, HWND::default());
+    }
+    if let Some(t) = current_toast() {
+        // The toast is a normal window too: it stays solid.
+        apply!(t.ui, HWND::default());
     }
 }
 
@@ -2499,10 +2514,19 @@ fn settings_place(w: i32, h: i32) -> (i32, i32) {
 
 /// Close the settings window. It stays alive, so it opens at once next time.
 pub fn hide_settings() {
+    // Let the wallpaper thumbnails go: they are made again when the page
+    // opens, and they can be tens of megabytes while the window is shut.
+    stop_thumbnail_job();
     if let Some(s) = current_settings() {
         s.tip.set(-1);
         s.surface.hide();
+        let g = s.ui.global::<SettingsState>();
+        let empty_presets: Vec<WallpaperChoice> = Vec::new();
+        let empty_thumbs: Vec<WallpaperChoice> = Vec::new();
+        g.set_wallpaper_presets(ModelRc::new(slint::VecModel::from(empty_presets)));
+        g.set_wallpaper_thumbs(ModelRc::new(slint::VecModel::from(empty_thumbs)));
     }
+    crate::modules::wallpaper::clear_thumb_cache();
     crate::tooltip::hide();
 }
 
@@ -2637,6 +2661,8 @@ fn push_values() {
     g.set_volume_steps(all.volume.steps);
     g.set_volume_osd(all.volume.osd);
     g.set_volume_osd_position(crate::config::volume_osd_index(&all.volume.osd_position));
+    // The window drop areas belong to the program, not to a bar.
+    push_zone_values(&g, &all);
     g.set_update_auto(all.update.automatic);
     g.set_world_clocks_enabled(all.world_clocks.enabled);
     g.set_follow_windows(all.theme.follow_windows);
@@ -2813,8 +2839,10 @@ fn push_values() {
     // A page that no longer exists (a module was removed) goes back to the bar.
     // Page 0 is the program options, 1 the bar, 2 the layouts, 3 the title
     // bars, 4 the mouse cursors, 5 the wallpaper, 6 the about page, 7 the
-    // custom title bar, 8 the icons, 9 the schedule, then one page per module.
-    if g.get_page() < 0 || g.get_page() > g.get_modules().row_count() as i32 + 9 {
+    // custom title bar, 8 the icons, 9 the schedule, then one page per module,
+    // and 32 the drop areas.
+    let last_page = (g.get_modules().row_count() as i32 + 9).max(ZONES_PAGE);
+    if g.get_page() < 0 || g.get_page() > last_page {
         g.set_page(1);
     }
     // The About page's version and update state.
@@ -3110,7 +3138,7 @@ fn push_values() {
 
     // Long lists belong to their pages. Build them only while one is open.
     let page = g.get_page();
-    if page >= 10 {
+    if page >= 10 && page <= g.get_modules().row_count() as i32 + 9 {
         fill_lists(&all);
     }
     if page == 5 {
@@ -3896,7 +3924,8 @@ fn poll_folder_list() {
     let Some(s) = current_settings() else {
         return;
     };
-    if s.ui.global::<SettingsState>().get_page() != 5 {
+    // A read that ends after the window closes must not fill the grids again.
+    if !s.surface.visible() || s.ui.global::<SettingsState>().get_page() != 5 {
         return;
     }
     let cfg = file_config().wallpaper;
@@ -4117,6 +4146,19 @@ thread_local! {
         shared: None,
         presets: Vec::new(),
         thumbs: Vec::new(),
+    });
+}
+
+/// Stop the thumbnail job and drop the rows it fills. Called when the settings
+/// window closes, so no timer or late picture fills the grids again.
+fn stop_thumbnail_job() {
+    THUMB_GENERATION.fetch_add(1, Ordering::Relaxed);
+    WALLPAPER_THUMBS.with(|cell| {
+        let mut job = cell.borrow_mut();
+        job.timer.stop();
+        job.shared = None;
+        job.presets.clear();
+        job.thumbs.clear();
     });
 }
 
@@ -5161,7 +5203,7 @@ fn refresh_lists() {
             4 => fill_cursor_list(false),
             5 => fill_wallpaper(&cfg.wallpaper),
             6 => push_about(),
-            page if page >= 10 => {
+            page if page >= 10 && page <= g.get_modules().row_count() as i32 + 9 => {
                 fill_lists(&cfg);
                 fill_module_cell(&g, &settings_bar_cfg(&cfg));
             }
@@ -6280,6 +6322,21 @@ fn choose_option(key: &str, value: i32) {
     if key == "titlebar.tab" {
         let tab = crate::config::TitleBarTab::from_choice(value);
         write_titlebar_custom("tab", &format!("\"{}\"", tab.word()));
+        return;
+    }
+    // The window drop areas belong to the program too.
+    if key == "zones.enabled" {
+        let on = value != 0;
+        let path = config_path();
+        let text = if on { "true" } else { "false" };
+        if let Err(e) = crate::config::set_drop_zones_value(&path, "enabled", text) {
+            note(&format!("Could not save the drop areas option: {e}"));
+        } else {
+            crate::mark_program_save();
+            crate::zones::apply(&file_config(), crate::theme::accent_rgb());
+            crate::request_reload();
+        }
+        push_values();
         return;
     }
     // The mouse wheel volume control belongs to the program too.
@@ -7512,6 +7569,18 @@ fn search_hits(g: &SettingsState, text: &str) -> Vec<SearchHit> {
         opt("Copy layout from", "Bar", 1, "copy bar"),
         opt("Restore defaults", "Bar", 1, "reset"),
         opt(
+            "Drop areas",
+            "Drop areas",
+            32,
+            "drop zones areas ctrl drag fit window snap custom layout",
+        ),
+        opt(
+            "Enable drop areas",
+            "Drop areas",
+            32,
+            "drop zones areas ctrl drag off on",
+        ),
+        opt(
             "Settings backup",
             "Program",
             0,
@@ -7677,7 +7746,7 @@ fn open_search_hit(target: i32) {
         return;
     };
     let g = s.ui.global::<SettingsState>();
-    let last = g.get_modules().row_count() as i32 + 9;
+    let last = (g.get_modules().row_count() as i32 + 9).max(ZONES_PAGE);
     g.set_page(target.clamp(0, last));
     g.set_search_text("".into());
     g.set_search_hits(ModelRc::new(slint::VecModel::from(Vec::<SearchHit>::new())));
@@ -13761,6 +13830,227 @@ pub fn set_user(name: String, initial: String, avatar: Option<slint::Image>) {
 /// A launcher panel section was moved or resized on the settings grid. The
 /// new place is kept when it stays inside the grid and overlaps no other
 /// section; the saved layout then replaces the automatic one.
+/// The settings page of the window drop areas. It sits after the module pages.
+const ZONES_PAGE: i32 = 32;
+
+/// Fill the Drop areas page from the config: the switch, the screens, and the
+/// areas of the screen in view, each as a part of the free area from 0 to
+/// 10000.
+fn push_zone_values(g: &SettingsState, all: &Config) {
+    let zones = &all.drop_zones;
+    g.set_zones_enabled(zones.enabled);
+    g.set_zones_page(ZONES_PAGE);
+    let screens = crate::monitor_count().max(1) as usize;
+    // The config counts screens from 1; the preview counts them from 0.
+    let mut screen = ZONE_SCREEN.with(|s| s.get()).min(screens - 1);
+    let mut selected = ZONE_SELECTED.with(|s| s.get());
+    if selected < 0 || selected as usize >= zones.zones.len() {
+        selected = -1;
+    } else {
+        // The chosen area may sit on another screen than the one in view.
+        screen = zones.zones[selected as usize]
+            .screen
+            .saturating_sub(1)
+            .min(screens - 1);
+    }
+    let mut boxes: Vec<ZoneBox> = Vec::new();
+    let mut count = 0;
+    for (i, z) in zones.zones.iter().enumerate() {
+        let z_screen = z.screen.saturating_sub(1).min(screens - 1);
+        if z_screen == screen {
+            count += 1;
+        }
+        boxes.push(ZoneBox {
+            name: z.name.clone().into(),
+            screen: z_screen as i32,
+            x: (z.x * 10000.0).round() as i32,
+            y: (z.y * 10000.0).round() as i32,
+            w: (z.w * 10000.0).round() as i32,
+            h: (z.h * 10000.0).round() as i32,
+            selected: i as i32 == selected,
+        });
+    }
+    // Keep the screen and the chosen area, so the next push keeps them.
+    ZONE_SCREEN.with(|s| s.set(screen));
+    ZONE_SELECTED.with(|s| s.set(selected));
+    g.set_zone_screens(strings(crate::monitor_names().into_iter()));
+    g.set_zone_screen(screen as i32);
+    g.set_zone_selected(selected);
+    g.set_zone_screen_count(count);
+    g.set_zone_name(
+        if selected >= 0 {
+            zones.zones[selected as usize].name.clone()
+        } else {
+            String::new()
+        }
+        .into(),
+    );
+    g.set_zone_boxes(ModelRc::new(slint::VecModel::from(boxes)));
+    g.set_zone_guide_x(-1);
+    g.set_zone_guide_y(-1);
+    g.set_zone_min((crate::config::DROP_ZONE_MIN * 10000.0).round() as i32);
+    let free = crate::screen_free_rect(screen);
+    let aspect =
+        (free.right - free.left).max(1) as f64 / (free.bottom - free.top).max(1) as f64 * 100.0;
+    let aspect = aspect.round().clamp(10.0, 1000.0);
+    g.set_zone_aspect(aspect as i32);
+    // The preview map size. The page draws the map at this size and the snap
+    // reach is about 6 map pixels on either axis.
+    let map_h = (360.0_f64).min(400.0 * 100.0 / aspect).max(1.0);
+    let map_w = (400.0_f64).min(map_h * aspect / 100.0).max(1.0);
+    g.set_zone_map_w(map_w as f32);
+    g.set_zone_map_h(map_h as f32);
+    g.set_zone_snap_x((6.0 * 10000.0 / map_w).round().max(1.0) as i32);
+    g.set_zone_snap_y((6.0 * 10000.0 / map_h).round().max(1.0) as i32);
+}
+
+/// Save the drop areas and show what the file now holds. The change belongs
+/// to the program, so the bars are not rebuilt; the drop hook takes the new
+/// areas at once.
+fn zones_save(cfg: &crate::config::DropZonesCfg) {
+    let path = config_path();
+    if let Err(e) = crate::config::set_drop_zones(&path, cfg) {
+        note(&format!("Could not save the drop areas: {e}"));
+        return;
+    }
+    crate::mark_program_save();
+    let all = file_config();
+    crate::zones::apply(&all, crate::theme::accent_rgb());
+    crate::request_reload();
+    push_values();
+}
+
+/// Add a drop area on the screen in view, and select it.
+fn zone_add() {
+    let mut cfg = file_config().drop_zones;
+    if cfg.zones.len() >= crate::config::DROP_ZONES_MAX {
+        note(&format!(
+            "The most drop areas is {}. Remove one first.",
+            crate::config::DROP_ZONES_MAX
+        ));
+        return;
+    }
+    let screens = crate::monitor_count().max(1) as usize;
+    let screen = ZONE_SCREEN.with(|s| s.get()).min(screens - 1);
+    let n = cfg
+        .zones
+        .iter()
+        .filter(|z| z.screen.saturating_sub(1).min(screens - 1) == screen)
+        .count();
+    // A new area starts in the middle of the screen, moved a little for each
+    // area so they do not sit right on top of each other.
+    let step = 0.04 * (n % 4) as f64;
+    cfg.zones.push(crate::config::DropZoneCfg {
+        name: format!("Area {}", n + 1),
+        // The config counts screens from 1.
+        screen: screen + 1,
+        x: (0.28 + step).min(0.62),
+        y: (0.25 + step).min(0.5),
+        w: 0.38,
+        h: 0.5,
+    });
+    ZONE_SELECTED.with(|s| s.set((cfg.zones.len() - 1) as i32));
+    zones_save(&cfg);
+}
+
+/// Remove the chosen drop area. The first area left on its screen is chosen.
+fn zone_remove() {
+    let mut cfg = file_config().drop_zones;
+    let selected = ZONE_SELECTED.with(|s| s.get());
+    if selected < 0 || selected as usize >= cfg.zones.len() {
+        return;
+    }
+    let screens = crate::monitor_count().max(1) as usize;
+    let screen = cfg.zones[selected as usize]
+        .screen
+        .saturating_sub(1)
+        .min(screens - 1);
+    cfg.zones.remove(selected as usize);
+    let next = cfg
+        .zones
+        .iter()
+        .position(|z| z.screen.saturating_sub(1).min(screens - 1) == screen)
+        .map(|i| i as i32)
+        .unwrap_or(-1);
+    ZONE_SELECTED.with(|s| s.set(next));
+    zones_save(&cfg);
+}
+
+/// One area was moved or resized on the preview. Its numbers are parts of the
+/// free area from 0 to 10000; the config keeps them as 0.0 to 1.0. The area
+/// is chosen, so its name can be changed at once.
+fn zone_change(index: i32, x: i32, y: i32, w: i32, h: i32) {
+    let mut cfg = file_config().drop_zones;
+    let Some(z) = cfg.zones.get_mut(index.max(0) as usize) else {
+        return;
+    };
+    z.x = x as f64 / 10000.0;
+    z.y = y as f64 / 10000.0;
+    z.w = w as f64 / 10000.0;
+    z.h = h as f64 / 10000.0;
+    // An area with a screen that is no longer there moves to the screen it is
+    // shown on, so it can be fixed by editing.
+    let screens = crate::monitor_count().max(1) as usize;
+    let z_screen = z.screen.saturating_sub(1).min(screens - 1);
+    z.screen = z_screen + 1;
+    ZONE_SCREEN.with(|s| s.set(z_screen));
+    ZONE_SELECTED.with(|s| s.set(index));
+    zones_save(&cfg);
+}
+
+/// Choose one area, so its name shows in the box and Remove acts on it.
+fn zone_select(index: i32) {
+    let cfg = file_config().drop_zones;
+    if index >= 0 {
+        if let Some(z) = cfg.zones.get(index as usize) {
+            let screens = crate::monitor_count().max(1) as usize;
+            let screen = z.screen.saturating_sub(1).min(screens - 1);
+            ZONE_SCREEN.with(|s| s.set(screen));
+        }
+    }
+    ZONE_SELECTED.with(|s| s.set(index));
+    push_values();
+}
+
+/// Rename the chosen area. The settings box sends this when Enter is pressed.
+fn zone_rename(name: &str) {
+    let mut cfg = file_config().drop_zones;
+    let selected = ZONE_SELECTED.with(|s| s.get());
+    if selected < 0 {
+        return;
+    }
+    let clean: String = name
+        .trim()
+        .chars()
+        .take(crate::config::DROP_ZONE_NAME_MAX)
+        .collect();
+    if clean.is_empty() {
+        return;
+    }
+    let Some(z) = cfg.zones.get_mut(selected as usize) else {
+        return;
+    };
+    z.name = clean;
+    zones_save(&cfg);
+}
+
+/// Show the areas of another screen. The first area on that screen, if any,
+/// is chosen.
+fn zone_pick_screen(value: i32) {
+    let cfg = file_config().drop_zones;
+    let screens = crate::monitor_count().max(1) as usize;
+    let screen = (value.max(0) as usize).min(screens - 1);
+    ZONE_SCREEN.with(|s| s.set(screen));
+    let selected = cfg
+        .zones
+        .iter()
+        .position(|z| z.screen.saturating_sub(1).min(screens - 1) == screen)
+        .map(|i| i as i32)
+        .unwrap_or(-1);
+    ZONE_SELECTED.with(|s| s.set(selected));
+    push_values();
+}
+
 fn launcher_grid_change(kind: &str, x: i32, y: i32, w: i32, h: i32) {
     let all = file_config();
     let bar = settings_bar();
@@ -14107,11 +14397,9 @@ pub fn hide_if_cursor_outside() {
 }
 
 impl Surface {
-    /// The Slint surface for the component window just created. That window is
-    /// the newest adapter, whatever the bars made before it.
+    /// The Slint surface for the component window just created.
     fn new(hwnd: HWND, timer: usize) -> Option<Surface> {
-        let adapter = crate::host::adapter_count().checked_sub(1)?;
-        let window = crate::host::adapter(adapter)?;
+        let window = crate::host::take_adapter()?;
         Some(Surface {
             hwnd,
             window,

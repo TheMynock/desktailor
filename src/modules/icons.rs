@@ -361,23 +361,12 @@ fn shell_icons() -> &'static Mutex<ShellIcons> {
     })
 }
 
-/// The cache key of a shell item: its name, the size asked for and the look
-/// it is drawn in.
-fn shell_key(parsing_name: &str, px: i32, look: IconLook) -> String {
-    let look = match look {
-        IconLook::Color => "c".to_string(),
-        IconLook::Greyscale => "g".to_string(),
-        IconLook::Tint(r, g, b) => format!("t{r:02x}{g:02x}{b:02x}"),
-        IconLook::Duo {
-            dark,
-            light,
-            contrast,
-        } => format!(
-            "d{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{contrast}",
-            dark.0, dark.1, dark.2, light.0, light.1, light.2
-        ),
-    };
-    format!("{px}|{look}|{parsing_name}")
+/// The cache key of a shell item: its name and the size asked for. The look is
+/// not part of the key: the cache holds the icon's own colors, and `to_image`
+/// draws them in the look in use. A new look then reuses the same entry
+/// instead of keeping a second copy of every icon.
+fn shell_key(parsing_name: &str, px: i32) -> String {
+    format!("{px}|{parsing_name}")
 }
 
 /// Put one job on the worker, starting the worker the first time.
@@ -402,7 +391,7 @@ fn send_job(cache: &mut ShellIcons, job: IconJob) {
 /// wakes the bar with `host::request_pump()` when a batch is done. `look`
 /// changes the colors of the result.
 pub fn shell_image_async(parsing_name: &str, px: i32, look: IconLook) -> Option<Image> {
-    let key = shell_key(parsing_name, px, look);
+    let key = shell_key(parsing_name, px);
     let mut cache = shell_icons().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(found) = cache.done.get(&key) {
         return found.as_ref().map(|raw| raw.to_image(look));
@@ -423,7 +412,7 @@ pub fn shell_image_async(parsing_name: &str, px: i32, look: IconLook) -> Option<
 /// The finished lookup for a shell item, or `None` while it is still running.
 /// `look` changes the colors of the result.
 pub fn shell_image_result(parsing_name: &str, px: i32, look: IconLook) -> Option<Option<Image>> {
-    let key = shell_key(parsing_name, px, look);
+    let key = shell_key(parsing_name, px);
     let cache = shell_icons().lock().unwrap_or_else(|e| e.into_inner());
     cache
         .done
@@ -901,6 +890,14 @@ fn sample_tiles(nx: f32, ny: f32) -> Option<[u8; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_shell_cache_key_does_not_depend_on_the_look() {
+        let key = shell_key("C:\\Program Files\\App.exe", 32);
+        assert_eq!(key, shell_key("C:\\Program Files\\App.exe", 32));
+        assert_ne!(key, shell_key("C:\\Program Files\\App.exe", 48));
+        assert_ne!(key, shell_key("C:\\Program Files\\Other.exe", 32));
+    }
 
     #[test]
     fn single_color_draws_shades_of_the_color() {
